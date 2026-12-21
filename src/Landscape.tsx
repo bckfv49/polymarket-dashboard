@@ -267,7 +267,7 @@ export function Landscape({ rows, timestamp, open }: Props) {
                         marginLeft: Math.min(50, m.probability * 100) + "%",
                         width: Math.abs(m.probability - 0.5) * 100 + "%",
                         background:
-                          m.probability < 0.5 ? "var(--down)" : "var(--blue)",
+                          m.probability < 0.5 ? "var(--down)" : "var(--series)",
                       }
                 }
               />

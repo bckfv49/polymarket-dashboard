@@ -166,11 +166,15 @@ function Prices({ market, rows }: { market: Market; rows: Point[] }) {
 export function Details({
   market: m,
   points,
+  related,
+  choose,
   range,
   sample,
 }: {
   market: Market;
   points: Point[];
+  related: Market[];
+  choose: (market: Market) => void;
   range: Range;
   sample: boolean;
 }) {
@@ -179,6 +183,7 @@ export function Details({
   const tabs = sample
     ? ["Prices", "Rules"]
     : ["Order book", "Trades", "Prices", "Rules"];
+  if (related.length) tabs.push("Related");
   const [active, setActive] = useState(tabs[0]);
   const tab = tabs.includes(active) ? active : tabs[0];
   return (
@@ -224,6 +229,21 @@ export function Details({
         {tab === "Order book" && <Depth id={m.id} label={m.outcomes[0]} />}
         {tab === "Trades" && <Trades id={m.id} />}
         {tab === "Prices" && <Prices market={m} rows={rows} />}
+        {tab === "Related" && (
+          <div className="picker-list">
+            {related.map((row) => (
+              <button key={row.id} onClick={() => choose(row)}>
+                <span>
+                  {row.question}
+                  <small>
+                    {row.outcomes[0]} · {dollars(row.volume24h)} traded in 24h
+                  </small>
+                </span>
+                <b>{pct(row.probability, 2)}</b>
+              </button>
+            ))}
+          </div>
+        )}
         {tab === "Rules" && (
           <div className="rules">
             <p>{m.rules || "No rules available"}</p>

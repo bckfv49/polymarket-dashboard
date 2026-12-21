@@ -7,6 +7,8 @@ export interface Market {
   rules: string;
   outcomes: [string, string];
   probability: number;
+  bid?: number | null;
+  ask?: number | null;
   volume: number;
   volume24h: number;
   liquidity: number;
@@ -17,6 +19,7 @@ export interface Market {
 export type Point = [seconds: number, price: number];
 export interface Overview {
   timestamp: number;
+  partial?: boolean;
   markets: Market[];
   source: "live" | "sample" | "cached";
 }
@@ -31,8 +34,14 @@ export type Sort =
   | "conviction";
 export type Range = 1 | 7 | 30;
 export const day = 86400;
-export const defaults = { volume: 100000, min: 2, max: 98 };
-export const unlimited = { volume: 0, min: 0, max: 100 };
+export const defaults = {
+  volume: 100000,
+  min: 2,
+  max: 98,
+  liquidity: 0,
+  days: 0,
+};
+export const unlimited = { volume: 0, min: 0, max: 100, liquidity: 0, days: 0 };
 export type Filters = typeof defaults;
 const currency = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -47,13 +56,14 @@ export const money = (value: number) => "$" + compact.format(value);
 export const dollars = (value: number) => currency.format(value);
 export const pct = (p: number, digits = 1) => {
   const num = p * 100;
-  if (num > 0 && num < 0.1) return "<0.1%";
-  if (num > 99.9 && num < 100) return ">99.9%";
+  if (digits === 1 && num > 0 && num < 0.1) return "<0.1%";
+  if (digits === 1 && num > 99.9 && num < 100) return ">99.9%";
   return num.toLocaleString("en-US", { maximumFractionDigits: digits }) + "%";
 };
 export function delta(n: number | null) {
   if (n === null) return "—";
   const value = Number((Math.abs(n) * 100).toFixed(2));
+  if (value === 0) return "0 pp";
   return (n > 0 ? "+" : n < 0 ? "−" : "") + value + " pp";
 }
 export const date = (seconds: number | null, year = false) =>
@@ -85,12 +95,18 @@ export function filterMarkets(
   f: Filters,
   search: string,
   category: string,
+  timestamp = Date.now() / 1000,
 ) {
   return rows.filter(
     (m) =>
       (!category || m.category === category) &&
       matches(m, search) &&
       m.volume >= f.volume &&
+      m.liquidity >= f.liquidity &&
+      (!f.days ||
+        (m.end !== null &&
+          m.end >= timestamp &&
+          m.end <= timestamp + day * f.days)) &&
       m.probability >= f.min / 100 &&
       m.probability <= f.max / 100,
   );

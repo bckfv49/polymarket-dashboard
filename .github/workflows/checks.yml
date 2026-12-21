@@ -24,6 +24,6 @@ jobs:
       - run: ruff check . && ruff format --check .
       - run: python -m pytest -q
       - run: npm ci
-      - run: npm test && npm run build
+      - run: npm test && npm run build:worker && node --check site-dist/server/index.js
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run test:browser

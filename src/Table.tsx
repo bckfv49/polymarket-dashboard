@@ -34,6 +34,8 @@ function FilterForm({
   close: () => void;
 }) {
   const [draft, set] = useState(value);
+  const [persist, setPersist] = useState(false);
+  const [storageFailed, setStorageFailed] = useState(false);
   return (
     <Modal label="Market filters" close={close}>
       <div className="dialog-heading">
@@ -43,6 +45,14 @@ function FilterForm({
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          if (persist) {
+            try {
+              localStorage.setItem("bckfv.filters", JSON.stringify(draft));
+            } catch {
+              setStorageFailed(true);
+              return;
+            }
+          }
           apply(draft);
           close();
         }}
@@ -86,6 +96,49 @@ function FilterForm({
             />
           </label>
         </div>
+        <div className="pair">
+          <label>
+            Minimum liquidity
+            <select
+              value={draft.liquidity}
+              onChange={(e) =>
+                set({ ...draft, liquidity: Number(e.target.value) })
+              }
+            >
+              {[0, 10000, 50000, 100000, 500000, 1000000].map((v) => (
+                <option key={v} value={v}>
+                  {v ? money(v) : "Any liquidity"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Closing within
+            <select
+              value={draft.days}
+              onChange={(e) => set({ ...draft, days: Number(e.target.value) })}
+            >
+              {[0, 1, 7, 30, 90].map((v) => (
+                <option key={v} value={v}>
+                  {v ? (v === 1 ? "24 hours" : v + " days") : "Any time"}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <label className="remember">
+          <input
+            type="checkbox"
+            checked={persist}
+            onChange={(e) => setPersist(e.target.checked)}
+          />
+          Use these filters on startup
+        </label>
+        {storageFailed && (
+          <span role="alert">
+            Storage unavailable. Uncheck the startup option to continue.
+          </span>
+        )}
         <p>
           Probability, history and changes follow the first listed outcome.
           Changes are in percentage points.
@@ -124,7 +177,10 @@ export function Controls({
 }) {
   const [show, set] = useState(false);
   const count =
-    Number(filters.volume > 0) + Number(filters.min > 0 || filters.max < 100);
+    Number(filters.volume > 0) +
+    Number(!!filters.days) +
+    Number(!!filters.liquidity) +
+    Number(filters.min > 0 || filters.max < 100);
   function exportView() {
     download("polymarket-" + timestamp, [
       [
@@ -194,6 +250,7 @@ export function Controls({
 }
 
 interface TableProps {
+  scope: string;
   rows: Market[];
   sample: boolean;
   watch: string[];
@@ -202,6 +259,7 @@ interface TableProps {
   timestamp: number;
 }
 export function MarketTable({
+  scope,
   rows,
   sample,
   watch,
@@ -211,7 +269,11 @@ export function MarketTable({
 }: TableProps) {
   const [sort, setSort] = useState<Sort>("volume24h");
   const [desc, setDesc] = useState(true);
-  const [page, setPage] = useState(0);
+  const [paging, setPaging] = useState({ scope, page: 0 });
+  const page = paging.scope === scope ? paging.page : 0;
+  function setPage(value: number) {
+    setPaging({ scope, page: value });
+  }
   const [size, setSize] = useState(15);
   const index = Math.min(page, Math.max(0, Math.ceil(rows.length / size) - 1));
   const offset = index * size;

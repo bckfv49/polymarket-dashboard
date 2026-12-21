@@ -102,3 +102,24 @@ test("date ranges use timestamps, not the number of observations", () => {
 test("CSV escapes user content without turning signed numbers into strings", () => {
   assert.equal(csv([['"a",b', "=BAD", -3]]), '"""a"",b","\'=BAD","-3"');
 });
+
+test("closing windows exclude expired and undated contracts", () => {
+  const filter = { ...defaults, days: 1, liquidity: 10 };
+  const ending = { ...row, end: day };
+  assert.deepEqual(
+    filterMarkets(
+      [
+        row,
+        ending,
+        { ...ending, end: day * 2 },
+        { ...ending, liquidity: 9 },
+        { ...ending, end: 1 },
+      ],
+      filter,
+      "",
+      "",
+      100,
+    ),
+    [ending],
+  );
+});

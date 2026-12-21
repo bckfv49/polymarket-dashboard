@@ -1,6 +1,7 @@
 """Serve the terminal and its read-only JSON endpoints from one origin."""
 
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -21,7 +22,7 @@ async def lifespan(app):
         yield
 
 
-app = FastAPI(title="Polymarket Terminal", lifespan=lifespan)
+app = FastAPI(title="bckfv Terminal", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 MarketID = Annotated[str, Param(pattern=r"^[0-9]{1,20}$")]
 
@@ -63,10 +64,12 @@ def find(market_id: MarketID):
 
 
 @app.get("/api/markets/{market_id}/history")
-def history(market_id: MarketID, sample: bool = False):
+def history(market_id: MarketID, sample: bool = False, intraday: bool = False):
     if sample:
         return app.state.feed.sample["histories"].get(market_id, [])
     market = find(market_id)
+    if intraday and market["token"]:
+        return read("intraday", market["token"], partial(api.fetch_price_history, intraday=True))
     return read("history", market["token"], api.fetch_price_history) if market["token"] else []
 
 

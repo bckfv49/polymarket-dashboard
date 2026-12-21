@@ -107,3 +107,68 @@ test("phone layout keeps categories legible and rows in bounds", async ({
     ).toBeLessThan(2);
   }
 });
+
+test("liquidity and closing window persist only when requested", async ({
+  page,
+}) => {
+  await page.goto("/?sample=1");
+  await page.getByRole("button", { name: /Filters/ }).click();
+  await page.getByLabel("Minimum liquidity").selectOption("50000");
+  await page.getByLabel("Closing within").selectOption("30");
+  await page.getByLabel("Use these filters on startup").check();
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await page.reload();
+  await page.getByRole("button", { name: /Filters/ }).click();
+  await expect(page.getByLabel("Minimum liquidity")).toHaveValue("50000");
+  await expect(page.getByLabel("Closing within")).toHaveValue("30");
+});
+
+test("trigger and clear a local price alert on quote refresh", async ({
+  page,
+}) => {
+  const demo = await (
+    await page.request.get("/api/markets?sample=true")
+  ).json();
+  const market = { ...demo.markets[0], probability: 0.45 };
+  await page.route("**/api/markets**", (route) =>
+    route.fulfill({
+      json: route.request().url().includes("history")
+        ? []
+        : { ...demo, markets: [market], source: "live" },
+    }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Set price alert" }).click();
+  await page.getByLabel("Target probability").fill("50");
+  await page.getByRole("button", { name: "Save alert" }).click();
+  await expect(page.locator(".alert-toast")).toHaveCount(0);
+  market.probability = 0.51;
+  await page.getByRole("button", { name: "Refresh data" }).click();
+  await expect(page.locator(".alert-toast")).toContainText("1 triggered");
+  await page.locator(".alert-toast").click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".alert-toast")).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".alarm b")).toHaveText("1");
+  await expect(page.locator(".alert-toast")).toHaveCount(0);
+  await page.getByRole("button", { name: "Price alerts" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Triggered");
+  await page.getByRole("button", { name: /Delete alert/ }).click();
+  await expect(page.getByText("Use the bell", { exact: false })).toBeVisible();
+});
+
+test("sparklines load as the trend column enters the viewport", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/?sample=1");
+  await expect(page.locator(".series").first()).toBeVisible();
+  await expect(page.locator(".row-title").first()).toBeVisible();
+  await expect(page.locator("svg.spark")).toHaveCount(0);
+  await page.setViewportSize({ width: 1440, height: 1040 });
+  await expect(page.locator("svg.spark").first()).toBeVisible();
+  await page.locator(".row-title").last().scrollIntoViewIfNeeded();
+  await expect(
+    page.locator(".markets tbody tr").last().locator("svg.spark"),
+  ).toBeVisible();
+});

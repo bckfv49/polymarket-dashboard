@@ -16,16 +16,24 @@ export const marketQuery = (id: string) => ({
   retry: false,
 });
 
-export function useHistory(m: Market | undefined, sample: boolean) {
+export function useHistory(
+  m: Market | undefined,
+  sample: boolean,
+  intraday = false,
+) {
+  const fine = intraday && !sample;
   return useQuery({
-    queryKey: ["history", m?.id, sample],
+    queryKey: ["history", m?.id, sample, fine],
     queryFn: ({ signal }) =>
       get<Point[]>(
-        "/" + m?.id + "/history" + (sample ? "?sample=true" : ""),
+        "/" +
+          m?.id +
+          "/history" +
+          (sample ? "?sample=true" : fine ? "?intraday=true" : ""),
         signal,
       ),
     enabled: !!m,
-    staleTime: 300000,
-    refetchInterval: sample ? false : 300000,
+    staleTime: fine ? 60000 : 300000,
+    refetchInterval: sample ? false : fine ? 60000 : 300000,
   });
 }

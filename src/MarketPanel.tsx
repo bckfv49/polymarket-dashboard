@@ -1,18 +1,108 @@
+import { AlarmButton, type useRules } from "./alerts";
 import { useState } from "react";
 import {
   ChevronDown,
   CirclePlus,
   Maximize2,
+  Link2,
+  Check,
   X,
   TrendingUpDown,
 } from "lucide-react";
 import { Chart } from "./Chart";
 import { Change, Close, Picker, Segments, StarButton, Thumbnail } from "./ui";
-import { date, money, movers, pct, type Market, type Range } from "./market";
+import {
+  date,
+  money,
+  movers,
+  pct,
+  windowPoints,
+  type Point,
+  type Market,
+  type Range,
+} from "./market";
 import { useHistory } from "./api";
 import { Details } from "./Details";
 
+function Share() {
+  const [copied, set] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      set(true);
+      setTimeout(() => set(false), 2200);
+    } catch {
+      window.prompt("Copy market URL", location.href);
+    }
+  }
+  return (
+    <button
+      className="icon"
+      title="Copy market URL"
+      aria-label={copied ? "Link copied" : "Copy market URL"}
+      onClick={copy}
+    >
+      {copied ? <Check /> : <Link2 />}
+    </button>
+  );
+}
+
+function QuoteStrip({
+  m,
+  series,
+  range,
+}: {
+  m: Market;
+  series: Point[];
+  range: Range;
+}) {
+  const prices = windowPoints(series, range, series.at(-1)?.[0] ?? 0).map(
+    (p) => p[1],
+  );
+  const high = Math.max(...prices),
+    low = Math.min(...prices);
+  const position =
+    high === low ? 50 : ((prices.at(-1)! - low) / (high - low)) * 100;
+  const cents = (p: number | null | undefined) =>
+    p == null ? "—" : Number((p * 100).toFixed(2)) + "¢";
+  const bid = m.bid && m.bid > 0 ? m.bid : null;
+  const ask = m.ask && m.ask < 1 ? m.ask : null;
+  return (
+    <dl className="quote-strip" aria-label="Quote snapshot">
+      <div>
+        <dt>Best bid</dt>
+        <dd className={bid ? "up" : ""}>{cents(bid)}</dd>
+      </div>
+      <div>
+        <dt>Best ask</dt>
+        <dd className={ask ? "down" : ""}>{cents(ask)}</dd>
+      </div>
+      <div>
+        <dt>Spread</dt>
+        <dd>{cents(bid && ask && ask >= bid ? ask - bid : null)}</dd>
+      </div>
+      <div className="day-range">
+        <dt>{range === 1 ? "24h" : range + "d"} range</dt>
+        <dd>
+          {prices.length ? (
+            <>
+              {pct(low)}
+              <span className="ruler">
+                <i style={{ left: position + "%" }} />
+              </span>
+              {pct(high)}
+            </>
+          ) : (
+            "—"
+          )}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
 type PanelProps = {
+  alerts: ReturnType<typeof useRules>;
   market: Market;
   rows: Market[];
   sample: boolean;
@@ -23,6 +113,7 @@ type PanelProps = {
   close?: () => void;
 };
 export function MarketPanel({
+  alerts,
   market: m,
   rows,
   sample,
@@ -36,8 +127,8 @@ export function MarketPanel({
   const [picker, setPicker] = useState<"main" | "compare">();
   const [compareId, setCompareId] = useState("");
   const other = rows.find((item) => item.id === compareId && item.id !== m.id);
-  const history = useHistory(m, sample);
-  const secondary = useHistory(other, sample);
+  const history = useHistory(m, sample, range === 1);
+  const secondary = useHistory(other, sample, range === 1);
   const label = m.outcomes[0];
   return (
     <section
@@ -68,6 +159,8 @@ export function MarketPanel({
           </div>
         </div>
         <div className="tools">
+          {!sample && <AlarmButton key={m.id} market={m} store={alerts} />}
+          {close && <Share />}
           <StarButton m={m} saved={saved} toggle={toggle} />
           {close ? (
             <Close close={close} />
@@ -148,7 +241,7 @@ export function MarketPanel({
       )}
       {history.data?.length ? (
         <Chart
-          key={m.id + range + compareId}
+          key={[m.id, range, compareId].join(":")}
           series={history.data}
           comparison={secondary.data}
           range={range}
@@ -166,11 +259,18 @@ export function MarketPanel({
           )}
         </div>
       )}
+      {!close && !sample && (
+        <QuoteStrip m={m} range={range} series={history.data ?? []} />
+      )}
       {close && (
         <Details
           market={m}
           sample={sample}
           range={range}
+          related={rows.filter(
+            (row) => row.id !== m.id && m.event && row.event === m.event,
+          )}
+          choose={choose}
           points={history.data ?? []}
         />
       )}

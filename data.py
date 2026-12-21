@@ -22,6 +22,7 @@ class Feed:
         self.caches = {
             "search": TTLCache(32, ttl=120),
             "market": TTLCache(256, ttl=120),
+            "intraday": TTLCache(128, ttl=60),
             "history": TTLCache(512, ttl=300),
             "book": TTLCache(64, ttl=10),
             "trades": TTLCache(64, ttl=15),

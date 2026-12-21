@@ -1,8 +1,16 @@
-# Polymarket Terminal
+# bckfv Terminal
+
+**[Open the live terminal](https://bckfv49.github.io/polymarket-dashboard/)** · [Explore sample data](https://bckfv49.github.io/polymarket-dashboard/?sample=1) · Built by [bckfv](https://github.com/bckfv49)
 
 A read-only workspace for following prediction markets. Find the contracts moving today, compare their probability histories, and check how much liquidity sits behind a quote.
 
-![Polymarket Terminal showing a Bitcoin market, daily movers and the market screener](docs/overview.png)
+![bckfv Terminal showing a Bitcoin market, daily movers and the market screener](docs/overview.png)
+
+## Try it in a minute
+
+1. Choose a contract in **Top movers**. Check the best bid, best ask and spread below the chart.
+2. Switch to **24H** for five-minute observations. Use **Compare** to plot a second contract on the same timeline.
+3. Click the bell next to the title to set a probability alert. Targets are checked when the active tab refreshes live quotes. Alerts stay on this device and do not run in the background.
 
 ## Run locally
 
@@ -30,8 +38,9 @@ On Windows, activate the environment with `.venv\Scripts\Activate.ps1`. For fron
 ## Explore the terminal
 
 - Press `/` to filter by question, category or outcome. Press **Enter** to search the wider Polymarket catalog. **Esc** clears the local search or closes the active dialog.
-- Select a mover or use the chart title to switch contracts. **Compare** plots two contracts on the same probability and time axes. Use the arrow keys to inspect observations.
-- Open a table row to inspect the order book, recent trades, hourly observations and resolution rules. The URL includes the market ID so you can bookmark it.
+- Limit the selection by traded volume, available liquidity, probability and closing horizon. Check **Use these filters on startup** to save those limits in this browser.
+- Select a mover or use the chart title to switch contracts. Use the arrow keys to inspect observations on the chart.
+- Open a table row to inspect the order book, recent trades, price observations and resolution rules. **Related** links to other loaded contracts for that event. Copy the market URL to share a direct link.
 - Star a contract to keep it on this browser's watchlist. Export the entire filtered selection or one contract's price history as CSV.
 
 ![Market detail with hourly history, period statistics and both sides of the order book](docs/detail.png)
@@ -52,16 +61,22 @@ The initial chart favors contracts between 15% and 85%, ranked by total volume t
 
 ## Architecture
 
-React and TypeScript render the interface and SVG charts. TanStack Query manages browser requests. FastAPI serves the production build and a small set of [JSON endpoints](http://localhost:3000/docs). The Python client is also usable on its own via `python fetch_markets.py` and `python probe_history.py`.
+React and TypeScript render the interface and SVG charts. TanStack Query manages browser requests. There are two ways to serve the same interface.
+
+- **Hosted** · The public site runs on a Cloudflare Worker through Sites. `npm run build:worker` packages the assets, sample data and HTTP adapter into `site-dist/server/index.js`. The hosted release is deployed separately from the GitHub branch.
+- **Self-hosted** · FastAPI serves the production build and the same [JSON endpoints](http://localhost:3000/docs).
+
+The Python client is also usable on its own via `python fetch_markets.py` and `python probe_history.py`.
 
 | Feed | Public source | Server cache |
 | --- | --- | --- |
 | Markets, search, daily and weekly changes | Gamma | 2 minutes |
+| Intraday history at five-minute resolution | Data API v2 | 1 minute |
 | Monthly history at hourly resolution | Data API v2 | 5 minutes |
 | Top ten bid and ask levels | CLOB | 10 seconds |
 | Recent trades | Data API v2 | 15 seconds |
 
-The book and trade tabs poll every 15 seconds while visible. Each API worker coalesces concurrent requests for the same key and limits outgoing requests. If Gamma fails, the overview keeps the last successful snapshot or loads the dated sample on a cold start. A notice identifies the source and timestamp. Run `python snapshot.py` to refresh the sample from public data.
+The book and trade tabs poll every 15 seconds while visible. The table fetches sparklines near the viewport. The Python service coalesces simultaneous requests for the same key. The hosted service caches resolved responses within each Worker isolate. If Gamma fails, the overview keeps the last successful snapshot or loads the dated sample on a cold start. A notice identifies the source and timestamp. Run `python snapshot.py` to refresh the sample from public data.
 
 ## Checks
 
@@ -71,12 +86,13 @@ ruff check .
 ruff format --check .
 python -m pytest -q
 npm test
-npm run build
+npm run build:worker
+node --check site-dist/server/index.js
 npx playwright install chromium
 npm run test:browser
 ```
 
-The browser tests use the recorded sample and mocked API responses. They cover keyboard navigation, filtering, CSV downloads, watchlist persistence, comparisons, catalog search and narrow screens.
+The standard browser tests use the recorded sample and mocked API responses. They cover keyboard navigation, filters, alerts, CSV downloads, watchlist persistence, comparisons, catalog search and narrow screens. To refresh the screenshots against a running release, set `TEST_URL` to its origin and `LIVE_SCREENSHOTS` to an output directory, then run `npm run test:browser -- screens.spec.ts`.
 
 ## License
 

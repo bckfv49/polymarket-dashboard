@@ -1,3 +1,4 @@
+import { Alerts, useRules } from "./alerts";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -93,6 +94,22 @@ function Stats({ rows, watch }: { rows: Market[]; watch: boolean }) {
     </dl>
   );
 }
+function loadFilters() {
+  try {
+    const f = JSON.parse(localStorage.getItem("bckfv.filters") ?? "null");
+    if (
+      f &&
+      [f.min, f.max, f.volume, f.days, f.liquidity].every(Number.isFinite) &&
+      f.min >= 0 &&
+      f.min <= f.max &&
+      f.max <= 100
+    )
+      return f as typeof defaults;
+  } catch {
+    /* Storage is optional */
+  }
+  return defaults;
+}
 function savedList(): string[] {
   try {
     const values = JSON.parse(localStorage.getItem("watchlist") ?? "[]");
@@ -137,7 +154,7 @@ function Catalog({
               open(m);
             }}
           >
-            <Thumbnail m={m} />
+            <Thumbnail m={m} lazy />
             <span>{m.question}</span>
             <b>{pct(m.probability)}</b>
           </button>
@@ -162,13 +179,14 @@ function App() {
       return false;
     }
   });
+  const alerts = useRules();
   const [watch, setWatch] = useState(savedList);
   const [storageError, setStorageError] = useState(false);
   const [page, setPage] = useState<(typeof pages)[number]>("Markets");
   const [text, setText] = useState("");
   const [catalog, setCatalog] = useState(false);
   const [category, setCategory] = useState("");
-  const [filters, setFilters] = useState(defaults);
+  const [filters, setFilters] = useState(loadFilters);
   const [chosen, setChosen] = useState("");
   const [detail, setDetail] = useState(location.hash.slice(1));
   const search = useRef<HTMLInputElement>(null);
@@ -184,15 +202,24 @@ function App() {
   const canSearch = !sample && text.trim().length >= 2;
   const all = data?.markets ?? [];
   const detailId = /^\d{1,20}$/.test(detail) ? detail : "";
-  const missing = [...new Set([...(isWatch ? watch : []), detailId])].filter(
-    (id) => id && data && !sample && !all.some((m) => m.id === id),
-  );
+  const missing = [
+    ...new Set([
+      ...(isWatch ? watch : []),
+      ...alerts.rules.filter((r) => !r.hit).map((r) => r.id),
+      detailId,
+    ]),
+  ].filter((id) => id && data && !sample && !all.some((m) => m.id === id));
   const extra = useQueries({ queries: missing.map(marketQuery) });
   const available = all.concat(
     extra.flatMap((result) => (result.data ? [result.data] : [])),
   );
+  const quotes = all.concat(
+    extra.flatMap((result) =>
+      result.data && !result.isError && !result.isStale ? [result.data] : [],
+    ),
+  );
   const source = isWatch ? available.filter((m) => watch.includes(m.id)) : all;
-  const rows = filterMarkets(source, filters, text, category);
+  const rows = filterMarkets(source, filters, text, category, data?.timestamp);
   const market = rows.find((m) => m.id === chosen) ?? focusMarket(rows);
   const active = available.find((m) => m.id === detailId);
   const busy = extra.some((q) => q.isPending);
@@ -254,13 +281,20 @@ function App() {
   function navigate(next: typeof page) {
     if ((next === "Watchlist") !== isWatch) {
       reset();
-      if (isWatch) setFilters(defaults);
+      if (isWatch) setFilters(loadFilters());
     }
     setPage(next);
     window.scrollTo(0, 0);
   }
   function open(m: Market) {
     location.hash = m.id;
+  }
+  function choose(m: Market) {
+    setChosen(m.id);
+    if (window.innerWidth <= 940)
+      document
+        .querySelector(".market-panel")
+        ?.scrollIntoView({ block: "start" });
   }
   function close() {
     history.replaceState(null, "", location.pathname + location.search);
@@ -273,6 +307,7 @@ function App() {
         <div className="wrap header-inner">
           <button
             className="brand"
+            aria-label="bckfv Terminal"
             onClick={() => {
               navigate("Markets");
               setChosen("");
@@ -282,7 +317,7 @@ function App() {
             }}
           >
             <img src="/mark.svg" alt="" />
-            Polymarket<span>Terminal</span>
+            bckfv<span>Terminal</span>
           </button>
           <nav>
             {pages.map((name, i) => {
@@ -336,11 +371,19 @@ function App() {
               aria-label="Refresh data"
               title="Refresh data"
               disabled={overview.isFetching}
-              onClick={() => client.invalidateQueries()}
+              onClick={() => client.invalidateQueries({ type: "active" })}
             >
               <RefreshCw className={overview.isFetching ? "spin" : ""} />
             </button>
             <span className="divider" />
+            <Alerts
+              store={alerts}
+              markets={quotes}
+              enabled={!!data && !sample && !stale}
+              open={(id) => {
+                location.hash = id;
+              }}
+            />
             <button
               className="icon"
               title={themeLabel}
@@ -365,7 +408,7 @@ function App() {
         </div>
       </header>
       <main className="wrap">
-        <h1 className="sr-only">Polymarket Terminal · {page}</h1>
+        <h1 className="sr-only">bckfv Terminal · {page}</h1>
         {!data ? (
           <div className="empty big" role="status">
             {overview.isPending ? (
@@ -390,6 +433,12 @@ function App() {
                 ) : (
                   "Live feed unavailable"
                 )}
+              </div>
+            )}
+            {data.partial && (
+              <div className="notice">
+                Some ranking feeds are unavailable. Totals reflect the loaded
+                markets.
               </div>
             )}
             {storageError && (
@@ -424,19 +473,16 @@ function App() {
               ) : (
                 <div className="split">
                   <MarketPanel
+                    alerts={alerts}
                     market={market}
                     rows={rows}
                     sample={sample}
                     saved={watch.includes(market.id)}
                     toggle={() => toggle(market.id)}
-                    choose={(m) => setChosen(m.id)}
+                    choose={choose}
                     open={() => open(market)}
                   />
-                  <Movers
-                    rows={rows}
-                    choose={(m) => setChosen(m.id)}
-                    selected={market.id}
-                  />
+                  <Movers rows={rows} choose={choose} selected={market.id} />
                 </div>
               ))}
             {!emptyList && (
@@ -501,7 +547,7 @@ function App() {
             )}
             {rows.length ? (
               <MarketTable
-                key={JSON.stringify([page, category, filters, text])}
+                scope={JSON.stringify([page, category, filters, text])}
                 timestamp={data.timestamp}
                 rows={rows}
                 sample={sample}
@@ -558,8 +604,10 @@ function App() {
               <Modal wide label="Market details" close={close}>
                 {active ? (
                   <MarketPanel
+                    alerts={alerts}
+                    key={active.id}
                     market={active}
-                    rows={rows}
+                    rows={available}
                     sample={sample}
                     saved={watch.includes(active.id)}
                     toggle={() => toggle(active.id)}
@@ -579,7 +627,17 @@ function App() {
               </Modal>
             )}
             <footer>
-              <span>Polymarket Gamma · Data API · CLOB</span>
+              <span>
+                Built by{" "}
+                <a
+                  href="https://github.com/bckfv49"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  bckfv
+                </a>{" "}
+                · Polymarket Gamma, Data API &amp; CLOB
+              </span>
               <span>
                 {rows.length} of {source.length} markets · All times UTC
               </span>

@@ -13,10 +13,30 @@ import {
 } from "./market";
 
 export function Spark({ m, sample }: { m: Market; sample: boolean }) {
-  const { data } = useHistory(m, sample);
-  if (!data?.length) return <span className="spark">—</span>;
+  const host = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => setVisible(entries.at(-1)!.isIntersecting),
+      { rootMargin: "160px" },
+    );
+    observer.observe(host.current!);
+    return () => observer.disconnect();
+  }, []);
+  const { data } = useHistory(visible ? m : undefined, sample);
+  if (!data?.length)
+    return (
+      <span ref={host} className="spark">
+        —
+      </span>
+    );
   const points = windowPoints(data, 7, data.at(-1)![0]);
-  if (points.length < 2) return <span className="spark">—</span>;
+  if (points.length < 2)
+    return (
+      <span ref={host} className="spark">
+        —
+      </span>
+    );
   const prices = points.map((p) => p[1]),
     low = Math.min(...prices),
     high = Math.max(...prices);
@@ -30,26 +50,28 @@ export function Spark({ m, sample }: { m: Market; sample: boolean }) {
     )
     .join(" ");
   return (
-    <svg
-      className={
-        "spark " +
-        (last[1] === prices[0] ? "" : last[1] > prices[0] ? "up" : "down")
-      }
-      viewBox="0 0 96 28"
-      aria-label={
-        "7 day trend from " + pct(prices[0], 2) + " to " + pct(last[1], 2)
-      }
-      role="img"
-    >
-      <polyline
-        stroke="currentColor"
-        fill="none"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        points={path}
-      />
-    </svg>
+    <span ref={host} className="spark">
+      <svg
+        className={
+          "spark " +
+          (last[1] === prices[0] ? "" : last[1] > prices[0] ? "up" : "down")
+        }
+        viewBox="0 0 96 28"
+        aria-label={
+          "7 day trend from " + pct(prices[0], 2) + " to " + pct(last[1], 2)
+        }
+        role="img"
+      >
+        <polyline
+          stroke="currentColor"
+          fill="none"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          points={path}
+        />
+      </svg>
+    </span>
   );
 }
 
@@ -107,7 +129,9 @@ export function Chart({
     rows.reduce((best, row) =>
       Math.abs(row[0] - t) < Math.abs(best[0] - t) ? row : best,
     );
-  const second = other.length ? closest(other, current[0]) : null;
+  const nearest = other.length ? closest(other, current[0]) : null;
+  const second =
+    nearest && Math.abs(nearest[0] - current[0]) <= 3600 ? nearest : null;
   const intraday = end - start <= day * 1.1;
   const labelCount = Math.min(
     width < 500 ? 4 : range === 7 ? 8 : 7,
@@ -118,7 +142,7 @@ export function Chart({
       ref={box}
       className="chart"
       role="slider"
-      aria-label="Hourly price history, use arrow keys to inspect"
+      aria-label="Price history, use arrow keys to inspect"
       aria-valuemin={0}
       aria-valuemax={points.length - 1}
       aria-valuenow={cursor ?? points.length - 1}
@@ -167,8 +191,8 @@ export function Chart({
         </title>
         <defs>
           <linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
-            <stop stopColor="var(--blue)" stopOpacity=".33" />
-            <stop offset="1" stopColor="var(--blue)" stopOpacity=".015" />
+            <stop stopColor="var(--series)" stopOpacity=".33" />
+            <stop offset="1" stopColor="var(--series)" stopOpacity=".015" />
           </linearGradient>
         </defs>
         {labels.map((v, i) => (
@@ -215,7 +239,7 @@ export function Chart({
           }
           fill={"url(#" + id + ")"}
         />
-        <path d={line1} className="series" stroke="var(--blue)" />
+        <path d={line1} className="series" stroke="var(--series)" />
         {other.length > 1 && (
           <path d={line(other)} className="series" stroke="var(--compare)" />
         )}
@@ -223,7 +247,7 @@ export function Chart({
           x2={w + 8}
           y1={y(last[1])}
           y2={y(last[1])}
-          stroke="var(--blue)"
+          stroke="var(--series)"
           strokeOpacity=".6"
           strokeDasharray="4 4"
         />
@@ -259,7 +283,7 @@ export function Chart({
           r="5"
           stroke="var(--panel)"
           strokeWidth="2"
-          fill="var(--blue)"
+          fill="var(--series)"
         />
         {second && (
           <circle

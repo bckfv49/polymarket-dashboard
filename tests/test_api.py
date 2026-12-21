@@ -126,6 +126,15 @@ def test_book_trades_and_search(monkeypatch):
         assert len(trades) == 1 and "name" not in trades[0]
 
 
+def test_invalid_book_does_not_report_epoch_time():
+    def handle(request):
+        return httpx.Response(200, json={"bids": [], "asks": [], "timestamp": "invalid"})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(ValueError, match="timestamp"):
+            polymarket.fetch_book(client, "11")
+
+
 def test_simultaneous_readers_share_requests():
     calls = []
 
@@ -137,3 +146,13 @@ def test_simultaneous_readers_share_requests():
         feed = Feed(client)
         list(pool.map(lambda key: feed.cached("history", key, lookup), ["11"] * 8))
         assert calls == ["11"]
+
+
+def test_intraday_history_requests_five_minute_buckets():
+    def handle(request):
+        assert request.url.params["bucketSeconds"] == "300"
+        assert request.url.params["interval"] == "1d"
+        return httpx.Response(200, json={"data": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert polymarket.fetch_price_history(client, "11", intraday=True) == []

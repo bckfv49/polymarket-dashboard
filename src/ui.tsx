@@ -9,12 +9,14 @@ import {
 } from "lucide-react";
 import { delta, matches, pct, type Market } from "./market";
 
-export function Thumbnail({ m }: { m: Market }) {
+export function Thumbnail({ m, lazy = false }: { m: Market; lazy?: boolean }) {
   const [failed, setFailed] = useState("");
   return m.image && failed !== m.image ? (
     <img
       className="thumb"
       src={m.image}
+      loading={lazy ? "lazy" : "eager"}
+      decoding="async"
       referrerPolicy="no-referrer"
       alt=""
       onError={() => setFailed(m.image)}
@@ -179,7 +181,7 @@ export function Picker({
       <div className="picker-list">
         {filtered.map((m) => (
           <button key={m.id} onClick={() => choose(m)}>
-            <Thumbnail m={m} />
+            <Thumbnail m={m} lazy />
             <span>{m.question}</span>
             <b>{pct(m.probability)}</b>
           </button>

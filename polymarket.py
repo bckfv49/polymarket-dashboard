@@ -93,6 +93,8 @@ def summarize(market: dict) -> dict | None:
         "event": str(event.get("slug") or ""),
         "outcomes": outcomes,
         "probability": price,
+        "bid": number(market.get("bestBid")),
+        "ask": number(market.get("bestAsk")),
         "volume": number(market.get("volumeNum", market.get("volume"))) or 0,
         "volume24h": number(market.get("volume24hr")) or 0,
         "liquidity": number(market.get("liquidityNum", market.get("liquidity"))) or 0,
@@ -135,14 +137,16 @@ def load_markets(client: httpx.Client) -> list[dict]:
     return sorted(markets.values(), key=lambda m: m["volume24h"], reverse=True)
 
 
-def fetch_price_history(client: httpx.Client, token_id: str) -> list[tuple[int, float]]:
+def fetch_price_history(
+    client: httpx.Client, token_id: str, intraday: bool = False
+) -> list[tuple[int, float]]:
     """One month fits on a single page at hourly resolution."""
     response = client.get(
         HISTORY_API,
         params={
             "tokenId": token_id,
-            "interval": "1m",
-            "bucketSeconds": 3600,
+            "interval": "1d" if intraday else "1m",
+            "bucketSeconds": 300 if intraday else 3600,
             "limit": 1000,
         },
     )
@@ -176,6 +180,13 @@ def fetch_book(client: httpx.Client, token_id: str) -> dict:
     data = response.json()
     if not isinstance(data, dict):
         raise ValueError("Unexpected book response")
+    stamp = number(data.get("timestamp"))
+    if (
+        stamp is None
+        or not 0 < stamp < 1e14
+        or not all(isinstance(data.get(side), list) for side in ("bids", "asks"))
+    ):
+        raise ValueError("Invalid book levels or timestamp")
 
     def levels(side):
         rows = []
@@ -190,7 +201,7 @@ def fetch_book(client: httpx.Client, token_id: str) -> dict:
     return {
         "bids": levels("bids"),
         "asks": levels("asks"),
-        "timestamp": int((number(data.get("timestamp")) or 0) / 1000),
+        "timestamp": int(stamp / 1000),
     }
 
 
