@@ -1,35 +1,82 @@
-"""Streamlit-cached data access layer.
+"""Small bounded caches shared by the API worker's request threads."""
 
-Everything the UI reads goes through here, so caching lives in one place
-instead of being sprinkled across the pages.
-"""
+import json
+import logging
+from threading import BoundedSemaphore, Lock
+from time import monotonic, time
 
-import pandas as pd
-import streamlit as st
+import httpx
+from cachetools import TTLCache
 
-from polymarket import fetch_price_history, load_markets
-
-
-@st.cache_data(ttl=300)
-def get_markets():
-    """Snapshot of active markets, refreshed at most every five minutes."""
-    df = pd.DataFrame(load_markets())
-    end = pd.to_datetime(df["end_date"], errors="coerce", utc=True)
-    df["days_left"] = (end - pd.Timestamp.now(tz="UTC")).dt.days
-    return df
+import polymarket as api
+from snapshot import SNAPSHOT
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def get_history(token_id):
-    """Roughly a month of hourly prices for one outcome token."""
-    points = fetch_price_history(token_id, interval="1m", fidelity=60)
+class Feed:
+    def __init__(self, client: httpx.Client):
+        self.client = client
+        self.sample = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+        self.latest = None
+        self.refresh_at = 0
+        self.refresh_lock = Lock()
+        self.caches = {
+            "search": TTLCache(32, ttl=120),
+            "market": TTLCache(256, ttl=120),
+            "history": TTLCache(512, ttl=300),
+            "book": TTLCache(64, ttl=10),
+            "trades": TTLCache(64, ttl=15),
+        }
+        self.lock = Lock()
+        self.stripes = [Lock() for _ in range(64)]
+        self.limit = BoundedSemaphore(8)
 
-    if not points:
-        return pd.DataFrame(columns=["ts", "price"])
+    def overview(self):
+        with self.refresh_lock:
+            if monotonic() >= self.refresh_at:
+                try:
+                    rows = api.load_markets(self.client)
+                    self.latest = {"source": "live", "timestamp": int(time()), "markets": rows}
+                    self.refresh_at = monotonic() + 120
+                except (httpx.HTTPError, ValueError) as exc:
+                    logging.getLogger(__name__).warning("Gamma refresh failed: %s", exc)
+                    if self.latest:
+                        self.latest = {**self.latest, "source": "cached"}
+                    else:
+                        self.latest = {**self.example(), "source": "sample"}
+                    self.refresh_at = monotonic() + 30
+            return self.latest
 
-    df = pd.DataFrame(points)
-    df = df.rename(columns={"t": "ts", "p": "price"})
-    df["ts"] = pd.to_datetime(df["ts"], unit="s", utc=True)
-    df["price"] = pd.to_numeric(df["price"], errors="coerce")
+    def example(self):
+        return {
+            "source": "sample",
+            "markets": self.sample["markets"],
+            "timestamp": self.sample["timestamp"],
+        }
 
-    return df.dropna(subset=["price"]).sort_values("ts").reset_index(drop=True)
+    def cached(self, name, key, fetch):
+        # Serialize duplicate in-flight requests without blocking unrelated markets.
+        cache = self.caches[name]
+        with self.stripes[hash((name, key)) % len(self.stripes)]:
+            with self.lock:
+                if key in cache:
+                    return cache[key]
+            with self.limit:
+                value = fetch(self.client, key)
+            with self.lock:
+                cache[key] = value
+            return value
+
+    def search(self, query):
+        rows = self.cached("search", query, api.search_markets)
+        with self.lock:
+            for row in rows:
+                self.caches["market"][row["id"]] = row
+        return rows
+
+    def market(self, market_id):
+        # A saved market may have dropped out of both volume rankings.
+        if self.latest and self.latest["source"] != "sample":
+            for market in self.latest["markets"]:
+                if market["id"] == market_id:
+                    return market
+        return self.cached("market", market_id, api.fetch_market)

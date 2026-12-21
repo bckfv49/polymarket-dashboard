@@ -1,107 +1,83 @@
-# ◧ Polymarket Terminal
+# Polymarket Terminal
 
-A dark, minimal analytics terminal for [Polymarket](https://polymarket.com)
-prediction markets. Built with Python, Streamlit and Plotly on top of
-Polymarket's public APIs - no API key required.
+A read-only workspace for following prediction markets. Find the contracts moving today, compare their probability histories, and check how much liquidity sits behind a quote.
 
-![Python](https://img.shields.io/badge/python-3.13+-3987e5?logo=python&logoColor=white)
-![Streamlit](https://img.shields.io/badge/streamlit-app-e66767?logo=streamlit&logoColor=white)
-![License](https://img.shields.io/github/license/bckfv49/polymarket-dashboard?color=898781)
+![Polymarket Terminal showing a Bitcoin market, daily movers and the market screener](docs/overview.png)
 
-![Overview](docs/overview.png)
+## Run locally
 
-## What it does
+With Docker Compose, run `docker compose up --build` from the repository root. Open [localhost:3000](http://localhost:3000). Public data requires no API key or wallet.
 
-Prediction markets price the crowd's belief about the future: a contract
-trading at $0.73 means the market puts the event at roughly 73%. This terminal
-reads those prices live and turns them into something you can actually scan.
+For a repeatable demo, open [the dated sample](http://localhost:3000/?sample=1). This mode reads recorded prices from the repository and hides the live book, trades and catalog search. Market thumbnails still load from Polymarket when available.
 
-- **Overview** - KPI tiles, volume leaders, and a conviction chart showing how
-  far each market sits from a 50/50 coin flip.
-- **Market landscape** - an interactive 3D explorer plotting volume, liquidity,
-  time to resolution and implied probability at once.
-- **Market detail** - one month of hourly price history per market, with 24h and
-  7d moves, period high/low, and a range selector.
-- **Filters** - search, minimum volume and a probability band that strips out
-  longshot contracts, applied to every view at once.
+### From source
 
-![Market landscape](docs/landscape.png)
-![Market detail](docs/detail.png)
+Use Python 3.11+ and Node.js 24.
 
-## Tech stack
-
-| Layer | Choice |
-|---|---|
-| Data | Polymarket Gamma API (metadata) + CLOB API (price history) |
-| Fetching | `httpx` |
-| Processing | `pandas` |
-| Charts | `plotly` |
-| UI | `streamlit`, multipage |
-
-## Project structure
-
-The code is layered so each module only knows about the one below it.
-
-```
-polymarket.py              API client - pure Python, no Streamlit imports
-data.py                    Cached data-access layer (5-minute TTL)
-theme.py                   Design tokens, CSS and shared chart chrome
-app.py                     Overview page
-pages/1_Market_detail.py   Price history for a single market
-fetch_markets.py           CLI helper: top markets by volume
-probe_clob.py              Dev script for inspecting the CLOB response shape
-```
-
-Keeping `polymarket.py` free of Streamlit means the same client can back a bot,
-a scheduled collector or a test suite without changes.
-
-## Running it locally
-
-```bash
+```sh
 git clone https://github.com/bckfv49/polymarket-dashboard.git
 cd polymarket-dashboard
-
 python -m venv .venv
-source .venv/bin/activate        # macOS / Linux
-.venv\Scripts\Activate.ps1       # Windows PowerShell
-
+source .venv/bin/activate
 pip install -r requirements.txt
-streamlit run app.py
+npm ci
+npm run build
+python -m uvicorn app:app --port 3000
 ```
 
-The dashboard opens at `http://localhost:8501`. Both APIs are public and
-read-only, so there is nothing to configure.
+On Windows, activate the environment with `.venv\Scripts\Activate.ps1`. For frontend development run the API on port 8765 and `npm run dev` in a second terminal. Vite proxies `/api` to that port.
 
-## Design notes
+## Explore the terminal
 
-The charts follow a few deliberate rules rather than library defaults:
+- Press `/` to filter by question, category or outcome. Press **Enter** to search the wider Polymarket catalog. **Esc** clears the local search or closes the active dialog.
+- Select a mover or use the chart title to switch contracts. **Compare** plots two contracts on the same probability and time axes. Use the arrow keys to inspect observations.
+- Open a table row to inspect the order book, recent trades, hourly observations and resolution rules. The URL includes the market ID so you can bookmark it.
+- Star a contract to keep it on this browser's watchlist. Export the entire filtered selection or one contract's price history as CSV.
 
-- **One series, one color.** Bar length already encodes volume, so shading bars
-  by volume would double-encode it and waste the only free channel.
-- **Sequential for magnitude, diverging for polarity.** A single blue ramp where
-  more means darker; blue/red around a neutral midpoint where 50% is a
-  meaningful zero.
-- **3D for exploration only.** Perspective makes precise comparison unreliable,
-  so the 3D view is for spotting shape and outliers - every exact value is
-  readable from the 2D charts and tables.
-- **Nothing is gated behind a hover.** Each chart has a table twin, so values
-  stay reachable by keyboard and screen reader.
-- **Neutral deltas.** A rising probability is not inherently good or bad, so the
-  sign carries direction and color stays out of it.
+![Market detail with hourly history, period statistics and both sides of the order book](docs/detail.png)
 
-The palette was checked for colorblind separation - the blue/red pair measures
-ΔE 19.2 under protanopia against a threshold of 8.
+### Landscape
 
-## Roadmap
+Drag the plot or use the arrow keys to rotate it. Volume and liquidity use logarithmic scales. Height represents time to close and brighter dots indicate greater first-outcome probability. Select a dot to inspect the contract. **Conviction** ranks contracts by absolute distance from 50%.
 
-- [ ] SQLite collector storing snapshots over time
-- [ ] 24h movers ranked by probability change
-- [ ] Sparklines in the market table
-- [ ] Scheduled collection via GitHub Actions
-- [ ] Tests (`pytest`) and linting (`ruff`) in CI
-- [ ] Public deployment on Streamlit Community Cloud
-- [ ] Cross-venue comparison against Kalshi
+![Market landscape with volume leaders](docs/landscape.png)
+
+## Reading the numbers
+
+The overview combines the top 200 markets by 24-hour volume with the top 100 by lifetime volume, deduplicated by market ID. The default screen keeps contracts between 2% and 98% with at least $100,000 in total volume. Use **Filters → Clear limits → Apply filters** to see the full selection. Summary values describe the current selection.
+
+Prices refer to the first outcome returned by Polymarket. That might be Yes, a team name or Over. A price of $0.62 implies a 62% probability. A move to $0.65 is **+3 percentage points**. A dash means no change figure was supplied. Each mover represents a different event.
+
+The initial chart favors contracts between 15% and 85%, ranked by total volume times the absolute one-day move. The large quote comes from Gamma. The endpoint label on the chart shows the latest recorded history observation, which can differ from the quote. All timestamps use UTC.
+
+## Architecture
+
+React and TypeScript render the interface and SVG charts. TanStack Query manages browser requests. FastAPI serves the production build and a small set of [JSON endpoints](http://localhost:3000/docs). The Python client is also usable on its own via `python fetch_markets.py` and `python probe_history.py`.
+
+| Feed | Public source | Server cache |
+| --- | --- | --- |
+| Markets, search, daily and weekly changes | Gamma | 2 minutes |
+| Monthly history at hourly resolution | Data API v2 | 5 minutes |
+| Top ten bid and ask levels | CLOB | 10 seconds |
+| Recent trades | Data API v2 | 15 seconds |
+
+The book and trade tabs poll every 15 seconds while visible. Each API worker coalesces concurrent requests for the same key and limits outgoing requests. If Gamma fails, the overview keeps the last successful snapshot or loads the dated sample on a cold start. A notice identifies the source and timestamp. Run `python snapshot.py` to refresh the sample from public data.
+
+## Checks
+
+```sh
+pip install -r requirements-dev.txt
+ruff check .
+ruff format --check .
+python -m pytest -q
+npm test
+npm run build
+npx playwright install chromium
+npm run test:browser
+```
+
+The browser tests use the recorded sample and mocked API responses. They cover keyboard navigation, filtering, CSV downloads, watchlist persistence, comparisons, catalog search and narrow screens.
 
 ## License
 
-MIT - see [LICENSE](LICENSE).
+[MIT](LICENSE). Independent project using [Polymarket's public APIs](https://docs.polymarket.com/). Market data and thumbnails belong to their respective providers.
