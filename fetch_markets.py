@@ -1,18 +1,16 @@
-"""CLI helper: print the top Polymarket markets by volume."""
+"""Print the ten most actively traded markets of the last 24 hours."""
 
-from polymarket import load_markets
+from polymarket import load_markets, make_client
 
 
 def main():
-    markets = load_markets()
-
-    print(f"Fetched {len(markets)} active markets. Top 10 by volume:\n")
+    with make_client() as client:
+        markets = load_markets(client)
     for i, market in enumerate(markets[:10], start=1):
-        print(f"{i:>2}. {market['question'][:70]}")
+        print(f"{i:>2}. {market['question']}")
         print(
-            f"    YES: {market['probability']:.0%}"
-            f" | volume: ${market['volume']:,.0f}"
-            f" | ends: {market['end_date'] or 'n/a'}"
+            f"    {market['outcomes'][0]} {market['probability']:.2%}"
+            f" | 24h volume ${market['volume24h']:,.0f}"
         )
 
 

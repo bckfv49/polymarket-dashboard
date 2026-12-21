@@ -1,0 +1,412 @@
+import { useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  SlidersHorizontal,
+} from "lucide-react";
+import {
+  date,
+  day,
+  dollars,
+  download,
+  money,
+  pct,
+  rank,
+  unlimited,
+  type Filters,
+  type Market,
+  type Sort,
+} from "./market";
+import { Change, Close, Modal, StarButton, Thumbnail } from "./ui";
+import { Spark } from "./Chart";
+
+function FilterForm({
+  value,
+  apply,
+  close,
+}: {
+  value: Filters;
+  apply: (value: Filters) => void;
+  close: () => void;
+}) {
+  const [draft, set] = useState(value);
+  const [persist, setPersist] = useState(false);
+  const [storageFailed, setStorageFailed] = useState(false);
+  return (
+    <Modal label="Market filters" close={close}>
+      <div className="dialog-heading">
+        <h2>Market filters</h2>
+        <Close close={close} />
+      </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (persist) {
+            try {
+              localStorage.setItem("bckfv.filters", JSON.stringify(draft));
+            } catch {
+              setStorageFailed(true);
+              return;
+            }
+          }
+          apply(draft);
+          close();
+        }}
+      >
+        <label>
+          Minimum total volume
+          <select
+            value={draft.volume}
+            onChange={(e) => set({ ...draft, volume: Number(e.target.value) })}
+          >
+            {[0, 10000, 100000, 500000, 1000000, 5000000, 10000000].map((v) => (
+              <option key={v} value={v}>
+                {v ? money(v) : "Any volume"}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="pair">
+          <label>
+            Min probability (%)
+            <input
+              type="number"
+              step="any"
+              min={0}
+              max={draft.max}
+              required
+              value={draft.min}
+              onChange={(e) => set({ ...draft, min: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            Max probability (%)
+            <input
+              type="number"
+              step="any"
+              min={draft.min}
+              max={100}
+              required
+              value={draft.max}
+              onChange={(e) => set({ ...draft, max: Number(e.target.value) })}
+            />
+          </label>
+        </div>
+        <div className="pair">
+          <label>
+            Minimum liquidity
+            <select
+              value={draft.liquidity}
+              onChange={(e) =>
+                set({ ...draft, liquidity: Number(e.target.value) })
+              }
+            >
+              {[0, 10000, 50000, 100000, 500000, 1000000].map((v) => (
+                <option key={v} value={v}>
+                  {v ? money(v) : "Any liquidity"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Closing within
+            <select
+              value={draft.days}
+              onChange={(e) => set({ ...draft, days: Number(e.target.value) })}
+            >
+              {[0, 1, 7, 30, 90].map((v) => (
+                <option key={v} value={v}>
+                  {v ? (v === 1 ? "24 hours" : v + " days") : "Any time"}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <label className="remember">
+          <input
+            type="checkbox"
+            checked={persist}
+            onChange={(e) => setPersist(e.target.checked)}
+          />
+          Use these filters on startup
+        </label>
+        {storageFailed && (
+          <span role="alert">
+            Storage unavailable. Uncheck the startup option to continue.
+          </span>
+        )}
+        <p>
+          Probability, history and changes follow the first listed outcome.
+          Changes are in percentage points.
+        </p>
+        <div className="actions">
+          <button
+            type="button"
+            className="control"
+            onClick={() => set(unlimited)}
+          >
+            Clear limits
+          </button>
+          <button className="control primary">Apply filters</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function Controls({
+  category,
+  categories,
+  select,
+  filters,
+  apply,
+  rows,
+  timestamp,
+}: {
+  category: string;
+  categories: string[];
+  select: (c: string) => void;
+  filters: Filters;
+  apply: (f: Filters) => void;
+  rows: Market[];
+  timestamp: number;
+}) {
+  const [show, set] = useState(false);
+  const count =
+    Number(filters.volume > 0) +
+    Number(!!filters.days) +
+    Number(!!filters.liquidity) +
+    Number(filters.min > 0 || filters.max < 100);
+  function exportView() {
+    download("polymarket-" + timestamp, [
+      [
+        "id",
+        "Market",
+        "Category",
+        "Outcome",
+        "Probability",
+        "24h change (pp)",
+        "7d change (pp)",
+        "24h volume USD",
+        "Total volume USD",
+        "Liquidity USD",
+        "End UTC",
+        "As of UTC",
+      ],
+      ...rows.map((m) => [
+        m.id,
+        m.question,
+        m.category,
+        m.outcomes[0],
+        m.probability,
+        m.change24h === null ? null : Number((m.change24h * 100).toFixed(4)),
+        m.change7d === null ? null : Number((m.change7d * 100).toFixed(4)),
+        m.volume24h,
+        m.volume,
+        m.liquidity,
+        m.end ? new Date(m.end * 1000).toISOString() : null,
+        new Date(timestamp * 1000).toISOString(),
+      ]),
+    ]);
+  }
+  return (
+    <div className="controls">
+      <div className="categories" role="group" aria-label="Market category">
+        {["", ...categories].map((c) => (
+          <button
+            key={c}
+            aria-pressed={category === c}
+            onClick={() => select(c)}
+          >
+            {c || "All markets"}
+          </button>
+        ))}
+      </div>
+      <div className="tools">
+        <button className="control" onClick={() => set(true)}>
+          <SlidersHorizontal />
+          Filters{!!count && <span className="count">{count}</span>}
+        </button>
+        <button
+          className="control export"
+          aria-label="Export CSV"
+          title="Export filtered markets as CSV"
+          onClick={exportView}
+          disabled={!rows.length}
+        >
+          <Download />
+          <span>Export</span>
+        </button>
+      </div>
+      {show && (
+        <FilterForm value={filters} apply={apply} close={() => set(false)} />
+      )}
+    </div>
+  );
+}
+
+interface TableProps {
+  scope: string;
+  rows: Market[];
+  sample: boolean;
+  watch: string[];
+  toggle: (id: string) => void;
+  open: (m: Market) => void;
+  timestamp: number;
+}
+export function MarketTable({
+  scope,
+  rows,
+  sample,
+  watch,
+  toggle,
+  open,
+  timestamp,
+}: TableProps) {
+  const [sort, setSort] = useState<Sort>("volume24h");
+  const [desc, setDesc] = useState(true);
+  const [paging, setPaging] = useState({ scope, page: 0 });
+  const page = paging.scope === scope ? paging.page : 0;
+  function setPage(value: number) {
+    setPaging({ scope, page: value });
+  }
+  const [size, setSize] = useState(15);
+  const index = Math.min(page, Math.max(0, Math.ceil(rows.length / size) - 1));
+  const offset = index * size;
+  const visible = rank(rows, sort, desc).slice(offset, offset + size);
+  function col(key: Sort, name: string, cls = "") {
+    return (
+      <th
+        className={cls}
+        aria-sort={sort === key ? (desc ? "descending" : "ascending") : "none"}
+      >
+        <button
+          onClick={() => {
+            setSort(key);
+            setDesc(key === sort ? !desc : key !== "question" && key !== "end");
+            setPage(0);
+          }}
+        >
+          {name}
+          {key === sort ? desc ? <ArrowDown /> : <ArrowUp /> : <ArrowUpDown />}
+        </button>
+      </th>
+    );
+  }
+  return (
+    <section className="table-section" aria-label="Market list">
+      <table className="markets">
+        <thead>
+          <tr>
+            <th aria-label="Watchlist" />
+            {col("question", "Market")}
+            {col("probability", "Probability")}
+            {col("change24h", "24h change")}
+            <th className="trend">7d trend</th>
+            {col("volume24h", "24h volume", "daily")}
+            {col("volume", "Total volume", "total")}
+            {col("liquidity", "Liquidity", "liquid")}
+            {col("end", "Ends", "ends")}
+          </tr>
+        </thead>
+        <tbody>
+          {visible.map((m) => (
+            <tr key={m.id} onClick={() => open(m)}>
+              <td>
+                <StarButton
+                  m={m}
+                  saved={watch.includes(m.id)}
+                  toggle={() => toggle(m.id)}
+                />
+              </td>
+              <td>
+                <button className="row-title" title={m.question}>
+                  <Thumbnail m={m} />
+                  <span>
+                    {m.question}
+                    <small>
+                      {m.category}
+                      {m.outcomes[0] !== "Yes" && " · " + m.outcomes[0]}
+                    </small>
+                  </span>
+                </button>
+              </td>
+              <td>
+                <span className="probability">
+                  <span className="bar">
+                    <span style={{ width: m.probability * 100 + "%" }} />
+                  </span>
+                  <b title={pct(m.probability, 3)}>{pct(m.probability)}</b>
+                </span>
+              </td>
+              <td>
+                <Change n={m.change24h} />
+              </td>
+              <td className="trend">
+                <Spark m={m} sample={sample} />
+              </td>
+              <td className="daily" title={dollars(m.volume24h)}>
+                {money(m.volume24h)}
+              </td>
+              <td className="total" title={dollars(m.volume)}>
+                {money(m.volume)}
+              </td>
+              <td className="liquid" title={dollars(m.liquidity)}>
+                {money(m.liquidity)}
+              </td>
+              <td
+                className="ends"
+                title={
+                  m.end
+                    ? Math.ceil((m.end - timestamp) / day) + " days to close"
+                    : ""
+                }
+              >
+                {date(m.end, true)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="pager">
+        <span>
+          {offset + 1}–{offset + visible.length} of {rows.length} markets
+        </span>
+        <label>
+          Rows
+          <select
+            value={size}
+            onChange={(e) => {
+              setPage(0);
+              setSize(Number(e.target.value));
+            }}
+          >
+            {[10, 15, 20, 30].map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
+        <button
+          className="icon"
+          aria-label="Previous page"
+          disabled={!index}
+          onClick={() => setPage(index - 1)}
+        >
+          <ChevronLeft />
+        </button>
+        <button
+          className="icon"
+          aria-label="Next page"
+          disabled={offset + size >= rows.length}
+          onClick={() => setPage(index + 1)}
+        >
+          <ChevronRight />
+        </button>
+      </div>
+    </section>
+  );
+}

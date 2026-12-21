@@ -1,0 +1,158 @@
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+import polymarket
+from app import app
+from data import Feed
+
+ROW = {
+    "id": "42",
+    "question": "Arsenal vs Chelsea",
+    "conditionId": "c1",
+    "outcomes": '["Arsenal","Chelsea"]',
+    "outcomePrices": '["0.72","0.28"]',
+    "clobTokenIds": '["11","22"]',
+    "volumeNum": "1000",
+    "volume24hr": "99.5",
+    "tags": [{"label": "Sports"}],
+}
+
+
+def test_named_outcome_and_string_fields():
+    m = polymarket.summarize(ROW)
+    assert (m["outcomes"][0], m["token"], m["probability"]) == ("Arsenal", "11", 0.72)
+    assert m["volume24h"] == 99.5
+    assert m["category"] == "Sports"
+    assert m["change24h"] is None
+    assert polymarket.summarize({**ROW, "outcomePrices": [0, 1]})["probability"] == 0
+
+
+@pytest.mark.parametrize("price", [None, "bad json", [], ["nan"], ["Infinity"], [1.01], [-1]])
+def test_invalid_prices_are_not_zeroes(price):
+    assert polymarket.summarize({**ROW, "outcomePrices": price}) is None
+
+
+def test_history_window_and_values():
+    def handle(request):
+        assert request.url.params["tokenId"] == "11"
+        assert request.url.params["bucketSeconds"] == "3600"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"timestamp": 2, "price": "0.4"},
+                    {"timestamp": 1, "price": 0},
+                    {"timestamp": None, "price": 0.1},
+                    {"timestamp": 2, "price": 0.6},
+                    {"timestamp": 3, "price": 4},
+                ]
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert polymarket.fetch_price_history(client, "11") == [(1, 0), (2, 0.6)]
+
+
+def test_overview_cache_and_outage(monkeypatch):
+    def offline(*_args):
+        raise httpx.ReadTimeout("offline")
+
+    with TestClient(app) as client:
+        feed = app.state.feed
+        monkeypatch.setattr(polymarket, "load_markets", offline)
+        data = client.get("/api/markets").json()
+        assert data["source"] == "sample"
+        sample_id = data["markets"][0]["id"]
+        assert client.get(f"/api/markets/{sample_id}/history?sample=true").json()
+        feed.refresh_at = 0
+        monkeypatch.setattr(polymarket, "load_markets", lambda _: [polymarket.summarize(ROW)])
+        live = client.get("/api/markets").json()
+        assert live["source"] == "live"
+        monkeypatch.setattr(polymarket, "load_markets", offline)
+        assert client.get("/api/markets").json() == live
+        feed.refresh_at = 0
+        assert client.get("/api/markets").json() == {**live, "source": "cached"}
+        assert client.get("/api/markets/not-an-id/book").status_code == 422
+        assert client.get("/api/markets/search?q=x").status_code == 422
+
+
+def test_book_trades_and_search(monkeypatch):
+    def handle(request):
+        if request.url.path == "/public-search":
+            return httpx.Response(
+                200,
+                json={
+                    "events": [
+                        {"slug": "cup", "markets": [ROW, {**ROW, "closed": True, "id": "2"}]}
+                    ]
+                },
+            )
+        if request.url.path == "/book":
+            assert request.url.params["token_id"] == "11"
+            levels = [{"price": p, "size": "10"} for p in (0.25, 0.4, 0.15)]
+            return httpx.Response(200, json={"asks": levels, "bids": levels, "timestamp": 123000})
+        assert request.url.params["conditionId"] == "c1"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "price": "0.3",
+                        "outcome": "Arsenal",
+                        "condition_id": "c1",
+                        "size": 10,
+                        "timestamp": 100,
+                        "side": "BUY",
+                        "name": "ignore",
+                    },
+                    {"condition_id": "c2"},
+                ]
+            },
+        )
+
+    monkeypatch.setattr(
+        polymarket, "make_client", lambda: httpx.Client(transport=httpx.MockTransport(handle))
+    )
+    with TestClient(app) as client:
+        rows = client.get("/api/markets/search?q=Arsenal").json()
+        assert len(rows) == 1 and rows[0]["event"] == "cup"
+        book = client.get("/api/markets/42/book").json()
+        assert book["bids"][0] == [0.4, 10] and book["asks"][0] == [0.15, 10]
+        assert book["timestamp"] == 123
+        trades = client.get("/api/markets/42/trades").json()
+        assert len(trades) == 1 and "name" not in trades[0]
+
+
+def test_invalid_book_does_not_report_epoch_time():
+    def handle(request):
+        return httpx.Response(200, json={"bids": [], "asks": [], "timestamp": "invalid"})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(ValueError, match="timestamp"):
+            polymarket.fetch_book(client, "11")
+
+
+def test_simultaneous_readers_share_requests():
+    calls = []
+
+    def lookup(_, key):
+        calls.append(key)
+        return []
+
+    with httpx.Client() as client, ThreadPoolExecutor(4) as pool:
+        feed = Feed(client)
+        list(pool.map(lambda key: feed.cached("history", key, lookup), ["11"] * 8))
+        assert calls == ["11"]
+
+
+def test_intraday_history_requests_five_minute_buckets():
+    def handle(request):
+        assert request.url.params["bucketSeconds"] == "300"
+        assert request.url.params["interval"] == "1d"
+        return httpx.Response(200, json={"data": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert polymarket.fetch_price_history(client, "11", intraday=True) == []
