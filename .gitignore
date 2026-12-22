@@ -222,3 +222,4 @@ node_modules/
 playwright-report/
 test-results/
 site-dist/
+static-dist/

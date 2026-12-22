@@ -8,7 +8,8 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs",
     "format": "prettier --write src tests/*.ts vite.config.ts index.html playwright.config.ts worker tests/*.mjs",
     "test:browser": "playwright test",
-    "build:worker": "npm run build && node worker/build.mjs"
+    "build:worker": "npm run build && node worker/build.mjs",
+    "build:static": "tsc --noEmit && vite build --mode static --base ./ --outDir static-dist/polymarket-dashboard"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

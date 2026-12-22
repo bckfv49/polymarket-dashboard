@@ -83,11 +83,13 @@ export function summarize(raw, parent = raw?.events?.[0]) {
   };
 }
 
-async function remote(path, params) {
+async function remote(path, params, signal) {
   const url = new URL(path);
   url.search = new URLSearchParams(params);
+  const timeout = AbortSignal.timeout(12000);
   const res = await fetch(url, {
-    signal: AbortSignal.timeout(9000),
+    signal:
+      signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : timeout,
     headers: { Accept: "application/json" },
   });
   if (!res.ok) throw Error(url.pathname + " returned " + res.status);
@@ -116,7 +118,7 @@ const sampleView = (s) => ({
   timestamp: s.timestamp,
   markets: s.markets,
 });
-async function overview(sample) {
+async function overview(sample, signal) {
   try {
     return await cached("overview", 120, async () => {
       const results = await Promise.allSettled(
@@ -125,17 +127,22 @@ async function overview(sample) {
           ["volume24hr", 0],
           ["volume24hr", 100],
         ].map(([order, offset]) =>
-          remote(gamma + "/markets", {
-            active: true,
-            closed: false,
-            order,
-            offset,
-            limit: 100,
-            ascending: false,
-            include_tag: true,
-          }),
+          remote(
+            gamma + "/markets",
+            {
+              active: true,
+              closed: false,
+              order,
+              offset,
+              limit: 100,
+              ascending: false,
+              include_tag: true,
+            },
+            signal,
+          ),
         ),
       );
+      signal?.throwIfAborted();
       const markets = ranked(
         results
           .flatMap((r) => (r.status === "fulfilled" ? list(r.value) : []))
@@ -151,22 +158,31 @@ async function overview(sample) {
       };
     });
   } catch {
+    signal?.throwIfAborted();
     const stale = memory.get("overview")?.value;
-    return stale ? { ...stale, source: "cached" } : sampleView(sample);
+    return stale ? { ...stale, source: "cached" } : sampleView(await sample());
   }
 }
-function lookup(id) {
+function lookup(id, signal) {
   return cached("id:" + id, 120, async () => {
-    const rows = await remote(gamma + "/markets", { id, include_tag: true });
+    const rows = await remote(
+      gamma + "/markets",
+      { id, include_tag: true },
+      signal,
+    );
     return summarize(list(rows).find((m) => String(m.id) === id)) ?? null;
   });
 }
-async function search(q) {
-  const payload = await remote(gamma + "/public-search", {
-    q,
-    events_status: "active",
-    limit_per_type: 10,
-  });
+async function search(q, signal) {
+  const payload = await remote(
+    gamma + "/public-search",
+    {
+      q,
+      events_status: "active",
+      limit_per_type: 10,
+    },
+    signal,
+  );
   const rows = ranked(
     list(payload.events)
       .filter((e) => !e.closed)
@@ -186,22 +202,30 @@ export function normalizeHistory(payload) {
   }
   return [...points].sort((a, b) => a[0] - b[0]);
 }
-async function detail(m, kind) {
+async function detail(m, kind, signal) {
   if (kind === "history" || kind === "intraday") {
     if (!m.token) return [];
     return normalizeHistory(
-      await remote(data + "/prices-history", {
-        tokenId: m.token,
-        interval: kind === "intraday" ? "1d" : "1m",
-        bucketSeconds: kind === "intraday" ? 300 : 3600,
-        limit: 1000,
-      }),
+      await remote(
+        data + "/prices-history",
+        {
+          tokenId: m.token,
+          interval: kind === "intraday" ? "1d" : "1m",
+          bucketSeconds: kind === "intraday" ? 300 : 3600,
+          limit: 1000,
+        },
+        signal,
+      ),
     );
   }
   if (kind === "book") {
-    const b = await remote("https://clob.polymarket.com/book", {
-      token_id: m.token,
-    });
+    const b = await remote(
+      "https://clob.polymarket.com/book",
+      {
+        token_id: m.token,
+      },
+      signal,
+    );
     const timestamp = num(b.timestamp);
     if (
       !(timestamp > 0 && timestamp < 1e14) ||
@@ -221,10 +245,14 @@ async function detail(m, kind) {
       timestamp: Math.floor(timestamp / 1000),
     };
   }
-  const payload = await remote(data + "/trades", {
-    conditionId: m.condition,
-    limit: 30,
-  });
+  const payload = await remote(
+    data + "/trades",
+    {
+      conditionId: m.condition,
+      limit: 30,
+    },
+    signal,
+  );
   return list(payload.data)
     .filter(
       (r) =>
@@ -245,7 +273,8 @@ async function detail(m, kind) {
     .sort((a, b) => b.timestamp - a.timestamp);
 }
 
-export async function api(url, sample) {
+export async function api(url, source, signal) {
+  const sample = typeof source === "function" ? source : () => source;
   const path = url.pathname.slice("/api/markets".length);
   const demo = url.searchParams.get("sample") === "true";
   const fail = (status) =>
@@ -255,17 +284,21 @@ export async function api(url, sample) {
       headers: { "Cache-Control": ttl ? "public, max-age=" + ttl : "no-store" },
     });
   try {
-    if (!path) return json(demo ? sampleView(sample) : await overview(sample));
+    if (!path)
+      return json(
+        demo ? sampleView(await sample()) : await overview(sample, signal),
+      );
     if (path === "/search") {
       const q = url.searchParams.get("q")?.trim();
       if (!q || q.length < 2 || q.length > 80) return fail(422);
-      return json(await cached("q:" + q, 90, () => search(q)));
+      return json(await cached("q:" + q, 90, () => search(q, signal)));
     }
     const match = path.match(/^\/(\d{1,20})(?:\/(history|book|trades))?$/);
     if (!match) return fail(404);
     const [, id, kind] = match;
-    if (demo && kind === "history") return json(sample.histories[id] ?? []);
-    const market = await lookup(id);
+    if (demo && kind === "history")
+      return json((await sample()).histories[id] ?? []);
+    const market = await lookup(id, signal);
     if (!market) return fail(404);
     if (!kind) return json(market);
     if (
@@ -281,11 +314,12 @@ export async function api(url, sample) {
       await cached(
         id + ":" + mode,
         { history: 300, intraday: 60, book: 10, trades: 15 }[mode],
-        () => detail(market, mode),
+        () => detail(market, mode, signal),
       ),
       mode === "history" ? 60 : 0,
     );
   } catch (err) {
+    signal?.throwIfAborted();
     console.error("Feed error", err.message);
     return fail(502);
   }

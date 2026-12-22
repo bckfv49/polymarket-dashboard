@@ -316,7 +316,7 @@ function App() {
               setFilters(defaults);
             }}
           >
-            <img src="/mark.svg" alt="" />
+            <img src={import.meta.env.BASE_URL + "mark.svg"} alt="" />
             bckfv<span>Terminal</span>
           </button>
           <nav>
@@ -429,7 +429,7 @@ function App() {
                 {sample ? "Sample data" : "Last available quotes"} from{" "}
                 {date(data.timestamp, true)} at {clock(data.timestamp)} UTC ·{" "}
                 {sampleMode ? (
-                  <a href="/">Return to live feed</a>
+                  <a href={import.meta.env.BASE_URL}>Return to live feed</a>
                 ) : (
                   "Live feed unavailable"
                 )}

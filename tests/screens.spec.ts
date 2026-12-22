@@ -14,7 +14,7 @@ test("capture live terminal screens", async ({ page }) => {
     await page.screenshot({ path: dir + "/" + name + ".png" });
   }
   await page.setViewportSize({ width: 1440, height: 1040 });
-  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await page.goto("./", { waitUntil: "domcontentloaded" });
   await expect(page.locator(".feed")).toContainText("Live", { timeout: 20000 });
   await expect(page.locator("svg.spark").first()).toBeVisible({
     timeout: 20000,

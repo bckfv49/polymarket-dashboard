@@ -2,6 +2,8 @@
 .venv
 .env*
 dist
+site-dist
+static-dist
 node_modules
 __pycache__
 .pytest_cache

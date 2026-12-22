@@ -27,3 +27,7 @@ jobs:
       - run: npm test && npm run build:worker && node --check site-dist/server/index.js
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run test:browser
+      - run: npm run build:static
+      - run: npm run test:browser -- static.spec.ts
+        env:
+          TEST_STATIC: "1"

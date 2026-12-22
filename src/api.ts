@@ -2,7 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import type { Market, Point } from "./market";
 
 export async function get<T>(path: string, signal: AbortSignal): Promise<T> {
-  const res = await fetch("/api/markets" + path, { signal });
+  const endpoint = "/api/markets" + path;
+  const res =
+    import.meta.env.MODE === "static"
+      ? await (await import("./direct")).request(endpoint, signal)
+      : await fetch(endpoint, { signal });
   if (!res.ok) throw new Error("Data unavailable");
   return res.json();
 }

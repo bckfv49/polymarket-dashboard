@@ -61,14 +61,15 @@ The initial chart favors contracts between 15% and 85%, ranked by total volume t
 
 ## Architecture
 
-React and TypeScript render the interface and SVG charts. TanStack Query manages browser requests. There are two ways to serve the same interface.
+React and TypeScript render the interface and SVG charts. TanStack Query manages browser requests. The same interface supports three deployment options.
 
-- **Hosted** · The public site runs on a Cloudflare Worker through Sites. `npm run build:worker` packages the assets, sample data and HTTP adapter into `site-dist/server/index.js`. The hosted release is deployed separately from the GitHub branch.
-- **Self-hosted** · FastAPI serves the production build and the same [JSON endpoints](http://localhost:3000/docs).
+- **GitHub Pages** · The live terminal queries Polymarket directly from the browser. Run `npm run build:static` and publish the contents of `static-dist/polymarket-dashboard/` at the root of the `gh-pages` branch with a `.nojekyll` file. Relative asset paths also support other static hosts. The sample loads on demand.
+- **FastAPI** · The local server serves the production build and provides [JSON endpoints](http://localhost:3000/docs).
+- **Cloudflare Workers** · `npm run build:worker` packages assets, sample data and the HTTP adapter into `site-dist/server/index.js`.
 
 The Python client is also usable on its own via `python fetch_markets.py` and `python probe_history.py`.
 
-| Feed | Public source | Server cache |
+| Feed | Public source | Cache lifetime |
 | --- | --- | --- |
 | Markets, search, daily and weekly changes | Gamma | 2 minutes |
 | Intraday history at five-minute resolution | Data API v2 | 1 minute |
@@ -76,7 +77,7 @@ The Python client is also usable on its own via `python fetch_markets.py` and `p
 | Top ten bid and ask levels | CLOB | 10 seconds |
 | Recent trades | Data API v2 | 15 seconds |
 
-The book and trade tabs poll every 15 seconds while visible. The table fetches sparklines near the viewport. The Python service coalesces simultaneous requests for the same key. The hosted service caches resolved responses within each Worker isolate. If Gamma fails, the overview keeps the last successful snapshot or loads the dated sample on a cold start. A notice identifies the source and timestamp. Run `python snapshot.py` to refresh the sample from public data.
+The book and trade tabs poll every 15 seconds while visible. The table fetches sparklines near the viewport. The browser and Worker builds share a data adapter that caches responses in memory. FastAPI coalesces simultaneous requests for the same key. If Gamma fails, the overview keeps the last successful snapshot or loads the dated sample on a cold start. A notice identifies the source and timestamp. Run `python snapshot.py` to refresh the sample from public data.
 
 ## Checks
 
@@ -90,9 +91,11 @@ npm run build:worker
 node --check site-dist/server/index.js
 npx playwright install chromium
 npm run test:browser
+npm run build:static
+TEST_STATIC=1 npm run test:browser -- static.spec.ts
 ```
 
-The standard browser tests use the recorded sample and mocked API responses. They cover keyboard navigation, filters, alerts, CSV downloads, watchlist persistence, comparisons, catalog search and narrow screens. To refresh the screenshots against a running release, set `TEST_URL` to its origin and `LIVE_SCREENSHOTS` to an output directory, then run `npm run test:browser -- screens.spec.ts`.
+The standard browser tests use the recorded sample and mocked API responses. They cover keyboard navigation, filters, alerts, CSV downloads, watchlist persistence, comparisons, catalog search and narrow screens. Static builds also test links under a project path and fallback during an outage. To refresh screenshots, set `TEST_URL` to the release URL including the trailing slash and `LIVE_SCREENSHOTS` to an output directory, then run `npm run test:browser -- screens.spec.ts`.
 
 ## License
 
