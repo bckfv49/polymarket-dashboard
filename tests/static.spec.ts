@@ -35,6 +35,29 @@ test("the project URL keeps demo navigation and assets under the same prefix", a
   expect(outside).toEqual([]);
 });
 
+test("the active tab survives refresh and browser navigation under the project prefix", async ({
+  page,
+  baseURL,
+}) => {
+  await page.route("https://**/*", (route) => route.abort());
+  await page.goto("./?sample=1");
+  const nav = page.locator("nav");
+  const active = nav.locator('[aria-current="page"]');
+  for (const name of ["Flow", "Traders", "Landscape", "Watchlist"]) {
+    await nav.getByRole("button", { name }).click();
+    await page.reload();
+    await expect(active).toHaveText(name);
+    await expect(page.locator(".feed")).toContainText("Sample");
+  }
+  await page.goBack();
+  await expect(active).toHaveText("Landscape");
+  await page.goForward();
+  await expect(active).toHaveText("Watchlist");
+  await page.keyboard.press("1");
+  await expect(active).toHaveText("Markets");
+  await expect(page).toHaveURL(new URL("?sample=1", baseURL).href);
+});
+
 test("the static build loads the dated sample after an upstream outage", async ({
   page,
 }) => {

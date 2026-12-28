@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 export type RecentTrader = { wallet: string; name: string };
-const key = "bckfv.recentTraders.v1";
+const key = "bckfv.traderSearch.v1";
 const limit = 5;
 
 function readRecent(): RecentTrader[] {

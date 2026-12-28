@@ -40,11 +40,13 @@ export function TradersView({
   sample,
   recent,
   clearRecent,
+  onSearchResult,
   onInspectWallet,
 }: {
   sample: boolean;
   recent: RecentTrader[];
   clearRecent: () => void;
+  onSearchResult: (wallet: string, label?: string) => void;
   onInspectWallet: (wallet: string, label?: string) => void;
 }) {
   const [boardTab, setBoardTab] = useState<"leaderboard" | "winners">(
@@ -108,7 +110,7 @@ export function TradersView({
     setSearchOpen(false);
     setWalletError("");
     setQueryInput("");
-    onInspectWallet(wallet, name);
+    onSearchResult(wallet, name);
   }
 
   function submitLookup(e: React.FormEvent) {
@@ -296,7 +298,7 @@ export function TradersView({
             <div className="profile-dropdown">
               {showRecent && (
                 <div className="recent-header">
-                  <span>Recently viewed</span>
+                  <span>Recent searches</span>
                   <button
                     type="button"
                     aria-label="Clear recent traders"
@@ -314,7 +316,7 @@ export function TradersView({
                 role="listbox"
                 aria-label={
                   showRecent
-                    ? "Recently viewed traders"
+                    ? "Recent trader searches"
                     : "Matching Polymarket profiles"
                 }
               >

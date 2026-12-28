@@ -28,17 +28,31 @@ test("keyboard search, zero hits, probability filters and export", async ({
 test("watchlist persists locally and opens hourly prices", async ({ page }) => {
   await page.goto("/?sample=1");
   await page.locator(".market-panel .star").click();
-  await page.reload();
   await page.locator("nav").getByText("Watchlist").click();
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "bckfv.filters",
+      JSON.stringify({ min: 0, max: 100, volume: 1e15, liquidity: 0, days: 0 }),
+    );
+  });
+  await page.reload();
+  await expect(page.locator("nav [aria-current=page]")).toContainText(
+    "Watchlist",
+  );
   await expect(page.locator(".row-title")).toHaveCount(1);
   await page.locator(".row-title").click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await page.reload();
   await expect(dialog.getByText("Timestamp (UTC)")).toBeVisible();
   await dialog.getByRole("button", { name: "24H", exact: true }).click();
   await expect(dialog.locator("tbody tr").first()).toBeVisible();
   expect(await dialog.locator("tbody tr").count()).toBeLessThanOrEqual(26);
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
+  await expect(page.locator("nav [aria-current=page]")).toContainText(
+    "Watchlist",
+  );
   await page.locator(".market-panel .star").click();
   await expect(page.getByText("Your watchlist is empty")).toBeVisible();
 });
@@ -879,7 +893,7 @@ test("recent traders record opened dossiers, not typed queries, and survive relo
   const traders = page.locator("nav").getByRole("button", { name: "Traders" });
   const field = page.getByLabel("Search trader by username or 0x wallet");
   const history = page.getByRole("listbox", {
-    name: "Recently viewed traders",
+    name: "Recent trader searches",
   });
   const dialog = page.getByRole("dialog", { name: "Wallet positions" });
   await traders.click();
@@ -908,7 +922,7 @@ test("recent traders record opened dossiers, not typed queries, and survive relo
     await page.keyboard.press("Escape");
   }
   await page.reload();
-  await traders.click();
+  await expect(traders).toHaveAttribute("aria-current", "page");
   await field.click();
   await expect(history.getByRole("option")).toHaveCount(5);
   await expect(history.locator("strong")).toHaveText([
@@ -920,12 +934,12 @@ test("recent traders record opened dossiers, not typed queries, and survive relo
   ]);
   await page.getByRole("button", { name: "Clear recent traders" }).click();
   await page.reload();
-  await traders.click();
+  await expect(traders).toHaveAttribute("aria-current", "page");
   await field.click();
   await expect(history).toHaveCount(0);
 });
 
-test("recent traders include other entry points and exclude failed profiles", async ({
+test("recent traders exclude the top 50, biggest wins, Flow and failed profiles", async ({
   page,
 }) => {
   await mockLiveFeeds(page);
@@ -940,14 +954,45 @@ test("recent traders include other entry points and exclude failed profiles", as
   await page.keyboard.press("Escape");
   await page.locator("nav").getByRole("button", { name: "Traders" }).click();
   const field = page.getByLabel("Search trader by username or 0x wallet");
+  const inspect = page.getByRole("button", { name: "Inspect SharpFlow" });
+  await inspect.click();
+  await expect(dialog.getByText("Fees & Rewards")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Biggest wins" }).click();
+  await expect(page.getByText("Biggest Test Event")).toBeVisible();
+  await inspect.click();
+  await expect(dialog.getByText("Fees & Rewards")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await field.click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
   await field.fill("0x" + "9".repeat(40));
   await field.press("Enter");
   await expect(dialog.getByText(/Full profile unavailable/)).toBeVisible();
   await page.keyboard.press("Escape");
   await field.click();
-  const history = page.getByRole("listbox", {
-    name: "Recently viewed traders",
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await field.fill("sharp");
+  await expect(page.getByRole("option", { name: /SharpFlow/ })).toBeVisible();
+  await field.press("Enter");
+  await expect(dialog.getByText("Fees & Rewards")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await field.click();
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await expect(page.getByRole("listbox")).toContainText("SharpFlow");
+});
+
+test("recent traders ignore legacy history with unknown sources", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "bckfv.recentTraders.v1",
+      JSON.stringify([{ wallet: "0x" + "3".repeat(40), name: "SharpFlow" }]),
+    );
   });
-  await expect(history.getByRole("option")).toHaveCount(1);
-  await expect(history).toContainText("SharpFlow");
+  await page.goto("/");
+  await page.locator("nav").getByRole("button", { name: "Traders" }).click();
+  await page.getByLabel("Search trader by username or 0x wallet").click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
 });

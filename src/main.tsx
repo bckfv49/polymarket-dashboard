@@ -66,6 +66,12 @@ const sampleMode = new URLSearchParams(location.search).get("sample") === "1";
 const repo = "https://github.com/bckfv49/polymarket-dashboard";
 const pages = ["Markets", "Flow", "Traders", "Landscape", "Watchlist"] as const;
 type Page = (typeof pages)[number];
+
+function pageFromUrl(): Page {
+  const tab = new URLSearchParams(location.search).get("tab")?.toLowerCase();
+  return pages.find((name) => name.toLowerCase() === tab) ?? "Markets";
+}
+
 const categories = [
   "Politics",
   "Crypto",
@@ -338,21 +344,24 @@ function App() {
   const recentTraders = useRecentTraders();
   const [watch, setWatch] = useState(savedList);
   const [storageError, setStorageError] = useState(false);
-  const [page, setPage] = useState<Page>("Markets");
+  const [page, setPage] = useState(pageFromUrl);
+  const isWatch = page === "Watchlist";
   const [text, setText] = useState("");
   const [catalog, setCatalog] = useState(false);
   const [palette, setPalette] = useState(false);
   const [walletInspect, setWalletInspect] = useState<{
     wallet: string;
     label?: string;
+    fromSearch?: boolean;
   } | null>(null);
   const [category, setCategory] = useState("");
   const [preset, setPreset] = useState<ScreenerPreset>("");
-  const [filters, setFilters] = useState(loadFilters);
+  const [filters, setFilters] = useState(() =>
+    isWatch ? unlimited : loadFilters(),
+  );
   const [chosen, setChosen] = useState("");
   const [detail, setDetail] = useState(location.hash.slice(1));
   const search = useRef<HTMLInputElement>(null);
-  const isWatch = page === "Watchlist";
   const isScreenerPage =
     page === "Markets" || page === "Landscape" || page === "Watchlist";
 
@@ -436,6 +445,8 @@ function App() {
 
   useEffect(() => {
     function sync() {
+      const next = pageFromUrl();
+      if (next !== page) selectPage(next);
       setDetail(location.hash.slice(1));
     }
     function shortcut(e: KeyboardEvent) {
@@ -477,9 +488,11 @@ function App() {
       }
     }
     window.addEventListener("hashchange", sync);
+    window.addEventListener("popstate", sync);
     window.addEventListener("keydown", shortcut);
     return () => {
       window.removeEventListener("hashchange", sync);
+      window.removeEventListener("popstate", sync);
       window.removeEventListener("keydown", shortcut);
     };
   });
@@ -501,12 +514,26 @@ function App() {
     setPreset("");
     setFilters(unlimited);
   }
-  function navigate(next: Page) {
+  function selectPage(next: Page) {
     if ((next === "Watchlist") !== isWatch) {
       reset();
       if (isWatch) setFilters(loadFilters());
     }
+    setWalletInspect(null);
+    setCatalog(false);
+    setPalette(false);
     setPage(next);
+  }
+  function navigate(next: Page) {
+    if (next !== page || detail) {
+      const url = new URL(location.href);
+      if (next === "Markets") url.searchParams.delete("tab");
+      else url.searchParams.set("tab", next.toLowerCase());
+      url.hash = "";
+      history.pushState(null, "", url);
+      setDetail("");
+      selectPage(next);
+    }
     window.scrollTo(0, 0);
   }
   function open(m: Market) {
@@ -778,6 +805,9 @@ function App() {
                   sample={sample}
                   recent={recentTraders.recent}
                   clearRecent={recentTraders.clear}
+                  onSearchResult={(wallet, label) =>
+                    setWalletInspect({ wallet, label, fromSearch: true })
+                  }
                   onInspectWallet={(wallet, label) =>
                     setWalletInspect({ wallet, label })
                   }
@@ -979,7 +1009,9 @@ function App() {
                 key={walletInspect.wallet}
                 wallet={walletInspect.wallet}
                 label={walletInspect.label}
-                onViewed={recentTraders.remember}
+                onViewed={
+                  walletInspect.fromSearch ? recentTraders.remember : undefined
+                }
                 close={() => setWalletInspect(null)}
               />
             )}

@@ -40,7 +40,9 @@ On Windows, activate the environment with `.venv\Scripts\Activate.ps1`. For fron
 ## Explore the terminal
 
 - Press **⌘K / Ctrl+K** to open the command palette, jump to any market, apply screener presets, or paste any `0x…` wallet address to inspect live positions.
-- Press `/` to filter by question, category, event or outcome. Press **Enter** to search the wider Polymarket catalog. Use `j`/`k`, `Enter`, and `s` to navigate, open, and star rows from the keyboard; `1`–`5` switch tabs.
+- Press `/` to filter by question, category, event or outcome. Press **Enter** to search the wider Polymarket catalog. Use `j`/`k`, `Enter`, and `s` to navigate, open, and star rows from the keyboard.
+- Press `1`–`5` to switch tabs. The URL keeps the active tab when you reload or share a link. Use **Back** and **Forward** to revisit tabs.
+- Click the empty search box in **Traders** to revisit the last five profiles you opened through that box. This list stays in your browser. Select **Clear** to remove it.
 - Use quick screener views (**Volume surge**, **Contested 35–65%**, **Tight spread ≤1¢**, **Closing ≤7d**, **Multi-outcome**) or click any segment in the 24h sector volume bar to focus on one category.
 - Open a table row to inspect the live WebSocket-streamed **Order book** (cumulative depth curve + VWAP slippage simulator), **Trades**, **Holders** (with open interest and clickable wallets), **Calculator** (Edge, EV and Quarter/Half/Full Kelly sizing), **Prices**, **Rules**, and **Related** sibling contracts.
 - Set probability alerts via the bell icon, star contracts to your local **Watchlist**, and export filtered markets or price histories as CSV.

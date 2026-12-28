@@ -1829,7 +1829,7 @@ export function WalletModal({
 }: {
   wallet: string;
   label?: string;
-  onViewed: (wallet: string, name: string) => void;
+  onViewed?: (wallet: string, name: string) => void;
   close: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -1891,7 +1891,7 @@ export function WalletModal({
 
   useEffect(() => {
     if (data?.wallet?.toLowerCase() === wallet.toLowerCase()) {
-      onViewed(wallet, displayName);
+      onViewed?.(wallet, displayName);
     }
   }, [data?.wallet, wallet, displayName, onViewed]);
 
