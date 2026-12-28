@@ -35,7 +35,7 @@ import { Landscape } from "./Landscape";
 import { MarketPanel, Movers } from "./MarketPanel";
 import { Controls, exportMarketsCsv, MarketTable, PresetBar } from "./Table";
 import { TradersView } from "./Traders";
-import { Close, Modal, Thumbnail } from "./ui";
+import { Close, liveFeedUrl, Modal, Thumbnail } from "./ui";
 import { WalletModal } from "./WalletModal";
 import { useRecentTraders } from "./recentTraders";
 import {
@@ -45,6 +45,7 @@ import {
   defaults,
   filterMarkets,
   focusMarket,
+  formatOdds,
   median,
   money,
   pct,
@@ -200,7 +201,7 @@ function Stats({
               {name}
             </dt>
             <dd>{value}</dd>
-            <small className="stat-sub">{sub}</small>
+            <dd className="stat-note">{sub}</dd>
           </div>
         ))}
       </dl>
@@ -213,7 +214,7 @@ function Stats({
                 className={category === name ? "active" : ""}
                 style={{
                   width: Math.max(2, (vol / summary.vol24) * 100) + "%",
-                  background: sectorColor[name] ?? "#64748b",
+                  backgroundColor: sectorColor[name] ?? "#64748b",
                 }}
                 title={`${name}: ${money(vol)} (${((vol / summary.vol24) * 100).toFixed(1)}%)`}
                 aria-label={`Filter by ${name}`}
@@ -250,7 +251,10 @@ function loadFilters() {
       [f.min, f.max, f.volume, f.days, f.liquidity].every(Number.isFinite) &&
       f.min >= 0 &&
       f.min <= f.max &&
-      f.max <= 100
+      f.max <= 100 &&
+      f.volume >= 0 &&
+      f.liquidity >= 0 &&
+      f.days >= 0
     )
       return f as typeof defaults;
   } catch {
@@ -272,9 +276,18 @@ function loadOdds(): OddsFormat {
 
 function savedList(): string[] {
   try {
-    const values = JSON.parse(localStorage.getItem("watchlist") ?? "[]");
+    const values: unknown = JSON.parse(
+      localStorage.getItem("watchlist") ?? "[]",
+    );
     return Array.isArray(values)
-      ? values.filter((id) => typeof id === "string" && /^\d+$/.test(id))
+      ? [
+          ...new Set(
+            values.filter(
+              (id): id is string =>
+                typeof id === "string" && /^\d{1,20}$/.test(id),
+            ),
+          ),
+        ]
       : [];
   } catch {
     return [];
@@ -283,10 +296,12 @@ function savedList(): string[] {
 
 function Catalog({
   term,
+  oddsFormat,
   open,
   close,
 }: {
   term: string;
+  oddsFormat: OddsFormat;
   open: (m: Market) => void;
   close: () => void;
 }) {
@@ -316,7 +331,7 @@ function Catalog({
           >
             <Thumbnail m={m} lazy />
             <span>{m.question}</span>
-            <b>{pct(m.probability)}</b>
+            <b>{formatOdds(m.probability, oddsFormat)}</b>
           </button>
         ))}
         {isError ? (
@@ -359,6 +374,12 @@ function App() {
   const [filters, setFilters] = useState(() =>
     isWatch ? unlimited : loadFilters(),
   );
+  const screener = useRef<{
+    text: string;
+    category: string;
+    preset: ScreenerPreset;
+    filters: typeof defaults;
+  } | null>(null);
   const [chosen, setChosen] = useState("");
   const [detail, setDetail] = useState(location.hash.slice(1));
   const search = useRef<HTMLInputElement>(null);
@@ -425,6 +446,14 @@ function App() {
   const emptyList = isWatch && !watch.length;
 
   useEffect(() => {
+    function sync(e: StorageEvent) {
+      if (e.key === "watchlist" || e.key === null) setWatch(savedList());
+    }
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = light ? "light" : "dark";
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", light ? "#ffffff" : "#0e131b");
@@ -464,30 +493,27 @@ function App() {
     function sync() {
       const next = pageFromUrl();
       if (next !== page) selectPage(next);
+      if (location.hash.slice(1) !== detail) setWalletInspect(null);
       setDetail(location.hash.slice(1));
     }
     function shortcut(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        if (
+          e.repeat ||
+          !data ||
+          (!palette && document.querySelector("dialog[open]"))
+        )
+          return;
         setPalette((openNow) => !openNow);
         return;
       }
       if (document.querySelector("dialog[open]")) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (
-        e.key === "/" &&
-        document.activeElement !== search.current &&
-        tag !== "INPUT" &&
-        tag !== "TEXTAREA" &&
-        !e.ctrlKey &&
-        !e.metaKey
-      ) {
-        e.preventDefault();
-        search.current?.focus();
-      }
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && search.current) {
         setText("");
-        search.current?.blur();
+        search.current.blur();
       }
       if (
         tag !== "INPUT" &&
@@ -497,6 +523,15 @@ function App() {
         !e.metaKey &&
         !e.altKey
       ) {
+        if (e.key === "/") {
+          const field =
+            document.querySelector<HTMLInputElement>("main .search input");
+          if (field) {
+            e.preventDefault();
+            field.focus();
+          }
+          return;
+        }
         const idx = Number(e.key) - 1;
         if (idx >= 0 && idx < pages.length) {
           e.preventDefault();
@@ -532,9 +567,15 @@ function App() {
     setFilters(unlimited);
   }
   function selectPage(next: Page) {
-    if ((next === "Watchlist") !== isWatch) {
+    if (next === "Watchlist" && !isWatch) {
+      screener.current = { text, category, preset, filters };
       reset();
-      if (isWatch) setFilters(loadFilters());
+    } else if (isWatch && next !== "Watchlist") {
+      setText(screener.current?.text ?? "");
+      setCategory(screener.current?.category ?? "");
+      setPreset(screener.current?.preset ?? "");
+      setFilters(screener.current?.filters ?? loadFilters());
+      screener.current = null;
     }
     setWalletInspect(null);
     setCatalog(false);
@@ -553,8 +594,15 @@ function App() {
     }
     window.scrollTo(0, 0);
   }
+  function openMarket(id: string) {
+    const url = new URL(location.href);
+    url.hash = id;
+    if (detailId) history.replaceState(history.state, "", url);
+    else history.pushState({ marketDialog: true }, "", url);
+    setDetail(id);
+  }
   function open(m: Market) {
-    location.hash = m.id;
+    openMarket(m.id);
   }
   function choose(m: Market) {
     setChosen(m.id);
@@ -564,6 +612,10 @@ function App() {
         ?.scrollIntoView({ block: "start" });
   }
   function close() {
+    if (history.state?.marketDialog && history.length > 1) {
+      history.back();
+      return;
+    }
     history.replaceState(null, "", location.pathname + location.search);
     setDetail("");
   }
@@ -631,7 +683,7 @@ function App() {
             }}
           >
             <img src={import.meta.env.BASE_URL + "mark.svg"} alt="" />
-            bckfv<span>Terminal</span>
+            bckfv <span>Terminal</span>
           </button>
           <nav>
             {pages.map((name, i) => {
@@ -702,6 +754,7 @@ function App() {
               className="cmd-btn"
               title="Command palette (Ctrl+K / ⌘K)"
               aria-label="Open command palette"
+              disabled={!data}
               onClick={() => setPalette(true)}
             >
               <Command size={14} />
@@ -711,9 +764,7 @@ function App() {
               store={alerts}
               markets={quotes}
               enabled={!!data && !sample && !stale}
-              open={(id) => {
-                location.hash = id;
-              }}
+              open={openMarket}
             />
             <button
               className="icon theme-btn"
@@ -766,7 +817,7 @@ function App() {
                 {sample ? "Sample data" : "Last available quotes"} from{" "}
                 {date(data.timestamp, true)} at {clock(data.timestamp)} UTC ·{" "}
                 {sampleMode ? (
-                  <a href={import.meta.env.BASE_URL}>Return to live feed</a>
+                  <a href={liveFeedUrl()}>Return to live feed</a>
                 ) : (
                   "Live feed unavailable"
                 )}
@@ -995,6 +1046,7 @@ function App() {
             {catalog && (
               <Catalog
                 term={text.trim()}
+                oddsFormat={oddsFormat}
                 close={() => setCatalog(false)}
                 open={(m) => {
                   setCatalog(false);

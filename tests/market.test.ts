@@ -5,11 +5,13 @@ import {
   applyPreset,
   buildDailyFeeStats,
   csv,
+  dailyFeeExport,
   date,
   day,
   defaults,
   delta,
   eventClusters,
+  feeLedger,
   filterMarkets,
   formatHoldTime,
   formatOdds,
@@ -17,6 +19,7 @@ import {
   median,
   movers,
   pct,
+  percentageParts,
   rank,
   simulateExecution,
   spreadCents,
@@ -252,11 +255,11 @@ test("trader analyzer computes edge score, drawdown, win rate, entry DNA and tag
         houseMoney: true,
       },
       equityCurve: [
-        { timestamp: 1, economicPnl: 0 },
-        { timestamp: 2, economicPnl: 50000 },
-        { timestamp: 3, economicPnl: 40000 },
-        { timestamp: 4, economicPnl: 90000 },
-        { timestamp: 5, economicPnl: 120000 },
+        { timestamp: day, economicPnl: 0 },
+        { timestamp: 2 * day, economicPnl: 50000 },
+        { timestamp: 3 * day, economicPnl: 40000 },
+        { timestamp: 4 * day, economicPnl: 90000 },
+        { timestamp: 5 * day, economicPnl: 120000 },
       ],
       openPositions: [
         { value: 120000, avgPrice: 0.45, pnl: 10000, cost: 110000 },
@@ -430,4 +433,191 @@ test("daily fee peak compares source amounts before rounding to cents", () => {
     { ...zero, timestamp: day * 3, feesPaid: -20.005 },
   ]);
   assert.equal(stats.peakBurnDay?.dayTs, day);
+});
+
+test("refund-only days and tiny charges stay in the daily totals", () => {
+  const base = { economicPnl: 0, walletIncome: 0, volumeUsdc: 0 };
+  const stats = buildDailyFeeStats([
+    { ...base, timestamp: day, feesPaid: -10, feesGross: -10 },
+    {
+      ...base,
+      timestamp: day * 2,
+      feesPaid: -8.25,
+      feesGross: -10,
+      feesRefunded: 1.75,
+    },
+    {
+      ...base,
+      timestamp: day * 3,
+      feesPaid: -8.2504,
+      feesGross: -10.0004,
+      feesRefunded: 1.75,
+    },
+  ]);
+  assert.equal(stats.days[1].feesBurned, -1.75);
+  assert.equal(stats.days[1].netFeeImpact, 1.75);
+  assert.equal(stats.days[2].feesBurned, 0.0004);
+  assert.equal(stats.activeFeeDays, 2);
+  assert.equal(stats.avgBurnPerActiveDay, 5.0002);
+  assert.equal(stats.reconciledDiffUsd, 0);
+  const rows = feeLedger(stats.days);
+  assert.deepEqual(
+    rows.map((d) => d.feesBurned),
+    [0.0004, -1.75, 10],
+  );
+  const exported = dailyFeeExport(rows);
+  assert.equal(exported[0].length, exported[1].length);
+  assert.equal(exported[1][1], 0.0004);
+  assert.equal(exported[2][1], -1.75);
+  assert.equal(exported[2][3], 1.75);
+  assert.equal(exported[2][10], 1.75);
+  assert.match(csv(exported), /"1970-01-02","-1.75","0","1.75"/);
+});
+
+test("reconciliation compares cents without floating point drift", () => {
+  const stats = buildDailyFeeStats([
+    {
+      timestamp: day,
+      economicPnl: 0,
+      feesPaid: -0.02,
+      walletIncome: 0,
+      volumeUsdc: 0,
+    },
+    {
+      timestamp: day * 2,
+      economicPnl: 0,
+      feesPaid: -2.675,
+      walletIncome: 0,
+      volumeUsdc: 0,
+    },
+  ]);
+  assert.equal(stats.reconciledDiffUsd, 0);
+  assert.equal(stats.totalBurned, 2.68);
+  assert.equal(stats.totalGrossFees, 2.68);
+  assert.equal(stats.burned7d, 2.68);
+});
+
+test("daily averages use only observed fee days even when the all-time feed has moved on", () => {
+  const attrs = {
+    feesPaid: -240,
+    tradeCount: 1,
+    makerRebate: 0,
+    takerRebate: 0,
+    rewardIncome: 0,
+    yieldIncome: 0,
+    referralIncome: 0,
+    walletIncome: 0,
+    volumeUsdc: 20,
+  };
+  const stats = buildDailyFeeStats(
+    [{ ...attrs, timestamp: day, economicPnl: 0, feesPaid: -2 }],
+    attrs,
+  );
+  assert.equal(stats.avgBurnPerActiveDay, 2);
+  assert.equal(stats.reconciledDiffUsd, 238);
+});
+
+test("entry proportions stay nonnegative and small settled positions count", () => {
+  const trader = analyzeTrader({
+    joinDate: null,
+    takerTierName: "",
+    attribution: {
+      economicPnl: 0,
+      feesPaid: 0,
+      makerRebate: 0,
+      walletIncome: 0,
+      volumeUsdc: 0,
+      tradeCount: 8,
+    },
+    balances: null,
+    cashflowSummary: {
+      totalDeposited: 0,
+      totalWithdrawn: 0,
+      netDeposited: 0,
+      houseMoney: false,
+    },
+    openPositions: [],
+    equityCurve: [],
+    closedPositions: Array.from({ length: 8 }, (_, i) => ({
+      avgPrice: i === 0 ? 0.1 : 0.9,
+      pnl: i === 0 ? 0.01 : -0.01,
+    })),
+  });
+  assert.equal(trader.midPct, 0);
+  assert.equal(trader.longshotPct + trader.favoritePct, 100);
+  assert.equal(trader.winRatePct, 12.5);
+  assert.equal(trader.wins, 1);
+  assert.equal(trader.losses, 7);
+});
+
+test("an invalid order book level never prevents a valid fill", () => {
+  const fill = simulateExecution(
+    [
+      [0, 3],
+      [0.2, 0],
+      [0.3, NaN],
+      [0.4, 100],
+      [1.1, 200],
+    ],
+    60,
+    "buy",
+  );
+  assert.equal(fill?.filledUsd, 40);
+  assert.equal(fill?.bestPrice, 0.4);
+  assert.equal(fill?.unfilledUsd, 20);
+  assert.equal(fill?.impactPp, 0);
+  assert.equal(simulateExecution([[0.5, 1]], Infinity, "sell"), null);
+});
+
+test("intraday checkpoints count once per UTC day and partial balances do not produce badges", () => {
+  const trader = analyzeTrader({
+    joinDate: null,
+    takerTierName: "",
+    attribution: {
+      economicPnl: 3,
+      feesPaid: 0,
+      makerRebate: 0,
+      walletIncome: 0,
+      volumeUsdc: 0,
+      tradeCount: 0,
+    },
+    balances: { totalCash: 45000 },
+    openTruncated: true,
+    cashflowSummary: {
+      totalDeposited: 100,
+      totalWithdrawn: 200,
+      netDeposited: -100,
+      houseMoney: true,
+      truncated: true,
+    },
+    equityCurve: [
+      { timestamp: day, economicPnl: 1 },
+      { timestamp: day + 100, economicPnl: 2 },
+      { timestamp: day * 2, economicPnl: 2.1 },
+      { timestamp: day * 3, economicPnl: 1.99 },
+      { timestamp: day * 4, economicPnl: 3 },
+    ],
+    openPositions: [],
+    closedPositions: [],
+  });
+  assert.equal(trader.profitableDaysPct, 75);
+  assert.equal(trader.cashSharePct, null);
+  assert.equal(trader.cashOnCashRoiPct, null);
+  assert.deepEqual(trader.tags, []);
+});
+
+test("incentive shares always sum to 100 for nonempty balances", () => {
+  for (const parts of [
+    [1, 1, 1, 0],
+    [1, 7, 0, 0],
+    [0.001, 0.008, 0.003, 0.005],
+  ]) {
+    const shares = percentageParts(parts);
+    assert.equal(
+      shares.reduce((a, b) => a + b, 0),
+      100,
+    );
+    assert.ok(shares.every((share) => share >= 0));
+  }
+  assert.deepEqual(percentageParts([0, 0, 0, 0]), [0, 0, 0, 0]);
 });

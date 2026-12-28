@@ -1,6 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
-const isStatic = process.env.TEST_STATIC === "1";
+const isStatic =
+  process.env.TEST_STATIC === "1" ||
+  process.env.npm_lifecycle_event === "test:static";
 const baseURL =
   process.env.TEST_URL ??
   (isStatic
@@ -10,7 +12,12 @@ export default defineConfig({
   testDir: "tests",
   testMatch: isStatic
     ? ["**/static.spec.ts", "**/screens.spec.ts"]
-    : ["**/terminal.spec.ts", "**/screens.spec.ts"],
+    : [
+        "**/terminal.spec.ts",
+        "**/audit.spec.ts",
+        "**/controls.spec.ts",
+        "**/screens.spec.ts",
+      ],
   use: {
     baseURL,
     launchOptions: { executablePath: process.env.CHROMIUM_PATH },

@@ -249,7 +249,9 @@ function Depth({
 }) {
   const { data, isError, refetch } = useTape<Book>(id, "book");
   const [simSide, setSimSide] = useState<"buy" | "sell">("buy");
-  const [simUsd, setSimUsd] = useState(2500);
+  const [amount, setAmount] = useState("2500");
+  const simUsd = Number(amount);
+  const validAmount = simUsd >= 10 && simUsd <= 1000000;
 
   const bids = live?.bids ?? data?.bids;
   const asks = live?.asks ?? data?.asks;
@@ -270,8 +272,8 @@ function Depth({
 
   const sim = useMemo(() => {
     const levels = simSide === "buy" ? (asks ?? []) : (bids ?? []);
-    return simulateExecution(levels, simUsd, simSide);
-  }, [bids, asks, simSide, simUsd]);
+    return validAmount ? simulateExecution(levels, simUsd, simSide) : null;
+  }, [bids, asks, simSide, simUsd, validAmount]);
 
   if (isError && !bids && !asks)
     return (
@@ -290,6 +292,8 @@ function Depth({
 
   const bidRows = bids ?? [];
   const askRows = asks ?? [];
+  if (!bidRows.length && !askRows.length)
+    return <p role="status">No orders in the book</p>;
   const maxCum = Math.max(
     1,
     bidRows.reduce((s, [, sz]) => s + sz, 0),
@@ -304,7 +308,7 @@ function Depth({
           {bidRows.length && askRows.length
             ? "Spread " + cents(askRows[0][0] - bidRows[0][0])
             : "One or both sides empty"}{" "}
-          · {clock(stamp)} UTC
+          {stamp > 0 && "· " + clock(stamp) + " UTC"}
           {live?.updatedAt && (
             <span className="ws-pill" title="Live CLOB WebSocket feed">
               <Radio size={12} /> Stream
@@ -346,7 +350,7 @@ function Depth({
               <button
                 key={v}
                 aria-pressed={simUsd === v}
-                onClick={() => setSimUsd(v)}
+                onClick={() => setAmount(String(v))}
               >
                 {money(v)}
               </button>
@@ -358,10 +362,11 @@ function Depth({
               type="number"
               min={10}
               max={1000000}
-              step={100}
+              step="any"
               aria-label="Simulated order size in USD"
-              value={simUsd}
-              onChange={(e) => setSimUsd(Math.max(0, Number(e.target.value)))}
+              value={amount}
+              aria-invalid={!validAmount}
+              onChange={(e) => setAmount(e.target.value)}
             />
           </label>
         </div>
@@ -399,13 +404,15 @@ function Depth({
           </dl>
         ) : (
           <p className="muted">
-            Not enough book depth on this side to simulate.
+            {validAmount
+              ? "Not enough book depth on this side to simulate."
+              : "Enter an amount from $10 to $1,000,000."}
           </p>
         )}
-        {sim && sim.unfilledUsd > 1 && (
+        {sim && sim.unfilledUsd > 0 && (
           <p className="sim-warn">
-            Top 20 levels fill {money(sim.filledUsd)}; {money(sim.unfilledUsd)}{" "}
-            exceeds visible depth.
+            Visible orders fill {dollars(sim.filledUsd)}.{" "}
+            {dollars(sim.unfilledUsd)} exceeds visible depth.
           </p>
         )}
       </div>
@@ -493,7 +500,12 @@ function Trades({ id }: { id: string }) {
           {data.length} fills · {money(stats.total)}
         </span>
       </div>
-      <div className="scroll">
+      <div
+        className="scroll"
+        tabIndex={0}
+        role="region"
+        aria-label="Recent trades"
+      >
         <table>
           <thead>
             <tr>
@@ -611,92 +623,102 @@ function Holders({
             </div>
           )}
         </div>
-        <div className="imbalance">
-          <span className="up mono">
-            {market.outcomes[0]} top 10 ({yesPct.toFixed(0)}%)
-          </span>
-          <div className="split-bar">
-            <span className="split-buy" style={{ width: yesPct + "%" }} />
+        {sum > 0 ? (
+          <div
+            className="imbalance"
+            title="Share of tokens held by listed holders"
+          >
+            <span className="up mono">
+              {market.outcomes[0]} · {yesPct.toFixed(0)}%
+            </span>
+            <div className="split-bar">
+              <span className="split-buy" style={{ width: yesPct + "%" }} />
+            </div>
+            <span className="down mono">
+              {market.outcomes[1]} · {100 - Math.round(yesPct)}%
+            </span>
           </div>
-          <span className="down mono">
-            {market.outcomes[1]} top 10 ({(100 - yesPct).toFixed(0)}%)
-          </span>
-        </div>
+        ) : (
+          <p role="status">No holder data available</p>
+        )}
       </div>
-      <div className="depth">
-        {[
-          { label: market.outcomes[0], rows: yesRows, tone: "up" },
-          { label: market.outcomes[1], rows: noRows, tone: "down" },
-        ].map((side) => {
-          const maxSh = Math.max(1, ...side.rows.map((r) => r.amount));
-          return (
-            <table key={side.label}>
-              <thead>
-                <tr>
-                  <th>{side.label} holder</th>
-                  <th>Shares</th>
-                  <th className="hide-sm">Entry</th>
-                  <th className="hide-sm">PnL</th>
-                </tr>
-              </thead>
-              <tbody>
-                {side.rows.map((h) => (
-                  <tr key={h.wallet}>
-                    <td className={side.tone}>
-                      <div
-                        style={{
-                          width: Math.min(100, (h.amount / maxSh) * 100) + "%",
-                        }}
-                      />
-                      {onInspectWallet ? (
-                        <button
-                          className="holder-btn"
-                          onClick={() => onInspectWallet(h.wallet, h.name)}
-                          title={"Inspect dossier " + h.wallet}
-                        >
-                          <Wallet size={13} />
-                          <span>{h.name}</span>
-                        </button>
-                      ) : (
-                        h.name
-                      )}
-                    </td>
-                    <td>{shares(h.amount)}</td>
-                    <td className="hide-sm muted">
-                      {h.avgPrice != null && h.avgPrice > 0
-                        ? cents(h.avgPrice)
-                        : "—"}
-                    </td>
-                    <td
-                      className={
-                        "hide-sm " +
-                        (h.totalPnl != null
-                          ? h.totalPnl > 0
-                            ? "up"
-                            : h.totalPnl < 0
-                              ? "down"
-                              : "muted"
-                          : "muted")
-                      }
-                    >
-                      {h.totalPnl != null
-                        ? (h.totalPnl > 0 ? "+" : "") + money(h.totalPnl)
-                        : "—"}
-                    </td>
-                  </tr>
-                ))}
-                {!side.rows.length && (
+      {sum > 0 && (
+        <div className="depth">
+          {[
+            { label: market.outcomes[0], rows: yesRows, tone: "up" },
+            { label: market.outcomes[1], rows: noRows, tone: "down" },
+          ].map((side) => {
+            const maxSh = Math.max(1, ...side.rows.map((r) => r.amount));
+            return (
+              <table key={side.label}>
+                <thead>
                   <tr>
-                    <td colSpan={4} className="muted">
-                      No holders reported
-                    </td>
+                    <th>{side.label} holder</th>
+                    <th>Shares</th>
+                    <th className="hide-sm">Entry</th>
+                    <th className="hide-sm">PnL</th>
                   </tr>
-                )}
-              </tbody>
-            </table>
-          );
-        })}
-      </div>
+                </thead>
+                <tbody>
+                  {side.rows.map((h) => (
+                    <tr key={h.wallet}>
+                      <td className={side.tone}>
+                        <div
+                          style={{
+                            width:
+                              Math.min(100, (h.amount / maxSh) * 100) + "%",
+                          }}
+                        />
+                        {onInspectWallet ? (
+                          <button
+                            className="holder-btn"
+                            onClick={() => onInspectWallet(h.wallet, h.name)}
+                            title={"Inspect dossier " + h.wallet}
+                          >
+                            <Wallet size={13} />
+                            <span>{h.name}</span>
+                          </button>
+                        ) : (
+                          h.name
+                        )}
+                      </td>
+                      <td>{shares(h.amount)}</td>
+                      <td className="hide-sm muted">
+                        {h.avgPrice != null && h.avgPrice > 0
+                          ? cents(h.avgPrice)
+                          : "—"}
+                      </td>
+                      <td
+                        className={
+                          "hide-sm " +
+                          (h.totalPnl != null
+                            ? h.totalPnl > 0
+                              ? "up"
+                              : h.totalPnl < 0
+                                ? "down"
+                                : "muted"
+                            : "muted")
+                        }
+                      >
+                        {h.totalPnl != null
+                          ? (h.totalPnl > 0 ? "+" : "") + money(h.totalPnl)
+                          : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                  {!side.rows.length && (
+                    <tr>
+                      <td colSpan={4} className="muted">
+                        No holders reported
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            );
+          })}
+        </div>
+      )}
     </>
   );
 }
@@ -717,7 +739,9 @@ function Calculator({
     ),
   );
   const [fairPct, setFairPct] = useState(defaultFair);
-  const [bankroll, setBankroll] = useState(1000);
+  const [amount, setAmount] = useState("1000");
+  const bankroll = Number(amount);
+  const validAmount = bankroll >= 10 && bankroll <= 10000000;
 
   const calc = useMemo(
     () => kellyMetrics(market.probability, fairPct / 100, bankroll),
@@ -757,9 +781,10 @@ function Calculator({
             type="number"
             min={10}
             max={10000000}
-            step={100}
-            value={bankroll}
-            onChange={(e) => setBankroll(Math.max(0, Number(e.target.value)))}
+            step="any"
+            value={amount}
+            aria-invalid={!validAmount}
+            onChange={(e) => setAmount(e.target.value)}
           />
         </label>
       </div>
@@ -792,51 +817,62 @@ function Calculator({
         </div>
       </dl>
 
-      <table className="compact-table">
-        <thead>
-          <tr>
-            <th>Kelly tier</th>
-            <th>Allocation</th>
-            <th>Stake</th>
-            <th>Est. EV ($)</th>
-            <th>Max win</th>
-          </tr>
-        </thead>
-        <tbody>
-          {[
-            {
-              name: "Quarter Kelly",
-              pctVal: calc.quarterKellyPct,
-              stake: calc.stakeQuarter,
-            },
-            {
-              name: "Half Kelly (balanced)",
-              pctVal: calc.halfKellyPct,
-              stake: calc.stakeHalf,
-            },
-            {
-              name: "Full Kelly",
-              pctVal: calc.fullKellyPct,
-              stake: calc.stakeFull,
-            },
-          ].map((tier) => {
-            const evDollar = (tier.stake * calc.evPct) / 100;
-            const maxWin =
-              calc.entryPrice > 0
-                ? tier.stake * ((1 - calc.entryPrice) / calc.entryPrice)
-                : 0;
-            return (
-              <tr key={tier.name}>
-                <td>{tier.name}</td>
-                <td className="mono">{tier.pctVal}%</td>
-                <td className="mono">{dollars(tier.stake)}</td>
-                <td className="mono up">+{dollars(evDollar)}</td>
-                <td className="mono">{dollars(maxWin)}</td>
+      {validAmount ? (
+        <div
+          className="scroll"
+          role="region"
+          tabIndex={0}
+          aria-label="Kelly allocations"
+        >
+          <table className="compact-table">
+            <thead>
+              <tr>
+                <th>Kelly tier</th>
+                <th>Allocation</th>
+                <th>Stake</th>
+                <th>Est. EV ($)</th>
+                <th>Max win</th>
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
+            </thead>
+            <tbody>
+              {[
+                {
+                  name: "Quarter Kelly",
+                  pctVal: calc.quarterKellyPct,
+                  stake: calc.stakeQuarter,
+                },
+                {
+                  name: "Half Kelly (balanced)",
+                  pctVal: calc.halfKellyPct,
+                  stake: calc.stakeHalf,
+                },
+                {
+                  name: "Full Kelly",
+                  pctVal: calc.fullKellyPct,
+                  stake: calc.stakeFull,
+                },
+              ].map((tier) => {
+                const evDollar = (tier.stake * calc.evPct) / 100;
+                const maxWin =
+                  calc.entryPrice > 0
+                    ? tier.stake * ((1 - calc.entryPrice) / calc.entryPrice)
+                    : 0;
+                return (
+                  <tr key={tier.name}>
+                    <td>{tier.name}</td>
+                    <td className="mono">{tier.pctVal}%</td>
+                    <td className="mono">{dollars(tier.stake)}</td>
+                    <td className="mono up">+{dollars(evDollar)}</td>
+                    <td className="mono">{dollars(maxWin)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p role="status">Enter a bankroll from $10 to $10,000,000.</p>
+      )}
       <p className="calc-note">
         Analytical sizing reference only. Does not account for order-book
         slippage or settlement fees.
@@ -846,6 +882,8 @@ function Calculator({
 }
 
 function Prices({ market, rows }: { market: Market; rows: Point[] }) {
+  if (!rows.length)
+    return <p role="status">No price points for this period.</p>;
   const exportPrices = () =>
     download("history-" + market.id, [
       ["UTC", market.outcomes[0] + " probability"],
@@ -853,15 +891,16 @@ function Prices({ market, rows }: { market: Market; rows: Point[] }) {
     ]);
   return (
     <>
-      <button
-        className="control"
-        onClick={exportPrices}
-        disabled={!rows.length}
-      >
+      <button className="control" onClick={exportPrices}>
         <Download />
         Export {rows.length} points
       </button>
-      <div className="scroll">
+      <div
+        className="scroll"
+        tabIndex={0}
+        role="region"
+        aria-label="Historical prices"
+      >
         <table>
           <thead>
             <tr>

@@ -24,14 +24,19 @@ const emptyState: LiveQuote = {
   flash: null,
 };
 
+function quoteNumber(value: unknown): number {
+  if (typeof value === "number") return value;
+  return typeof value === "string" && value.trim() ? Number(value) : NaN;
+}
+
 function parseLevels(rows: unknown, desc: boolean): [number, number][] | null {
   if (!Array.isArray(rows)) return null;
   const out: [number, number][] = [];
   for (const item of rows) {
     if (!item || typeof item !== "object") continue;
     const raw = item as { price?: unknown; size?: unknown };
-    const p = Number(raw.price);
-    const s = Number(raw.size);
+    const p = quoteNumber(raw.price);
+    const s = quoteNumber(raw.size);
     if (Number.isFinite(p) && p > 0 && p <= 1 && Number.isFinite(s) && s > 0) {
       out.push([p, s]);
     }
@@ -141,14 +146,9 @@ export function useLiveQuote(
             book.epoch = item.epoch;
             book.seq = item.seq;
           }
-          const price = Number(item.price);
-          const size = Number(item.size);
-          if (
-            !(price > 0 && price <= 1) ||
-            item.size == null ||
-            !Number.isFinite(size) ||
-            size < 0
-          )
+          const price = quoteNumber(item.price);
+          const size = quoteNumber(item.size);
+          if (!(price > 0 && price <= 1) || !Number.isFinite(size) || size < 0)
             continue;
           if (item.side !== "BUY" && item.side !== "SELL") continue;
           const bid = item.side === "BUY";
@@ -169,7 +169,7 @@ export function useLiveQuote(
       }
 
       if (eventType === "last_trade_price") {
-        const p = Number(msg.price);
+        const p = quoteNumber(msg.price);
         if (Number.isFinite(p) && p >= 0 && p <= 1) {
           const flash = triggerFlash(p);
           setState((cur) => ({

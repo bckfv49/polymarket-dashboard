@@ -354,6 +354,7 @@ export function MarketPanel({
         <Picker
           title={picker === "main" ? "Switch market" : "Compare markets"}
           rows={pickerRows}
+          oddsFormat={oddsFormat}
           choose={(item) => {
             if (picker === "main") choose(item);
             else setCompareId(item.id);

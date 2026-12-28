@@ -234,7 +234,8 @@ export function Chart({
     xLabels,
   } = geometry;
 
-  const hovering = cursor !== undefined && points[cursor];
+  const index = Math.min(points.length - 1, cursor ?? points.length - 1);
+  const hovering = cursor !== undefined && points[index];
   const current = hovering || last;
   const cx = x(current[0]);
   const cy = y(current[1]);
@@ -268,22 +269,30 @@ export function Chart({
       aria-label="Price history, use arrow keys to inspect"
       aria-valuemin={0}
       aria-valuemax={points.length - 1}
-      aria-valuenow={cursor ?? points.length - 1}
+      aria-valuenow={index}
       aria-valuetext={
         date(current[0]) +
         " " +
         clock(current[0]) +
         " UTC " +
-        pct(current[1], 2)
+        formatOdds(current[1], oddsFormat)
       }
       tabIndex={0}
       onBlur={() => setCursor(undefined)}
       onKeyDown={(e) => {
+        if (e.key === "Escape" && cursor === undefined) return;
         if (
-          ["ArrowLeft", "ArrowRight", "Home", "End", "Escape"].includes(e.key)
+          [
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowDown",
+            "ArrowUp",
+            "Home",
+            "End",
+            "Escape",
+          ].includes(e.key)
         ) {
           e.preventDefault();
-          const i = cursor ?? points.length - 1;
           setCursor(
             e.key === "Escape"
               ? undefined
@@ -295,7 +304,10 @@ export function Chart({
                       0,
                       Math.min(
                         points.length - 1,
-                        i + (e.key === "ArrowRight" ? 1 : -1),
+                        index +
+                          (e.key === "ArrowRight" || e.key === "ArrowUp"
+                            ? 1
+                            : -1),
                       ),
                     ),
           );

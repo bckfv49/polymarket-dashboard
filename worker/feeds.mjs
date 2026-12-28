@@ -86,8 +86,9 @@ export function summarize(raw, parent = raw?.events?.[0]) {
   )
     return;
   const token = String(list(raw.clobTokenIds)[0]);
+  const rawTags = list(raw.tags);
   const tags = new Set(
-    list(raw.tags ?? parent?.tags).map((t) =>
+    (rawTags.length ? rawTags : list(parent?.tags)).map((t) =>
       String(t?.label ?? "").toLowerCase(),
     ),
   );
@@ -108,10 +109,10 @@ export function summarize(raw, parent = raw?.events?.[0]) {
     rules: typeof raw.description === "string" ? raw.description : "",
     token: /^\d+$/.test(token) ? token : null,
     end: Number.isFinite(end) ? Math.floor(end / 1000) : null,
-    volume: num(raw.volumeNum ?? raw.volume) ?? 0,
+    volume: num(raw.volumeNum) ?? num(raw.volume) ?? 0,
     volume24h: num(raw.volume24hr) ?? 0,
     volume7d: num(raw.volume1wk) ?? 0,
-    liquidity: num(raw.liquidityNum ?? raw.liquidity) ?? 0,
+    liquidity: num(raw.liquidityNum) ?? num(raw.liquidity) ?? 0,
     change1h: num(raw.oneHourPriceChange),
     change24h: num(raw.oneDayPriceChange),
     change7d: num(raw.oneWeekPriceChange),
@@ -194,7 +195,9 @@ async function overview(sample, signal) {
         source: "live",
         timestamp: Math.floor(Date.now() / 1000),
         markets,
-        partial: results.some((r) => r.status === "rejected"),
+        partial: results.some(
+          (r) => r.status === "rejected" || !Array.isArray(r.value),
+        ),
       };
     });
   } catch {
@@ -210,7 +213,8 @@ function lookup(id, signal) {
       { id, include_tag: true },
       signal,
     );
-    return summarize(list(rows).find((m) => String(m.id) === id)) ?? null;
+    if (!Array.isArray(rows)) throw Error("Invalid market response");
+    return summarize(rows.find((m) => String(m?.id) === id)) ?? null;
   });
 }
 async function search(q, signal) {
@@ -225,7 +229,7 @@ async function search(q, signal) {
   );
   const rows = ranked(
     list(payload.events)
-      .filter((e) => !e.closed)
+      .filter((e) => e && !e.closed)
       .flatMap((e) => list(e.markets).map((m) => summarize(m, e))),
   ).slice(0, 100);
   for (const m of rows) put("id:" + m.id, m, 120);
@@ -316,8 +320,9 @@ async function detail(m, kind, signal) {
           unrealizedPnl: num(item?.unrealized_pnl),
           totalPnl: num(item?.total_pnl),
         };
-        if (item?.outcome_index === 1) no.push(entry);
-        else yes.push(entry);
+        const index = num(item.outcome_index);
+        if (index === 1) no.push(entry);
+        else if (index === 0) yes.push(entry);
       }
     }
     let openInterest = null;
@@ -340,24 +345,35 @@ async function detail(m, kind, signal) {
     },
     signal,
   );
-  return list(payload.data)
-    .filter(
-      (r) =>
-        r.condition_id === m.condition &&
-        num(r.price) !== null &&
-        r.price >= 0 &&
-        r.price <= 1 &&
-        num(r.size) > 0 &&
-        num(r.timestamp) > 0,
-    )
-    .map((r) => ({
-      price: Number(r.price),
-      timestamp: Number(r.timestamp),
-      size: Number(r.size),
-      side: r.side,
-      outcome: r.outcome,
-    }))
+  if (!Array.isArray(payload?.data)) throw Error("Invalid trades response");
+  return payload.data
+    .filter((r) => r?.condition_id === m.condition)
+    .map(normalizeTrade)
+    .filter(Boolean)
     .sort((a, b) => b.timestamp - a.timestamp);
+}
+
+function normalizeTrade(row) {
+  const price = num(row?.price);
+  const size = num(row?.size);
+  const timestamp = num(row?.timestamp);
+  const side = String(row?.side ?? "").toUpperCase();
+  if (
+    price === null ||
+    price < 0 ||
+    price > 1 ||
+    !(size > 0) ||
+    !(timestamp > 0 && timestamp < 1e11) ||
+    (side !== "BUY" && side !== "SELL")
+  )
+    return null;
+  return {
+    price,
+    size,
+    timestamp: Math.trunc(timestamp),
+    side,
+    outcome: String(row.outcome ?? ""),
+  };
 }
 
 async function fetchFlow(minAmount, signal) {
@@ -369,27 +385,16 @@ async function fetchFlow(minAmount, signal) {
   if (!Array.isArray(payload?.data)) throw Error("Invalid flow response");
   return payload.data
     .map((r) => {
-      const price = num(r?.price),
-        size = num(r?.size),
-        timestamp = num(r?.timestamp);
+      const trade = normalizeTrade(r);
       const title = String(r?.title || "").trim();
-      if (
-        price === null ||
-        price < 0 ||
-        price > 1 ||
-        !(size > 0) ||
-        !(timestamp > 0) ||
-        !title
-      )
-        return null;
+      if (!trade || !title) return null;
+      // Reconstruct USDC precision before comparing a rounded execution price.
+      const notional = Number((trade.price * trade.size).toFixed(6));
+      if (notional < minAmount) return null;
       const wallet = cleanWallet(r?.proxy_wallet);
       return {
-        timestamp: Math.trunc(timestamp),
-        price,
-        size,
-        notional: Number((price * size).toFixed(2)),
-        side: String(r?.side || "BUY"),
-        outcome: String(r?.outcome || ""),
+        ...trade,
+        notional: Number(notional.toFixed(2)),
         title,
         slug: String(r?.slug || ""),
         eventSlug: String(r?.event_slug || ""),
@@ -588,97 +593,40 @@ async function fetchPolygonCash(address, signal) {
   return null;
 }
 
-async function fetchCashflows(address, signal) {
+async function fetchActivity(address, signal, transfers) {
+  const kinds = transfers
+    ? ["DEPOSIT", "WITHDRAWAL"]
+    : ["REWARD", "MAKER_REBATE", "TAKER_REBATE", "YIELD"];
+  const maxPages = transfers ? 3 : 2;
+  const params = { user: address, type: kinds.join(","), limit: 1000 };
+  if (transfers) params.exclude_deposits_withdrawals = "false";
   const events = [];
-  let cursor = null;
+  const cursors = new Set();
   let truncated = false;
-  for (let page = 0; page < 3; page++) {
-    const params = {
-      user: address,
-      type: "DEPOSIT,WITHDRAWAL",
-      exclude_deposits_withdrawals: "false",
-      limit: 1000,
-    };
-    if (cursor) params.cursor = cursor;
+  for (let page = 0; page < maxPages; page++) {
     const body = await remote(data + "/activity", params, signal);
     if (!Array.isArray(body?.data)) throw Error("Invalid activity response");
     for (const row of body.data) {
-      const type = String(row?.type || "");
-      const amount = num(row?.usdc_size) ?? num(row?.size);
-      const timestamp = num(row?.timestamp);
-      if (
-        (type === "DEPOSIT" || type === "WITHDRAWAL") &&
-        amount > 0 &&
-        timestamp > 0
-      ) {
-        events.push({
-          timestamp: Math.trunc(timestamp),
-          type,
-          amount: Number(amount.toFixed(2)),
-          txHash: String(row?.transaction_hash || ""),
-        });
-      }
+      if (!kinds.includes(row?.type)) continue;
+      const amount = num(row.usdc_size) ?? num(row.size);
+      const timestamp = num(row.timestamp);
+      if (!(amount > 0) || !(timestamp > 0 && timestamp < 1e11)) continue;
+      events.push({
+        timestamp: Math.trunc(timestamp),
+        type: row.type,
+        amount,
+        txHash: String(row.transaction_hash || ""),
+      });
     }
-    const pag = body?.pagination;
-    if (pag?.has_more) {
-      if (!pag.next_cursor) {
-        truncated = true;
-        break;
-      }
-      if (page === 2) truncated = true;
-      cursor = String(pag.next_cursor);
-    } else {
+    const pag = body.pagination;
+    if (!pag?.has_more) break;
+    const cursor = String(pag.next_cursor || "");
+    if (!cursor || cursors.has(cursor) || page + 1 === maxPages) {
+      truncated = true;
       break;
     }
-  }
-  events.sort((a, b) => b.timestamp - a.timestamp);
-  return { events, truncated };
-}
-
-const payoutTypes = new Set([
-  "REWARD",
-  "MAKER_REBATE",
-  "TAKER_REBATE",
-  "YIELD",
-]);
-
-async function fetchPayouts(address, signal) {
-  const events = [];
-  let cursor = null;
-  let truncated = false;
-  for (let page = 0; page < 2; page++) {
-    const params = {
-      user: address,
-      type: "REWARD,MAKER_REBATE,TAKER_REBATE,YIELD",
-      limit: 1000,
-    };
-    if (cursor) params.cursor = cursor;
-    const body = await remote(data + "/activity", params, signal);
-    if (!Array.isArray(body?.data)) throw Error("Invalid activity response");
-    for (const row of body.data) {
-      const type = String(row?.type || "");
-      const amount = num(row?.usdc_size) ?? num(row?.size);
-      const timestamp = num(row?.timestamp);
-      if (payoutTypes.has(type) && amount > 0 && timestamp > 0) {
-        events.push({
-          timestamp: Math.trunc(timestamp),
-          type,
-          amount: Number(amount.toFixed(4)),
-          txHash: String(row?.transaction_hash || ""),
-        });
-      }
-    }
-    const pag = body?.pagination;
-    if (pag?.has_more) {
-      if (!pag.next_cursor) {
-        truncated = true;
-        break;
-      }
-      if (page === 1) truncated = true;
-      cursor = String(pag.next_cursor);
-    } else {
-      break;
-    }
+    cursors.add(cursor);
+    params.cursor = cursor;
   }
   events.sort((a, b) => b.timestamp - a.timestamp);
   return { events, truncated };
@@ -730,8 +678,8 @@ async function fetchWalletProfile(address, signal) {
       },
       signal,
     ).catch(() => null),
-    fetchCashflows(address, signal).catch(() => null),
-    fetchPayouts(address, signal).catch(() => null),
+    fetchActivity(address, signal, true).catch(() => null),
+    fetchActivity(address, signal, false).catch(() => null),
     fetchPolygonCash(address, signal).catch(() => null),
   ]);
 
@@ -747,7 +695,8 @@ async function fetchWalletProfile(address, signal) {
       const ts = num(pt?.timestamp);
       const econ = num(pt?.economic_pnl);
       const feesPaidVal = num(pt?.fees_paid);
-      if (!(ts > 0) || econ === null || feesPaidVal === null) return null;
+      if (!(ts > 0 && ts < 1e11) || econ === null || feesPaidVal === null)
+        return null;
       const feesGrossVal = num(pt?.fees);
       return {
         timestamp: Math.trunc(ts),
@@ -775,17 +724,15 @@ async function fetchWalletProfile(address, signal) {
   const cashflows = cfRes?.events ?? [];
   const deps = cashflows.filter((e) => e.type === "DEPOSIT");
   const wds = cashflows.filter((e) => e.type === "WITHDRAWAL");
-  const totalDeposited = Number(
-    deps.reduce((acc, e) => acc + e.amount, 0).toFixed(2),
-  );
-  const totalWithdrawn = Number(
-    wds.reduce((acc, e) => acc + e.amount, 0).toFixed(2),
-  );
+  const totalDeposited = deps.reduce((acc, e) => acc + e.amount, 0);
+  const totalWithdrawn = wds.reduce((acc, e) => acc + e.amount, 0);
   const netDeposited = Number((totalDeposited - totalWithdrawn).toFixed(2));
 
   const openUnavailable = !Array.isArray(openRes?.data);
-  const openTruncated = Boolean(openRes?.pagination?.has_more);
   const openPositions = openUnavailable ? [] : normalizePositions(openRes);
+  const openTruncated =
+    Boolean(openRes?.pagination?.has_more) ||
+    (!openUnavailable && openPositions.length !== openRes.data.length);
   let openValue = null;
   if (openTruncated || openUnavailable) {
     const value = await remote(
@@ -870,8 +817,8 @@ async function fetchWalletProfile(address, signal) {
     },
     balances,
     cashflowSummary: {
-      totalDeposited,
-      totalWithdrawn,
+      totalDeposited: Number(totalDeposited.toFixed(2)),
+      totalWithdrawn: Number(totalWithdrawn.toFixed(2)),
       netDeposited,
       depositCount: deps.length,
       withdrawalCount: wds.length,
@@ -944,11 +891,16 @@ export async function api(url, source, signal) {
     if (path === "/flow") {
       const rawMin = url.searchParams.get("min");
       const minAmount = rawMin === null ? 1000 : num(rawMin);
-      if (minAmount === null || minAmount < 100 || minAmount > 1000000)
+      if (
+        !Number.isInteger(minAmount) ||
+        minAmount < 100 ||
+        minAmount > 1000000
+      )
         return fail(422);
-      const rounded = Math.trunc(minAmount);
       return json(
-        await cached("flow:" + rounded, 15, () => fetchFlow(rounded, signal)),
+        await cached("flow:" + minAmount, 15, () =>
+          fetchFlow(minAmount, signal),
+        ),
       );
     }
     if (path === "/leaderboard") {

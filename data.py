@@ -42,15 +42,20 @@ class Feed:
         with self.refresh_lock:
             if monotonic() >= self.refresh_at:
                 try:
-                    rows = api.load_markets(self.client)
-                    self.latest = {"source": "live", "timestamp": int(time()), "markets": rows}
+                    rows, partial = api.load_rankings(self.client)
+                    self.latest = {
+                        "source": "live",
+                        "timestamp": int(time()),
+                        "markets": rows,
+                        "partial": partial,
+                    }
                     self.refresh_at = monotonic() + 120
                 except (httpx.HTTPError, ValueError) as exc:
                     logging.getLogger(__name__).warning("Gamma refresh failed: %s", exc)
-                    if self.latest:
+                    if self.latest and self.latest["source"] != "sample":
                         self.latest = {**self.latest, "source": "cached"}
                     else:
-                        self.latest = {**self.example(), "source": "sample"}
+                        self.latest = self.example()
                     self.refresh_at = monotonic() + 30
             return self.latest
 

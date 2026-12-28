@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Bell, BellPlus, Trash2 } from "lucide-react";
 import { Close, Modal, Thumbnail } from "./ui";
-import { pct, type Market } from "./market";
+import { clock, date, pct, type Market } from "./market";
 
 type Rule = {
   id: string;
@@ -27,7 +27,9 @@ export function useRules() {
                 /^\d{1,20}$/.test(r.id) &&
                 typeof r.question === "string" &&
                 typeof r.outcome === "string" &&
-                (r.hit === undefined || Number.isFinite(r.hit)) &&
+                (r.hit === undefined ||
+                  (Number.isFinite(r.hit) &&
+                    Number.isFinite(new Date(r.hit).getTime()))) &&
                 Number.isFinite(r.threshold) &&
                 r.threshold >= 0 &&
                 r.threshold <= 1 &&
@@ -142,7 +144,7 @@ export function Alerts({
                     <small>
                       {r.outcome} {r.above ? "≥" : "≤"} {pct(r.threshold, 2)} ·{" "}
                       {r.hit
-                        ? "Triggered " + new Date(r.hit).toLocaleTimeString()
+                        ? `Triggered ${date(r.hit / 1000, true)} · ${clock(r.hit / 1000)} UTC`
                         : m && enabled
                           ? "Now " + pct(m.probability, 2)
                           : "Waiting for quotes"}

@@ -21,6 +21,18 @@ test("Worker preserves outcome, book and token identity", () => {
   assert.equal(summarize({ ...market, outcomePrices: [] }), undefined);
   assert.equal(summarize({ ...market, closed: true }), undefined);
 });
+test("Worker falls back to event tags and does not replace a real zero", () => {
+  const m = summarize({
+    ...market,
+    tags: [],
+    events: [{ tags: [{ label: "Fed" }] }],
+    volumeNum: null,
+    volume: "2500",
+    liquidityNum: 0,
+    liquidity: "1000",
+  });
+  assert.deepEqual([m.category, m.volume, m.liquidity], ["Economy", 2500, 0]);
+});
 test("Worker rejects invalid readings and normalizes history", () => {
   assert.deepEqual(
     normalizeHistory({
@@ -467,4 +479,185 @@ test("wallet retries can recover missing history immediately", async (t) => {
   assert.equal((await (await api(url, {})).json()).equityCurve.length, 1);
   assert.equal((await (await api(url, {})).json()).equityCurve.length, 1);
   assert.equal(attempt, 2);
+});
+
+test("Worker identifies a malformed ranking as partial", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) =>
+    Response.json(
+      url.searchParams.get("offset") === "100"
+        ? { error: "unavailable" }
+        : [{ ...market, id: "234" }],
+    ),
+  );
+  const overview = await (
+    await api(new URL("https://example.org/api/markets"), {})
+  ).json();
+  assert.equal(overview.partial, true);
+  assert.deepEqual(
+    overview.markets.map((row) => row.id),
+    ["234"],
+  );
+});
+
+test("Flow enforces the threshold and trades require a valid side and timestamp", async (t) => {
+  const trade = {
+    title: "Cup",
+    timestamp: 123,
+    price: "0.5",
+    size: 5000,
+    side: "sell",
+    condition_id: "c1",
+  };
+  const data = [
+    trade,
+    { ...trade, size: 1999 },
+    {
+      ...trade,
+      condition_id: "c2",
+      side: "BUY",
+      price: 0.6699999997,
+      size: 1492.537314,
+    },
+    { ...trade, side: null },
+    { ...trade, side: "UNKNOWN" },
+    { ...trade, timestamp: -10 },
+    { ...trade, price: true },
+    null,
+  ];
+  let invalid = true;
+  t.mock.method(console, "error", () => {});
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.pathname === "/markets")
+      return Response.json([{ ...market, id: "501", conditionId: "c1" }]);
+    if (url.searchParams.has("conditionId") && invalid)
+      return Response.json({ error: "offline" });
+    return Response.json({ data });
+  });
+  const flow = new URL("https://example.org/api/markets/flow?min=1000");
+  assert.deepEqual(
+    (await (await api(flow, {})).json()).map((r) => [r.side, r.notional]),
+    [
+      ["SELL", 2500],
+      ["BUY", 1000],
+    ],
+  );
+  flow.search = "?min=2500.9";
+  assert.equal((await api(flow, {})).status, 422);
+  const trades = new URL("https://example.org/api/markets/501/trades");
+  assert.equal((await api(trades, {})).status, 502);
+  invalid = false;
+  assert.deepEqual(
+    (await (await api(trades, {})).json()).map((r) => [r.side, r.size]),
+    [
+      ["SELL", 5000],
+      ["SELL", 1999],
+    ],
+  );
+});
+
+test("Worker respects string holder outcome indexes and ignores unknowns", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.pathname === "/markets")
+      return Response.json([{ ...market, id: "502", conditionId: "c2" }]);
+    if (url.pathname === "/v2/oi") return new Response(null, { status: 503 });
+    return Response.json({
+      data: [
+        {
+          holders: [
+            {
+              proxy_wallet: "0x" + "1".repeat(40),
+              amount: 75,
+              outcome_index: "1",
+            },
+            {
+              proxy_wallet: "0x" + "2".repeat(40),
+              amount: 10,
+              outcome_index: 3,
+            },
+          ],
+        },
+      ],
+    });
+  });
+  const result = await (
+    await api(new URL("https://example.org/api/markets/502/holders"), {})
+  ).json();
+  assert.deepEqual(result.yes, []);
+  assert.deepEqual(
+    result.no.map((row) => row.amount),
+    [75],
+  );
+  assert.equal(result.openInterest, null);
+});
+
+test("Profile retains sub-cent deposits and stops on repeated activity cursors", async (t) => {
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: { all_time_pnl: { economic_pnl: 5, fees_paid: -2 } },
+      });
+    if (url.pathname === "/v2/activity") {
+      const type = url.searchParams.get("type").includes("DEPOSIT")
+        ? "DEPOSIT"
+        : "YIELD";
+      const timestamp = url.searchParams.has("cursor") ? 1235 : 1234;
+      return Response.json({
+        data: [{ type, timestamp, usdc_size: "0.004" }],
+        pagination: { has_more: true, next_cursor: "stuck" },
+      });
+    }
+    return new Response(null, { status: 503 });
+  });
+  const profile = await (
+    await api(
+      new URL(
+        "https://example.org/api/markets/wallet/0x" +
+          "9".repeat(40) +
+          "/profile",
+      ),
+      {},
+    )
+  ).json();
+  assert.equal(profile.cashflowSummary.depositCount, 2);
+  assert.equal(profile.cashflowSummary.totalDeposited, 0.01);
+  assert.ok(profile.cashflowSummary.truncated);
+  assert.ok(profile.payoutsTruncated);
+  assert.equal(profile.payouts.length, 2);
+});
+
+test("Malformed open positions trigger the portfolio value fallback", async (t) => {
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: { all_time_pnl: { economic_pnl: 1, fees_paid: 0 } },
+      });
+    if (url.pathname === "/v2/positions")
+      return Response.json({
+        data:
+          url.searchParams.get("status") === "OPEN"
+            ? [
+                { title: "Known", current_size: 5, current_value: 2 },
+                { title: "Missing value", current_size: 8 },
+              ]
+            : [],
+      });
+    if (url.pathname === "/v2/value")
+      return Response.json({ data: { value: 7 } });
+    return new Response(null, { status: 503 });
+  });
+  const result = await (
+    await api(
+      new URL(
+        "https://example.org/api/markets/wallet/0x" +
+          "b".repeat(40) +
+          "/profile",
+      ),
+      {},
+    )
+  ).json();
+  assert.equal(result.openPositions.length, 1);
+  assert.equal(result.openValue, 7);
+  assert.ok(result.openTruncated);
 });

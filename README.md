@@ -40,7 +40,7 @@ On Windows, activate the environment with `.venv\Scripts\Activate.ps1`. For fron
 ## Explore the terminal
 
 - Press **⌘K / Ctrl+K** to open the command palette, jump to any market, apply screener presets, or paste any `0x…` wallet address to inspect live positions.
-- Press `/` to filter by question, category, event or outcome. Press **Enter** to search the wider Polymarket catalog. Use `j`/`k`, `Enter`, and `s` to navigate, open, and star rows from the keyboard.
+- Press `/` to focus the current search box. On **Markets**, press **Enter** to search the wider Polymarket catalog. Use `j`/`k`, `Enter`, and `s` to navigate, open, and star the focused row.
 - Press `1`–`5` to switch tabs. The URL keeps the active tab when you reload or share a link. Use **Back** and **Forward** to revisit tabs.
 - Click the empty search box in **Traders** to revisit the last five profiles you opened through that box. This list stays in your browser. Select **Clear** to remove it.
 - Use quick screener views (**Volume surge**, **Contested 35–65%**, **Tight spread ≤1¢**, **Closing ≤7d**, **Multi-outcome**) or click any segment in the 24h sector volume bar to focus on one category.
@@ -96,11 +96,13 @@ python -m pytest -q
 npm test
 npm run build:worker
 node --check site-dist/server/index.js
-npx playwright install chromium
+npx playwright install chromium firefox webkit
 npm run test:browser
 npm run build:static
-TEST_STATIC=1 npm run test:browser -- static.spec.ts
+npm run test:static
 ```
+
+The browser suite uses recorded data and local API fixtures. It covers navigation, keyboard and touch input, filters, charts, exports, and recovery after failed requests. The axe-core checks scan the five main views, the fee ledger and the command palette in both themes. GitHub Actions runs the browser tests in Chromium. Run `npm run test:static` locally to check the GitHub Pages project path in Chromium, Firefox and WebKit.
 
 ## License
 

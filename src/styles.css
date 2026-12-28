@@ -7,7 +7,7 @@
   --raised: #ffffff;
   --text: #0f172a;
   --secondary: #475569;
-  --muted: #64748b;
+  --muted: #586980;
   --line: #e2e7ef;
   --quiet: #edf1f6;
   --highlight: rgba(255, 255, 255, 0.9);
@@ -15,9 +15,9 @@
   --accent: #1652f0;
   --tag: #1652f0;
   --wash: rgba(22, 82, 240, 0.08);
-  --up: #158053;
+  --up: #117449;
   --up-wash: rgba(21, 128, 83, 0.1);
-  --down: #c93345;
+  --down: #bd2b3d;
   --down-wash: rgba(201, 51, 69, 0.1);
   --compare: #b45309;
   --backdrop: rgba(15, 23, 42, 0.44);
@@ -45,7 +45,7 @@
   --raised: #243044;
   --text: #edf2f8;
   --secondary: #9aa7ba;
-  --muted: #768499;
+  --muted: #96a5bb;
   --line: rgba(212, 224, 244, 0.1);
   --quiet: rgba(212, 224, 244, 0.06);
   --highlight: rgba(255, 255, 255, 0.05);
@@ -55,7 +55,7 @@
   --wash: rgba(75, 131, 248, 0.14);
   --up: #34b37e;
   --up-wash: rgba(52, 179, 126, 0.14);
-  --down: #e05a68;
+  --down: #ed6c78;
   --down-wash: rgba(224, 90, 104, 0.14);
   --compare: #e09c3e;
   --backdrop: rgba(5, 9, 16, 0.72);
@@ -551,16 +551,14 @@ footer a {
   line-height: 1.1;
 }
 
-.stats small,
-.stat-sub {
+.stats .stat-note {
   display: block;
   margin-top: 4px;
   font-size: 12px;
+  font-weight: 400;
+  letter-spacing: normal;
   line-height: 16px;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .sector-strip {
@@ -582,10 +580,17 @@ footer a {
   min-width: 120px;
 }
 
+.sector-strip .sector-bar {
+  height: 24px;
+  background: none;
+}
+
 .sector-bar button {
-  height: 100%;
+  min-width: 24px;
+  height: 24px;
   border-radius: 2px;
-  padding: 0;
+  border-block: 9px solid transparent;
+  background-clip: padding-box;
   opacity: 0.78;
 }
 
@@ -606,6 +611,7 @@ footer a {
   color: var(--secondary);
   gap: 6px;
   padding: 2px 6px;
+  min-height: 24px;
   border-radius: 4px;
 }
 
@@ -1652,6 +1658,7 @@ footer a {
 
 .flow-market {
   width: 100%;
+  min-width: 190px;
   white-space: normal;
 }
 
@@ -1749,10 +1756,13 @@ footer a {
 .trader-cell {
   width: 100%;
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .trader-name {
   text-align: left;
+  min-height: 24px;
+  max-width: 100%;
   overflow-wrap: anywhere;
 }
 
@@ -2094,10 +2104,13 @@ dialog .search {
   font: 500 19px var(--mono);
 }
 
-.wallet-stats small {
+.wallet-stats .stat-note {
   display: block;
   margin-top: 4px;
-  font-size: 11px;
+  font:
+    11px/1.45 "Geist Variable",
+    system-ui,
+    sans-serif;
   color: var(--muted);
 }
 
@@ -2328,7 +2341,9 @@ dialog .search {
   margin-left: 6px;
   padding: 1px 6px;
   border-radius: 4px;
-  font: 500 10px/14px var(--font);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
   background: var(--wash);
   color: var(--accent);
   vertical-align: middle;
@@ -2382,7 +2397,7 @@ dialog .search {
   font-size: 17px;
 }
 
-.deposit-kpis small {
+.deposit-kpis .stat-note {
   display: block;
   margin-top: 2px;
   font-size: 11px;
@@ -2754,6 +2769,10 @@ dialog .search {
   gap: 16px;
 }
 
+.calc .scroll {
+  margin-top: 0;
+}
+
 .calc-inputs {
   display: grid;
   grid-template-columns: 1.6fr 1fr;
@@ -2767,6 +2786,7 @@ dialog .search {
 .calc-field,
 .calc-bank {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 8px;
   font-size: 13px;
@@ -2851,6 +2871,15 @@ dialog .search {
   padding: 0 var(--pad) 8px;
   display: flex;
   flex-direction: column;
+}
+
+.map .movers-head {
+  flex-wrap: wrap;
+}
+
+.map .tools {
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .map > svg {
@@ -3185,6 +3214,82 @@ dialog .search {
 }
 
 @media (max-width: 740px) {
+  .tabs,
+  .categories,
+  .presets {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .tabs {
+    gap: 0 12px;
+    min-height: 36px;
+  }
+  .tabs button,
+  .tabs a {
+    min-height: 36px;
+  }
+  .tabs button[aria-pressed="true"]::after {
+    bottom: 0;
+  }
+  .view-stack .categories button {
+    flex: 1 0 27%;
+    padding-inline: 4px;
+  }
+  .flow-table,
+  .flow-table tbody {
+    display: block;
+  }
+  .flow-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .flow-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content max-content;
+    gap: 6px 12px;
+    align-items: center;
+    padding: 12px;
+    border-top: 1px solid var(--quiet);
+  }
+  .flow-table tbody tr:first-child {
+    border: 0;
+  }
+  .flow-table tbody td {
+    padding: 0;
+    height: auto;
+    border: 0;
+    min-width: 0;
+  }
+  .flow-table .flow-market {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+  .flow-table td:first-child {
+    grid-area: 3 / 3;
+    text-align: right;
+  }
+  .flow-table td:last-child {
+    grid-area: 3 / 1 / 4 / 3;
+    text-align: left;
+  }
+  .flow-table .badge {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .flow-table .trader-btn {
+    max-width: 100%;
+    padding-inline: 0;
+  }
+  .flow-price::before {
+    content: "@ ";
+    color: var(--muted);
+  }
+  .flow-table .notional-bar {
+    display: none;
+  }
   .trend,
   .github,
   .cmd-btn,
@@ -3286,7 +3391,7 @@ dialog .search {
   .bar,
   .export span,
   .stats > div:nth-child(3),
-  .stat-sub,
+  .ledger-wrap .stats .stat-note,
   .sector-strip,
   .meta span:last-child:not(:nth-child(2)),
   .quote .change svg,
@@ -3317,6 +3422,23 @@ dialog .search {
   }
   .stats dd {
     font-size: 18px;
+  }
+  .map .movers-head {
+    align-items: flex-start;
+  }
+  .map .tools {
+    width: 100%;
+  }
+  .map .segments {
+    margin-right: auto;
+  }
+  .leaders .segments {
+    display: flex;
+  }
+  .leaders .segments button {
+    flex: auto;
+    white-space: nowrap;
+    padding-inline: 5px;
   }
   .market-title {
     gap: 10px;
@@ -3414,12 +3536,16 @@ dialog .search {
     padding: 10px 8px;
     font-size: 12px;
   }
-  .tabs {
-    gap: 12px;
-    font-size: 12px;
-  }
-  .details dl > div {
+  .details > dl > div {
     width: 45%;
+  }
+  .details .calc-summary {
+    padding: 12px !important;
+    gap: 12px;
+  }
+  .calc-summary dt,
+  .calc-summary dd {
+    overflow-wrap: anywhere;
   }
   dialog.wide {
     max-width: 100%;
@@ -3455,6 +3581,13 @@ dialog .search {
 }
 
 @media (max-width: 400px) {
+  .map .segments button,
+  .leaders .segments button {
+    padding-inline: 4px;
+  }
+  .map .tools .icon {
+    width: 28px;
+  }
   .fee-chart-controls .segments {
     width: 100%;
   }

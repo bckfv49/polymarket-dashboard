@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Box,
@@ -71,6 +71,7 @@ export function CommandPalette({
 }: PaletteProps) {
   const [term, setTerm] = useState("");
   const [cursor, setCursor] = useState(0);
+  const listId = useId();
   const profileHits = useProfileSearch(
     term,
     !sample && term.trim().length >= 3,
@@ -276,10 +277,6 @@ export function CommandPalette({
     onExportCsv,
   ]);
 
-  useEffect(() => {
-    setCursor(0);
-  }, [term]);
-
   const activeIdx = Math.max(0, Math.min(cursor, items.length - 1));
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -293,22 +290,29 @@ export function CommandPalette({
           <Search />
           <input
             type="search"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls={listId}
+            aria-expanded={items.length > 0}
+            aria-activedescendant={
+              items.length ? listId + "-" + activeIdx : undefined
+            }
             placeholder="Jump to market, trader name, command, or 0x wallet…"
             aria-label="Command palette search"
             value={term}
-            onChange={(e) => setTerm(e.target.value)}
+            onChange={(e) => {
+              setTerm(e.target.value);
+              setCursor(0);
+            }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || !items.length) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setCursor(Math.min(items.length - 1, activeIdx + 1));
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
                 setCursor(Math.max(0, activeIdx - 1));
-              } else if (
-                e.key === "Enter" &&
-                items[activeIdx] &&
-                !e.nativeEvent.isComposing
-              ) {
+              } else if (e.key === "Enter") {
                 e.preventDefault();
                 items[activeIdx].run();
               }
@@ -316,10 +320,18 @@ export function CommandPalette({
           />
           <Close close={close} />
         </div>
-        <div className="picker-list palette-list" role="listbox">
+        <div
+          id={listId}
+          className="picker-list palette-list"
+          role="listbox"
+          aria-label="Available commands"
+          hidden={!items.length}
+        >
           {items.map((item, idx) => (
             <button
               key={item.id}
+              id={listId + "-" + idx}
+              tabIndex={-1}
               ref={idx === activeIdx ? selected : undefined}
               role="option"
               aria-selected={idx === activeIdx}
@@ -342,8 +354,14 @@ export function CommandPalette({
               )}
             </button>
           ))}
-          {!items.length && <p>No matching markets or commands</p>}
         </div>
+        {!items.length && (
+          <p role="status">
+            {profileHits.isFetching
+              ? "Searching for traders…"
+              : "No matching markets or commands"}
+          </p>
+        )}
         <div className="palette-footer">
           <span>
             <kbd>↑</kbd> <kbd>↓</kbd> navigate

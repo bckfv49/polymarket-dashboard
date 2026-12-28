@@ -17,7 +17,7 @@ import {
   type Market,
   type OddsFormat,
 } from "./market";
-import { Segments } from "./ui";
+import { liveFeedUrl, Segments } from "./ui";
 
 const thresholds = [
   [500, "$500+"],
@@ -49,7 +49,7 @@ export function FlowView({
   const marketByCondition = useMemo(() => {
     const map = new Map<string, Market>();
     for (const m of markets) {
-      if (m.condition) map.set(m.condition, m);
+      if (m.condition) map.set(m.condition.toLowerCase(), m);
     }
     return map;
   }, [markets]);
@@ -63,6 +63,7 @@ export function FlowView({
       return (
         row.title.toLowerCase().includes(term) ||
         row.trader.toLowerCase().includes(term) ||
+        row.wallet.toLowerCase().includes(term) ||
         row.outcome.toLowerCase().includes(term)
       );
     });
@@ -80,9 +81,7 @@ export function FlowView({
     const wallets = new Set(filtered.map((r) => r.wallet).filter(Boolean)).size;
     return {
       totalUsd,
-      buyUsd,
-      sellUsd,
-      buyPct: totalUsd > 0 ? (buyUsd / totalUsd) * 100 : 50,
+      buyPct: totalUsd > 0 ? (buyUsd / totalUsd) * 100 : null,
       maxFill,
       wallets,
     };
@@ -93,19 +92,20 @@ export function FlowView({
       <section className="panel empty big" role="status">
         <Activity />
         <h2>Live flow unavailable in sample mode</h2>
-        <p>
-          Large-trade streaming reads directly from Polymarket Data API v2 when
-          connected to the live feed.
-        </p>
-        <a className="control primary" href={import.meta.env.BASE_URL}>
+        <p>Switch to the live feed to see recent large trades.</p>
+        <a className="control primary" href={liveFeedUrl()}>
           Return to live feed
         </a>
       </section>
     );
   }
 
+  function localMarket(row: FlowTrade) {
+    return marketByCondition.get(row.conditionId.toLowerCase());
+  }
+
   function handleMarketClick(row: FlowTrade) {
-    const local = marketByCondition.get(row.conditionId);
+    const local = localMarket(row);
     if (local) {
       onOpenMarket(local);
       return;
@@ -119,35 +119,43 @@ export function FlowView({
     }
   }
 
+  const buyPct = flow.isSuccess ? metrics.buyPct : null;
   return (
     <div className="view-stack">
       <dl className="stats ledger" aria-label="Whale tape summary">
         <div>
           <dt>Tape volume</dt>
-          <dd>{flow.isPending ? "—" : money(metrics.totalUsd)}</dd>
-          <small>{filtered.length} fills shown</small>
+          <dd>{flow.isSuccess ? money(metrics.totalUsd) : "—"}</dd>
+          <dd className="stat-note">
+            {flow.isSuccess
+              ? `${filtered.length} ${filtered.length === 1 ? "fill" : "fills"} shown`
+              : flow.isError
+                ? "Feed unavailable"
+                : "Loading trades…"}
+          </dd>
         </div>
         <div>
           <dt>Buy vs sell flow</dt>
-          <dd className={metrics.buyPct >= 50 ? "up" : "down"}>
-            {flow.isPending ? "—" : metrics.buyPct.toFixed(0) + "% buy"}
+          <dd className={buyPct === null ? "" : buyPct >= 50 ? "up" : "down"}>
+            {buyPct === null ? "—" : buyPct.toFixed(0) + "% buy"}
           </dd>
-          <div className="split-bar" aria-hidden="true">
-            <span
-              className="split-buy"
-              style={{ width: metrics.buyPct + "%" }}
-            />
-          </div>
+          {buyPct !== null && (
+            <dd className="split-bar" aria-hidden="true">
+              <span className="split-buy" style={{ width: buyPct + "%" }} />
+            </dd>
+          )}
         </div>
         <div>
           <dt>Largest fill</dt>
-          <dd>{flow.isPending ? "—" : money(metrics.maxFill)}</dd>
-          <small>Threshold {money(minAmount)}</small>
+          <dd>
+            {flow.isSuccess && filtered.length ? money(metrics.maxFill) : "—"}
+          </dd>
+          <dd className="stat-note">Minimum {money(minAmount)}</dd>
         </div>
         <div>
           <dt>Active wallets</dt>
-          <dd>{flow.isPending ? "—" : metrics.wallets}</dd>
-          <small>Click any trader to inspect</small>
+          <dd>{flow.isSuccess ? metrics.wallets : "—"}</dd>
+          <dd className="stat-note">Unique addresses</dd>
         </div>
       </dl>
 
@@ -156,7 +164,7 @@ export function FlowView({
           <Search />
           <input
             aria-label="Filter whale tape"
-            placeholder="Filter by market or trader"
+            placeholder="Market, trader or wallet"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -223,7 +231,20 @@ export function FlowView({
         ) : !filtered.length ? (
           <div className="empty big">
             <h2>No matching trades</h2>
-            <p>Lower the notional threshold or clear your search filter.</p>
+            {minAmount === 500 && sideFilter === "ALL" && !query ? (
+              <p>Waiting for the next update.</p>
+            ) : (
+              <button
+                className="control"
+                onClick={() => {
+                  setMinAmount(500);
+                  setQuery("");
+                  setSideFilter("ALL");
+                }}
+              >
+                Reset filters to $500+
+              </button>
+            )}
           </div>
         ) : (
           <table className="flow-table">
@@ -240,7 +261,7 @@ export function FlowView({
             </thead>
             <tbody>
               {filtered.map((row, idx) => {
-                const isLocal = marketByCondition.has(row.conditionId);
+                const isLocal = Boolean(localMarket(row));
                 const widthPct =
                   metrics.maxFill > 0
                     ? Math.min(100, (row.notional / metrics.maxFill) * 100)
@@ -266,6 +287,7 @@ export function FlowView({
                     <td className="flow-market">
                       <button
                         className="row-title"
+                        disabled={!isLocal && !row.eventSlug}
                         onClick={() => handleMarketClick(row)}
                       >
                         {row.icon ? (
@@ -302,7 +324,7 @@ export function FlowView({
                         {row.outcome || ""}
                       </span>
                     </td>
-                    <td className="mono">
+                    <td className="mono flow-price">
                       {formatOdds(row.price, oddsFormat)}
                     </td>
                     <td

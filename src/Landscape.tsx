@@ -142,7 +142,10 @@ export function Landscape({
     return <line x1={p.x} x2={q.x} y1={p.y} y2={q.y} className="gridline" />;
   }
   function zoomBy(n: number) {
-    setView({ ...view, zoom: Math.min(2, Math.max(0.7, zoom + n)) });
+    setView((current) => ({
+      ...current,
+      zoom: Math.min(2, Math.max(0.7, current.zoom + n)),
+    }));
   }
   return (
     <div className="split landscape">
@@ -163,6 +166,7 @@ export function Landscape({
             <button
               className="icon"
               aria-label="Zoom out"
+              disabled={zoom <= 0.7}
               onClick={() => zoomBy(-0.15)}
             >
               <Minus />
@@ -170,6 +174,7 @@ export function Landscape({
             <button
               className="icon"
               aria-label="Zoom in"
+              disabled={zoom >= 2}
               onClick={() => zoomBy(0.15)}
             >
               <Plus />
@@ -191,6 +196,7 @@ export function Landscape({
               role="img"
               aria-label="3D market landscape, drag or use the arrow keys to rotate"
               onPointerDown={(e) => {
+                if (!e.isPrimary || e.button !== 0) return;
                 drag.current = {
                   x: e.clientX,
                   y: e.clientY,
@@ -201,6 +207,7 @@ export function Landscape({
                 e.currentTarget.setPointerCapture(e.pointerId);
               }}
               onPointerMove={(e) => {
+                if (!e.isPrimary) return;
                 const d = drag.current;
                 if (!d) return;
                 if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4)
@@ -216,6 +223,7 @@ export function Landscape({
                   });
               }}
               onPointerUp={(e) => {
+                if (!e.isPrimary || e.button !== 0) return;
                 if (drag.current && !drag.current.moving) {
                   const id = document
                     .elementFromPoint(e.clientX, e.clientY)
@@ -226,6 +234,7 @@ export function Landscape({
                 drag.current = null;
               }}
               onPointerCancel={() => (drag.current = null)}
+              onLostPointerCapture={() => (drag.current = null)}
               onWheel={(e) => {
                 if (e.shiftKey) zoomBy(e.deltaY < 0 ? 0.1 : -0.1);
               }}

@@ -30,6 +30,21 @@ def test_named_outcome_and_string_fields():
     assert polymarket.summarize({**ROW, "outcomePrices": [0, 1]})["probability"] == 0
 
 
+def test_market_uses_event_tags_and_numeric_fallbacks():
+    m = polymarket.summarize(
+        {
+            **ROW,
+            "tags": [],
+            "events": [{"tags": [{"label": "Fed"}]}],
+            "volumeNum": None,
+            "volume": "2500",
+            "liquidityNum": 0,
+            "liquidity": "1000",
+        }
+    )
+    assert (m["category"], m["volume"], m["liquidity"]) == ("Economy", 2500, 0)
+
+
 @pytest.mark.parametrize("price", [None, "bad json", [], ["nan"], ["Infinity"], [1.01], [-1]])
 def test_invalid_prices_are_not_zeroes(price):
     assert polymarket.summarize({**ROW, "outcomePrices": price}) is None
@@ -62,16 +77,18 @@ def test_overview_cache_and_outage(monkeypatch):
 
     with TestClient(app) as client:
         feed = app.state.feed
-        monkeypatch.setattr(polymarket, "load_markets", offline)
+        monkeypatch.setattr(polymarket, "load_rankings", offline)
         data = client.get("/api/markets").json()
         assert data["source"] == "sample"
         sample_id = data["markets"][0]["id"]
         assert client.get(f"/api/markets/{sample_id}/history?sample=true").json()
         feed.refresh_at = 0
-        monkeypatch.setattr(polymarket, "load_markets", lambda _: [polymarket.summarize(ROW)])
+        monkeypatch.setattr(
+            polymarket, "load_rankings", lambda _: ([polymarket.summarize(ROW)], False)
+        )
         live = client.get("/api/markets").json()
         assert live["source"] == "live"
-        monkeypatch.setattr(polymarket, "load_markets", offline)
+        monkeypatch.setattr(polymarket, "load_rankings", offline)
         assert client.get("/api/markets").json() == live
         feed.refresh_at = 0
         assert client.get("/api/markets").json() == {**live, "source": "cached"}
@@ -505,3 +522,130 @@ def test_retry_can_replace_incomplete_profile_immediately():
         assert feed.cached("profile", "a", lambda *_: first) == first
         assert feed.cached("profile", "a", lambda *_: second) == second
         assert feed.cached("profile", "a", lambda *_: first) == second
+
+
+def test_repeated_outages_keep_sample_separate_from_stale_live_quotes(monkeypatch):
+    def offline(*_args):
+        return httpx.Response(503)
+
+    monkeypatch.setattr(
+        polymarket, "make_client", lambda: httpx.Client(transport=httpx.MockTransport(offline))
+    )
+    with TestClient(app) as client:
+        sample = client.get("/api/markets?sample=true").json()
+        assert client.get("/api/markets").json() == sample
+        app.state.feed.refresh_at = 0
+        assert client.get("/api/markets").json() == sample
+
+
+def test_overview_marks_failed_ranking_and_preserves_valid_prices():
+    def handle(request):
+        if request.url.params["offset"] == "100":
+            return httpx.Response(200, json={"error": "unavailable"})
+        return httpx.Response(200, json=[ROW])
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        overview = Feed(client).overview()
+        assert overview["source"] == "live"
+        assert overview["partial"] is True
+        assert [row["id"] for row in overview["markets"]] == ["42"]
+
+
+def test_trade_tape_validates_side_timestamp_and_threshold():
+    trade = {
+        "title": "Cup",
+        "timestamp": 123,
+        "price": "0.5",
+        "size": 5000,
+        "side": "sell",
+        "condition_id": "c1",
+    }
+    data = [
+        trade,
+        {**trade, "size": 1999},
+        {**trade, "condition_id": "c2", "side": "BUY", "price": 0.6699999997, "size": 1492.537314},
+        {**trade, "side": None},
+        {**trade, "side": "UNKNOWN"},
+        {**trade, "timestamp": -10},
+        {**trade, "price": True},
+        None,
+    ]
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"data": data}))
+    ) as client:
+        flow = polymarket.fetch_flow(client, 1000)
+        assert [(row["side"], row["notional"]) for row in flow] == [("SELL", 2500), ("BUY", 1000)]
+        trades = polymarket.fetch_trades(client, "c1")
+        assert [(row["side"], row["size"]) for row in trades] == [("SELL", 5000), ("SELL", 1999)]
+
+
+def test_holders_respect_string_outcome_indexes_and_ignore_unknowns():
+    def handle(request):
+        if request.url.path == "/v2/oi":
+            return httpx.Response(503)
+        holders = [
+            {"proxy_wallet": "0x" + "1" * 40, "amount": 75, "outcome_index": "1"},
+            {"proxy_wallet": "0x" + "2" * 40, "amount": 10, "outcome_index": 3},
+        ]
+        return httpx.Response(200, json={"data": [{"holders": holders}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result = polymarket.fetch_holders(client, "c1")
+        assert result["yes"] == []
+        assert [row["amount"] for row in result["no"]] == [75]
+        assert result["openInterest"] is None
+
+
+def test_profile_aggregates_small_deposits_before_rounding_and_flags_pagination_loops():
+    def handle(request):
+        if request.url.path == "/v2/user-stats":
+            return httpx.Response(
+                200, json={"data": {"all_time_pnl": {"economic_pnl": 5, "fees_paid": -2}}}
+            )
+        if request.url.path == "/v2/activity":
+            params = request.url.params
+            kind = "DEPOSIT" if "DEPOSIT" in params["type"] else "YIELD"
+            row = {"type": kind, "usdc_size": "0.004", "timestamp": 1234}
+            if "cursor" in params:
+                row["timestamp"] += 1
+            return httpx.Response(
+                200, json={"data": [row], "pagination": {"has_more": True, "next_cursor": "stuck"}}
+            )
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result = polymarket.fetch_wallet_profile(client, "0x" + "9" * 40)
+        assert result["cashflowSummary"]["depositCount"] == 2
+        assert result["cashflowSummary"]["totalDeposited"] == 0.01
+        assert result["cashflowSummary"]["truncated"]
+        assert result["payoutsTruncated"]
+        assert len(result["payouts"]) == 2
+
+
+def test_malformed_open_positions_do_not_reduce_account_equity():
+    def handle(request):
+        if request.url.path == "/v2/user-stats":
+            return httpx.Response(
+                200, json={"data": {"all_time_pnl": {"economic_pnl": 1, "fees_paid": 0}}}
+            )
+        if request.url.path == "/v2/positions":
+            if request.url.params["status"] == "OPEN":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {"title": "Known", "current_size": 5, "current_value": 2},
+                            {"title": "Missing value", "current_size": 8},
+                        ]
+                    },
+                )
+            return httpx.Response(200, json={"data": []})
+        if request.url.path == "/v2/value":
+            return httpx.Response(200, json={"data": {"value": 7}})
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        profile = polymarket.fetch_wallet_profile(client, "0x" + "b" * 40)
+        assert len(profile["openPositions"]) == 1
+        assert profile["openValue"] == 7
+        assert profile["openTruncated"]

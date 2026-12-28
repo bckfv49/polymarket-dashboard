@@ -47,8 +47,17 @@ function FilterForm({
   apply: (value: Filters) => void;
   close: () => void;
 }) {
-  const [draft, set] = useState(value);
-  const [persist, setPersist] = useState(false);
+  const [draft, set] = useState<
+    Omit<Filters, "min" | "max"> & { min: number | ""; max: number | "" }
+  >(value);
+  const [savedOnOpen] = useState(() => {
+    try {
+      return localStorage.getItem("bckfv.filters") === JSON.stringify(value);
+    } catch {
+      return false;
+    }
+  });
+  const [persist, setPersist] = useState(savedOnOpen);
   const [storageFailed, setStorageFailed] = useState(false);
   return (
     <Modal label="Market filters" close={close}>
@@ -59,15 +68,18 @@ function FilterForm({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (persist) {
+          if (draft.min === "" || draft.max === "") return;
+          if (persist || savedOnOpen) {
             try {
-              localStorage.setItem("bckfv.filters", JSON.stringify(draft));
+              if (persist)
+                localStorage.setItem("bckfv.filters", JSON.stringify(draft));
+              else localStorage.removeItem("bckfv.filters");
             } catch {
               setStorageFailed(true);
-              return;
+              if (persist) return;
             }
           }
-          apply(draft);
+          apply({ ...draft, min: draft.min, max: draft.max });
           close();
         }}
       >
@@ -94,7 +106,12 @@ function FilterForm({
               max={draft.max}
               required
               value={draft.min}
-              onChange={(e) => set({ ...draft, min: Number(e.target.value) })}
+              onChange={(e) =>
+                set({
+                  ...draft,
+                  min: e.target.value === "" ? "" : e.target.valueAsNumber,
+                })
+              }
             />
           </label>
           <label>
@@ -106,7 +123,12 @@ function FilterForm({
               max={100}
               required
               value={draft.max}
-              onChange={(e) => set({ ...draft, max: Number(e.target.value) })}
+              onChange={(e) =>
+                set({
+                  ...draft,
+                  max: e.target.value === "" ? "" : e.target.valueAsNumber,
+                })
+              }
             />
           </label>
         </div>

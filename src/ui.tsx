@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChartLine,
   Star,
@@ -7,7 +7,19 @@ import {
   ArrowDownRight,
   ArrowUpRight,
 } from "lucide-react";
-import { delta, matches, pct, type Market } from "./market";
+import {
+  delta,
+  formatOdds,
+  matches,
+  type Market,
+  type OddsFormat,
+} from "./market";
+
+export function liveFeedUrl() {
+  const url = new URL(location.href);
+  url.searchParams.delete("sample");
+  return url.href;
+}
 
 export function Thumbnail({ m, lazy = false }: { m: Market; lazy?: boolean }) {
   const [failed, setFailed] = useState("");
@@ -110,7 +122,7 @@ export function Modal({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     dialog.querySelector<HTMLInputElement>("input[type=search]")?.focus();
@@ -121,7 +133,10 @@ export function Modal({
       ref={ref}
       aria-label={label}
       className={wide ? "wide" : ""}
-      onCancel={close}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
       onClick={(e) => {
         if (e.target === ref.current) close();
       }}
@@ -142,11 +157,13 @@ export function Close({ close }: { close: () => void }) {
 export function Picker({
   title,
   rows,
+  oddsFormat,
   choose,
   close,
 }: {
   title: string;
   rows: Market[];
+  oddsFormat: OddsFormat;
   choose: (m: Market) => void;
   close: () => void;
 }) {
@@ -183,7 +200,7 @@ export function Picker({
           <button key={m.id} onClick={() => choose(m)}>
             <Thumbnail m={m} lazy />
             <span>{m.question}</span>
-            <b>{pct(m.probability)}</b>
+            <b>{formatOdds(m.probability, oddsFormat)}</b>
           </button>
         ))}
         {!filtered.length && <p>No matching markets</p>}

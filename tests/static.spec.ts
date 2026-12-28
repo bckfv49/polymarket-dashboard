@@ -62,7 +62,9 @@ test("the static build loads the dated sample after an upstream outage", async (
   page,
 }) => {
   await page.route("https://**/*", (route) => route.abort());
+  const snapshot = page.waitForResponse(/\/assets\/sample-[\w-]+\.json$/);
   await page.goto("./");
+  expect((await snapshot).ok()).toBe(true);
   await expect(page.locator(".feed")).toContainText("Sample");
   await expect(page.locator(".notice")).toContainText("Live feed unavailable");
   await expect(page.locator(".series").first()).toBeVisible();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export type RecentTrader = { wallet: string; name: string };
 const key = "bckfv.traderSearch.v1";
@@ -31,27 +31,42 @@ function readRecent(): RecentTrader[] {
 
 export function useRecentTraders() {
   const [recent, setRecent] = useState(readRecent);
-
-  const remember = useCallback((address: string, name: string) => {
-    const wallet = address.toLowerCase();
-    setRecent((previous) => {
-      if (previous[0]?.wallet === wallet && previous[0].name === name)
-        return previous;
-      return [
-        { wallet, name },
-        ...previous.filter((r) => r.wallet !== wallet),
-      ].slice(0, limit);
-    });
-  }, []);
-
-  useEffect(() => {
+  const current = useRef(recent);
+  const save = useCallback((next: RecentTrader[]) => {
+    current.current = next;
+    setRecent(next);
     try {
-      if (recent.length) localStorage.setItem(key, JSON.stringify(recent));
+      if (next.length) localStorage.setItem(key, JSON.stringify(next));
       else localStorage.removeItem(key);
     } catch {
-      // Keep the list available for this session when storage is disabled.
+      // Storage is optional.
     }
-  }, [recent]);
+  }, []);
 
-  return { recent, remember, clear: () => setRecent([]) };
+  const remember = useCallback(
+    (address: string, name: string) => {
+      const wallet = address.toLowerCase();
+      const previous = current.current;
+      if (previous[0]?.wallet === wallet && previous[0].name === name) return;
+      save(
+        [
+          { wallet, name },
+          ...previous.filter((r) => r.wallet !== wallet),
+        ].slice(0, limit),
+      );
+    },
+    [save],
+  );
+
+  useEffect(() => {
+    function sync(e: StorageEvent) {
+      if (e.key !== key && e.key !== null) return;
+      current.current = readRecent();
+      setRecent(current.current);
+    }
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+
+  return { recent, remember, clear: () => save([]) };
 }

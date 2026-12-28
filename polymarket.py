@@ -56,6 +56,8 @@ def make_client() -> httpx.Client:
 
 
 def number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
         n = float(value)
         return n if math.isfinite(n) else None
@@ -123,10 +125,16 @@ def summarize(market: dict) -> dict | None:
         return None
 
     token = str(tokens[0]) if tokens else ""
-    tags = {str(t.get("label")).lower() for t in array(market.get("tags")) if isinstance(t, dict)}
-    category = next((name for name, keys in CATEGORIES.items() if tags & keys), "Other")
     event = next((e for e in array(market.get("events")) if isinstance(e, dict)), {})
+    tags = {
+        str(t.get("label")).lower()
+        for t in (array(market.get("tags")) or array(event.get("tags")))
+        if isinstance(t, dict)
+    }
+    category = next((name for name, keys in CATEGORIES.items() if tags & keys), "Other")
     icon = safe_icon(market.get("icon") or market.get("image"))
+    volume = number(market.get("volumeNum"))
+    liquidity = number(market.get("liquidityNum"))
     return {
         "id": market_id,
         "question": question.strip(),
@@ -139,10 +147,10 @@ def summarize(market: dict) -> dict | None:
         "probability": price,
         "bid": number(market.get("bestBid")),
         "ask": number(market.get("bestAsk")),
-        "volume": number(market.get("volumeNum", market.get("volume"))) or 0,
+        "volume": volume if volume is not None else number(market.get("volume")) or 0,
         "volume24h": number(market.get("volume24hr")) or 0,
         "volume7d": number(market.get("volume1wk")) or 0,
-        "liquidity": number(market.get("liquidityNum", market.get("liquidity"))) or 0,
+        "liquidity": liquidity if liquidity is not None else number(market.get("liquidity")) or 0,
         "end": timestamp(market.get("endDate")),
         "change1h": number(market.get("oneHourPriceChange")),
         "change24h": number(market.get("oneDayPriceChange")),
@@ -153,6 +161,10 @@ def summarize(market: dict) -> dict | None:
 
 
 def load_markets(client: httpx.Client) -> list[dict]:
+    return load_rankings(client)[0]
+
+
+def load_rankings(client: httpx.Client) -> tuple[list[dict], bool]:
     def page(ranking: tuple[str, int]) -> list:
         order, offset = ranking
         response = client.get(
@@ -190,7 +202,8 @@ def load_markets(client: httpx.Client) -> list[dict]:
         if last_error:
             raise last_error
         raise ValueError("No priced binary markets returned")
-    return sorted(markets.values(), key=lambda m: m["volume24h"], reverse=True)
+    rows = sorted(markets.values(), key=lambda m: m["volume24h"], reverse=True)
+    return rows, last_error is not None
 
 
 def fetch_price_history(
@@ -224,7 +237,10 @@ def fetch_price_history(
 def fetch_market(client: httpx.Client, market_id: str) -> dict | None:
     response = client.get(GAMMA_API, params={"id": market_id, "include_tag": "true"})
     response.raise_for_status()
-    for item in array(response.json()):
+    rows = response.json()
+    if not isinstance(rows, list):
+        raise ValueError("Unexpected market response")
+    for item in rows:
         if isinstance(item, dict) and str(item.get("id")) == market_id:
             return summarize(item)
     return None
@@ -261,6 +277,29 @@ def fetch_book(client: httpx.Client, token_id: str) -> dict:
     }
 
 
+def _trade(row: dict) -> dict | None:
+    price, size = number(row.get("price")), number(row.get("size"))
+    time = number(row.get("timestamp"))
+    side = str(row.get("side") or "").upper()
+    if (
+        price is None
+        or not 0 <= price <= 1
+        or not size
+        or size <= 0
+        or not time
+        or not 0 < time < 1e11
+        or side not in ("BUY", "SELL")
+    ):
+        return None
+    return {
+        "timestamp": int(time),
+        "price": price,
+        "size": size,
+        "side": side,
+        "outcome": str(row.get("outcome") or ""),
+    }
+
+
 def fetch_trades(client: httpx.Client, condition: str) -> list:
     response = client.get(f"{DATA_API}/trades", params={"conditionId": condition, "limit": 40})
     response.raise_for_status()
@@ -271,18 +310,8 @@ def fetch_trades(client: httpx.Client, condition: str) -> list:
     for row in payload["data"]:
         if not isinstance(row, dict) or row.get("condition_id") != condition:
             continue
-        price, size = number(row.get("price")), number(row.get("size"))
-        time = number(row.get("timestamp"))
-        if price is not None and 0 <= price <= 1 and size and size > 0 and time:
-            trades.append(
-                {
-                    "timestamp": int(time),
-                    "price": price,
-                    "size": size,
-                    "side": str(row.get("side")),
-                    "outcome": str(row.get("outcome")),
-                }
-            )
+        if trade := _trade(row):
+            trades.append(trade)
     return sorted(trades, key=lambda row: row["timestamp"], reverse=True)
 
 
@@ -300,20 +329,19 @@ def fetch_flow(client: httpx.Client, min_amount: int = 1000) -> list[dict]:
     for row in payload["data"]:
         if not isinstance(row, dict):
             continue
-        price, size = number(row.get("price")), number(row.get("size"))
-        time = number(row.get("timestamp"))
+        trade = _trade(row)
         title = str(row.get("title") or "").strip()
-        if price is None or not 0 <= price <= 1 or not size or size <= 0 or not time or not title:
+        if not trade or not title:
+            continue
+        # Compare at USDC precision to retain exact-threshold fills with rounded prices.
+        notional = round(trade["price"] * trade["size"], 6)
+        if notional < min_amount:
             continue
         wallet = clean_wallet(row.get("proxy_wallet"))
         rows.append(
             {
-                "timestamp": int(time),
-                "price": price,
-                "size": size,
-                "notional": round(price * size, 2),
-                "side": str(row.get("side") or "BUY"),
-                "outcome": str(row.get("outcome") or ""),
+                **trade,
+                "notional": round(notional, 2),
                 "title": title,
                 "slug": str(row.get("slug") or ""),
                 "eventSlug": str(row.get("event_slug") or ""),
@@ -360,9 +388,10 @@ def fetch_holders(client: httpx.Client, condition: str) -> dict:
                 "unrealizedPnl": number(item.get("unrealized_pnl")),
                 "totalPnl": number(item.get("total_pnl")),
             }
-            if item.get("outcome_index") == 1:
+            index = number(item.get("outcome_index"))
+            if index == 1:
                 no.append(entry)
-            else:
+            elif index == 0:
                 yes.append(entry)
 
     open_interest: float | None = None
@@ -604,96 +633,53 @@ def fetch_polygon_cash(client: httpx.Client, address: str) -> dict | None:
     return None
 
 
-def _fetch_cashflows(client: httpx.Client, address: str) -> tuple[list[dict], bool]:
+def _fetch_activity(
+    client: httpx.Client, address: str, *, transfers: bool
+) -> tuple[list[dict], bool]:
+    kinds = (
+        ("DEPOSIT", "WITHDRAWAL")
+        if transfers
+        else ("REWARD", "MAKER_REBATE", "TAKER_REBATE", "YIELD")
+    )
+    max_pages = 3 if transfers else 2
+    params: dict[str, Any] = {"user": address, "type": ",".join(kinds), "limit": 1000}
+    if transfers:
+        params["exclude_deposits_withdrawals"] = "false"
     events: list[dict] = []
-    cursor: str | None = None
+    cursors: set[str] = set()
     truncated = False
-    for page in range(3):
-        params: dict[str, Any] = {
-            "user": address,
-            "type": "DEPOSIT,WITHDRAWAL",
-            "exclude_deposits_withdrawals": "false",
-            "limit": 1000,
-        }
-        if cursor:
-            params["cursor"] = cursor
+    for page in range(max_pages):
         res = client.get(f"{DATA_API}/activity", params=params)
         res.raise_for_status()
         body = res.json()
         if not isinstance(body, dict) or not isinstance(body.get("data"), list):
             raise ValueError("Unexpected activity response")
         for row in body["data"]:
-            if not isinstance(row, dict):
+            if not isinstance(row, dict) or row.get("type") not in kinds:
                 continue
-            kind = str(row.get("type") or "")
-            amount = number(row.get("usdc_size")) or number(row.get("size"))
+            amount = number(row.get("usdc_size"))
+            if amount is None:
+                amount = number(row.get("size"))
             ts = number(row.get("timestamp"))
-            if kind in ("DEPOSIT", "WITHDRAWAL") and amount and amount > 0 and ts:
-                events.append(
-                    {
-                        "timestamp": int(ts),
-                        "type": kind,
-                        "amount": round(amount, 2),
-                        "txHash": str(row.get("transaction_hash") or ""),
-                    }
-                )
-        pag = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
-        if pag.get("has_more"):
-            if not pag.get("next_cursor"):
-                truncated = True
-                break
-            if page == 2:
-                truncated = True
-            cursor = str(pag["next_cursor"])
-        else:
-            break
-    events.sort(key=lambda item: item["timestamp"], reverse=True)
-    return events, truncated
-
-
-def _fetch_payouts(client: httpx.Client, address: str) -> tuple[list[dict], bool]:
-    events: list[dict] = []
-    cursor: str | None = None
-    truncated = False
-    payout_types = ("REWARD", "MAKER_REBATE", "TAKER_REBATE", "YIELD")
-    for page in range(2):
-        params: dict[str, Any] = {
-            "user": address,
-            "type": ",".join(payout_types),
-            "limit": 1000,
-        }
-        if cursor:
-            params["cursor"] = cursor
-        res = client.get(f"{DATA_API}/activity", params=params)
-        res.raise_for_status()
-        body = res.json()
-        if not isinstance(body, dict) or not isinstance(body.get("data"), list):
-            raise ValueError("Unexpected activity response")
-        for row in body["data"]:
-            if not isinstance(row, dict):
+            if not amount or amount <= 0 or not ts or not 0 < ts < 1e11:
                 continue
-            kind = str(row.get("type") or "")
-            amount = number(row.get("usdc_size")) or number(row.get("size"))
-            ts = number(row.get("timestamp"))
-            if kind in payout_types and amount and amount > 0 and ts:
-                events.append(
-                    {
-                        "timestamp": int(ts),
-                        "type": kind,
-                        "amount": round(amount, 4),
-                        "txHash": str(row.get("transaction_hash") or ""),
-                    }
-                )
+            events.append(
+                {
+                    "timestamp": int(ts),
+                    "type": row["type"],
+                    "amount": amount,
+                    "txHash": str(row.get("transaction_hash") or ""),
+                }
+            )
         pag = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
-        if pag.get("has_more"):
-            if not pag.get("next_cursor"):
-                truncated = True
-                break
-            if page == 1:
-                truncated = True
-            cursor = str(pag["next_cursor"])
-        else:
+        if not pag.get("has_more"):
             break
+        cursor = str(pag.get("next_cursor") or "")
+        if not cursor or cursor in cursors or page + 1 == max_pages:
+            truncated = True
+            break
+        cursors.add(cursor)
+        params["cursor"] = cursor
     events.sort(key=lambda item: item["timestamp"], reverse=True)
     return events, truncated
 
@@ -740,8 +726,8 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
                 "limit": 100,
             },
         )
-        f_cf = pool.submit(_fetch_cashflows, client, address)
-        f_pay = pool.submit(_fetch_payouts, client, address)
+        f_cf = pool.submit(_fetch_activity, client, address, transfers=True)
+        f_pay = pool.submit(_fetch_activity, client, address, transfers=False)
         f_cash = pool.submit(fetch_polygon_cash, client, address)
 
         def safe(fut):
@@ -782,7 +768,7 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             ts = number(pt.get("timestamp"))
             econ = number(pt.get("economic_pnl"))
             fees_paid_val = number(pt.get("fees_paid"))
-            if ts and econ is not None and fees_paid_val is not None:
+            if ts and 0 < ts < 1e11 and econ is not None and fees_paid_val is not None:
                 fees_gross_val = number(pt.get("fees"))
                 points.append(
                     {
@@ -812,8 +798,8 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
 
     deps = [e for e in cashflows if e["type"] == "DEPOSIT"]
     wds = [e for e in cashflows if e["type"] == "WITHDRAWAL"]
-    total_dep = round(sum(e["amount"] for e in deps), 2)
-    total_wd = round(sum(e["amount"] for e in wds), 2)
+    total_dep = math.fsum(e["amount"] for e in deps)
+    total_wd = math.fsum(e["amount"] for e in wds)
     net_dep = round(total_dep - total_wd, 2)
 
     def has_more(batch):
@@ -826,8 +812,11 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
     except ValueError:
         open_positions = []
         open_unavailable = True
+    open_truncated = has_more(open_raw) or (
+        not open_unavailable and len(open_positions) != len(open_raw["data"])
+    )
     open_value = None
-    if has_more(open_raw) or open_unavailable:
+    if open_truncated or open_unavailable:
         try:
             payload = get_json(f"{DATA_API}/value", {"user": address})
             value_data = payload.get("data") if isinstance(payload, dict) else None
@@ -894,8 +883,8 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         },
         "balances": balances,
         "cashflowSummary": {
-            "totalDeposited": total_dep,
-            "totalWithdrawn": total_wd,
+            "totalDeposited": round(total_dep, 2),
+            "totalWithdrawn": round(total_wd, 2),
             "netDeposited": net_dep,
             "depositCount": len(deps),
             "withdrawalCount": len(wds),
@@ -918,12 +907,12 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             or open_unavailable
             or closed_unavailable
             or balances is None
-            or (has_more(open_raw) and open_value is None)
+            or (open_truncated and open_value is None)
         ),
         "payoutsUnavailable": pay is None,
         "historyUnavailable": history_unavailable,
         "openValue": open_value,
-        "openTruncated": has_more(open_raw),
+        "openTruncated": open_truncated,
         "openUnavailable": open_unavailable,
         "closedTruncated": has_more(closed_raw) or has_more(redeem_raw) or len(merged_closed) > 150,
         "closedUnavailable": closed_unavailable,
@@ -950,7 +939,7 @@ def search_markets(client: httpx.Client, term: str) -> list[dict]:
         for raw in array(event.get("markets")):
             if not isinstance(raw, dict):
                 continue
-            market = summarize({**raw, "events": [event], "tags": event.get("tags")})
+            market = summarize({**raw, "events": [event]})
             if market:
                 matches[market["id"]] = market
     return sorted(matches.values(), key=lambda row: row["volume24h"], reverse=True)[:100]

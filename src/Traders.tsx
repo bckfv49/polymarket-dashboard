@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Award,
@@ -19,7 +19,7 @@ import {
   type LeaderboardSort,
 } from "./api";
 import { date, dollars, money, shortWallet } from "./market";
-import { Segments } from "./ui";
+import { liveFeedUrl, Segments } from "./ui";
 import type { RecentTrader } from "./recentTraders";
 
 const walletRe = /^0x[0-9a-fA-F]{40}$/;
@@ -56,6 +56,8 @@ export function TradersView({
   const [category, setCategory] = useState<LeaderboardCategory>("OVERALL");
   const [sortBy, setSortBy] = useState<LeaderboardSort>("PNL");
   const input = useRef<HTMLInputElement>(null);
+  const listId = useId();
+  const request = useRef(0);
   const [queryInput, setQueryInput] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [walletError, setWalletError] = useState("");
@@ -104,8 +106,13 @@ export function TradersView({
   const showDropdown =
     searchOpen && (showRecent || (trimmed.length >= 2 && !isAddress));
   const options = showRecent ? recent : (profileSearch.data ?? []);
+  const hasOptions =
+    showDropdown &&
+    options.length > 0 &&
+    (showRecent || profileSearch.isSuccess);
 
   function inspect(wallet: string, name?: string) {
+    request.current++;
     input.current?.blur();
     setSearchOpen(false);
     setWalletError("");
@@ -113,106 +120,118 @@ export function TradersView({
     onSearchResult(wallet, name);
   }
 
-  function submitLookup(e: React.FormEvent) {
+  async function submitLookup(e: React.FormEvent) {
     e.preventDefault();
     if (isAddress) return inspect(trimmed.toLowerCase());
-    const first = profileSearch.data?.[0];
-    if (first) return inspect(first.wallet, first.name);
     if (trimmed.length < 2) {
       setWalletError("Enter a trader username or 42-character 0x address");
       return;
     }
-    if (!profileSearch.isPending) {
-      setWalletError("No Polymarket profile matched that name or address");
-    }
+    const id = ++request.current;
+    const results = profileSearch.isSuccess
+      ? profileSearch
+      : await profileSearch.refetch({ cancelRefetch: false });
+    if (!input.current || request.current !== id) return;
+    const first = results.data?.[0];
+    if (first) return inspect(first.wallet, first.name);
+    setSearchOpen(false);
+    setWalletError(
+      results.isError
+        ? "Search unavailable. Try again."
+        : "No Polymarket profile matched that name or address",
+    );
   }
 
   if (sample) {
     return (
       <section className="panel empty big" role="status">
         <Trophy />
-        <h2>Trader intelligence unavailable in sample mode</h2>
-        <p>
-          Profile search, deposit histories, PnL attribution and live
-          leaderboards read directly from Polymarket Data API v2.
-        </p>
-        <a className="control primary" href={import.meta.env.BASE_URL}>
+        <h2>Trader profiles unavailable in sample mode</h2>
+        <p>Switch to the live feed to search profiles and view rankings.</p>
+        <a className="control primary" href={liveFeedUrl()}>
           Return to live feed
         </a>
       </section>
     );
   }
 
+  const hasRankings = board.isSuccess && summary.count > 0;
+  const hasWins = winners.isSuccess && winnerSummary.count > 0;
+  const sector = categoryOptions.find(([id]) => id === category)?.[1];
+  const windowLabel = {
+    DAY: "24 hours",
+    WEEK: "7 days",
+    MONTH: "30 days",
+    ALL: "All time",
+  }[period];
   return (
     <div className="view-stack">
       {boardTab === "leaderboard" ? (
         <dl className="stats ledger" aria-label="Leaderboard summary">
           <div>
             <dt>Ranked traders</dt>
-            <dd>{board.isPending ? "—" : summary.count}</dd>
-            <small>
-              {category === "OVERALL" ? "All sectors" : category.toLowerCase()}{" "}
-              · {period.toLowerCase()}
-            </small>
+            <dd>{board.isSuccess ? summary.count : "—"}</dd>
+            <dd className="stat-note">
+              {category === "OVERALL" ? "All sectors" : sector} · {windowLabel}
+            </dd>
           </div>
           <div>
             <dt>Combined PnL</dt>
             <dd className={summary.totalPnl >= 0 ? "up" : "down"}>
-              {board.isPending
+              {!hasRankings
                 ? "—"
                 : (summary.totalPnl > 0 ? "+" : "") + money(summary.totalPnl)}
             </dd>
-            <small>Top 50 realized &amp; mark</small>
+            <dd className="stat-note">Ranked traders only</dd>
           </div>
           <div>
             <dt>Combined volume</dt>
-            <dd>{board.isPending ? "—" : money(summary.totalVol)}</dd>
-            <small>Notional traded</small>
+            <dd>{hasRankings ? money(summary.totalVol) : "—"}</dd>
+            <dd className="stat-note">Notional traded</dd>
           </div>
           <div>
             <dt>Median PnL</dt>
             <dd className={summary.medianPnl >= 0 ? "up" : "down"}>
-              {board.isPending
+              {!hasRankings
                 ? "—"
                 : (summary.medianPnl > 0 ? "+" : "") + money(summary.medianPnl)}
             </dd>
-            <small>Typical top-50 trader</small>
+            <dd className="stat-note">Median per trader</dd>
           </div>
         </dl>
       ) : (
         <dl className="stats ledger" aria-label="Biggest wins summary">
           <div>
             <dt>Resolved wins</dt>
-            <dd>{winners.isPending ? "—" : winnerSummary.count}</dd>
-            <small>
-              {category === "OVERALL" ? "All sectors" : category.toLowerCase()}{" "}
-              · {period.toLowerCase()}
-            </small>
+            <dd>{winners.isSuccess ? winnerSummary.count : "—"}</dd>
+            <dd className="stat-note">
+              {category === "OVERALL" ? "All sectors" : sector} · {windowLabel}
+            </dd>
           </div>
           <div>
             <dt>Largest single win</dt>
             <dd className="up">
-              {winners.isPending ? "—" : "+" + money(winnerSummary.topWin)}
+              {hasWins ? "+" + money(winnerSummary.topWin) : "—"}
             </dd>
-            <small>Single contract payout</small>
+            <dd className="stat-note">Profit on one contract</dd>
           </div>
           <div>
             <dt>Combined profits</dt>
             <dd className="up">
-              {winners.isPending ? "—" : "+" + money(winnerSummary.totalPnl)}
+              {hasWins ? "+" + money(winnerSummary.totalPnl) : "—"}
             </dd>
-            <small>Top 30 resolved winners</small>
+            <dd className="stat-note">Displayed wins</dd>
           </div>
           <div>
             <dt>Peak return multiple</dt>
             <dd className="up">
-              {winners.isPending
+              {!hasWins
                 ? "—"
                 : winnerSummary.topMult > 0
                   ? winnerSummary.topMult.toFixed(1) + "×"
                   : "—"}
             </dd>
-            <small>Final payout / cost</small>
+            <dd className="stat-note">Final payout / cost</dd>
           </div>
         </dl>
       )}
@@ -222,6 +241,7 @@ export function TradersView({
           className="trader-search-wrap"
           onKeyDown={(e) => {
             if (e.key === "Escape") {
+              request.current++;
               e.stopPropagation();
               input.current?.focus();
               setSearchOpen(false);
@@ -246,8 +266,10 @@ export function TradersView({
             }
           }}
           onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget))
+            if (!e.currentTarget.contains(e.relatedTarget)) {
+              request.current++;
               setSearchOpen(false);
+            }
           }}
         >
           <form className="wallet-lookup" onSubmit={submitLookup}>
@@ -255,7 +277,11 @@ export function TradersView({
               <Search />
               <input
                 aria-label="Search trader by username or 0x wallet"
-                placeholder="Search trader username or paste 0x… wallet"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={hasOptions}
+                aria-controls={hasOptions ? listId : undefined}
+                placeholder="Trader username or 0x… wallet"
                 value={queryInput}
                 maxLength={60}
                 ref={input}
@@ -264,6 +290,7 @@ export function TradersView({
                 onFocus={() => setSearchOpen(true)}
                 onClick={() => setSearchOpen(true)}
                 onChange={(e) => {
+                  request.current++;
                   setSearchOpen(true);
                   setQueryInput(e.target.value);
                   if (walletError) setWalletError("");
@@ -274,6 +301,7 @@ export function TradersView({
                   type="button"
                   aria-label="Clear search"
                   onClick={() => {
+                    request.current++;
                     input.current?.focus();
                     setQueryInput("");
                     setWalletError("");
@@ -313,7 +341,8 @@ export function TradersView({
                 </div>
               )}
               <div
-                role="listbox"
+                id={listId}
+                role={hasOptions ? "listbox" : "status"}
                 aria-label={
                   showRecent
                     ? "Recent trader searches"
@@ -423,6 +452,11 @@ export function TradersView({
               {Array.from({ length: 8 }, (_, i) => (
                 <div key={i} className="skeleton-row" />
               ))}
+            </div>
+          ) : !hasRankings ? (
+            <div className="empty big">
+              <h2>No ranked traders in this window</h2>
+              <p>Choose another sector or time period.</p>
             </div>
           ) : (
             <table className="traders-table">
