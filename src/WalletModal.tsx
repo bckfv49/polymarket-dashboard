@@ -13,10 +13,14 @@ import {
   useWalletProfile,
   type CashflowEvent,
   type EquityPoint,
+  type PayoutEvent,
+  type PayoutType,
+  type PnlAttribution,
   type WalletPosition,
 } from "./api";
 import {
   analyzeTrader,
+  buildDailyFeeStats,
   clock,
   date,
   dollars,
@@ -25,6 +29,8 @@ import {
   money,
   pct,
   shortWallet,
+  type DailyFeeRow,
+  type FeeRewardsSummary,
 } from "./market";
 import { Close, Modal, Segments } from "./ui";
 
@@ -262,6 +268,1182 @@ function EquityChart({
         </svg>
       ) : (
         <p className="muted">Not enough historical points to plot curve.</p>
+      )}
+    </div>
+  );
+}
+
+const PAYOUT_LABELS: Record<PayoutType, { label: string; cls: string }> = {
+  REWARD: { label: "LP reward", cls: "up" },
+  MAKER_REBATE: { label: "Maker rebate", cls: "accent" },
+  TAKER_REBATE: { label: "Taker rebate", cls: "neutral" },
+  YIELD: { label: "Yield", cls: "up" },
+};
+
+function signedDollars(value: number) {
+  if (Math.abs(value) < 0.005) return "$0.00";
+  return (value > 0 ? "+" : "−") + dollars(Math.abs(value));
+}
+
+function DailyFeesChart({ days }: { days: DailyFeeRow[] }) {
+  const [mode, setMode] = useState<"burn" | "compare" | "cumulative">("burn");
+  const [span, setSpan] = useState<14 | 30 | 90 | 0>(30);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const visible = useMemo(() => {
+    if (!days.length) return [];
+    if (span === 0 || days.length <= span) return days;
+    return days.slice(-span);
+  }, [days, span]);
+
+  const geom = useMemo(() => {
+    if (!visible.length) return null;
+    const W = 760;
+    const H = 184;
+    const padR = 72;
+    const padT = 12;
+    const padB = 22;
+    const plotW = W - padR;
+    const plotH = H - padT - padB;
+    const n = visible.length;
+    const step = plotW / n;
+    const barW = Math.max(1.5, Math.min(28, step * (n > 60 ? 0.78 : 0.66)));
+    const cx = (i: number) => i * step + step / 2;
+
+    const maxBurn = Math.max(1, ...visible.map((d) => d.feesBurned));
+    const maxSide = Math.max(
+      1,
+      ...visible.map((d) => Math.max(d.feesBurned, d.totalIncentives)),
+    );
+    const maxCum = Math.max(
+      1,
+      ...visible.map((d) => Math.max(d.cumFeesBurned, d.cumIncentives)),
+    );
+
+    const zeroY = padT + plotH / 2;
+    const baseY = padT + plotH;
+    const burnH = (v: number) =>
+      v > 0 ? Math.max(1.5, (v / maxBurn) * plotH) : 0;
+    const sideH = (v: number) =>
+      v > 0 ? Math.max(1.5, (v / maxSide) * (plotH / 2)) : 0;
+    const cumY = (v: number) => padT + (1 - v / maxCum) * plotH;
+
+    const cumBurnPath =
+      n >= 2
+        ? visible
+            .map(
+              (d, i) =>
+                (i ? "L" : "M") +
+                cx(i).toFixed(1) +
+                " " +
+                cumY(d.cumFeesBurned).toFixed(1),
+            )
+            .join("")
+        : "";
+    const cumIncPath =
+      n >= 2
+        ? visible
+            .map(
+              (d, i) =>
+                (i ? "L" : "M") +
+                cx(i).toFixed(1) +
+                " " +
+                cumY(d.cumIncentives).toFixed(1),
+            )
+            .join("")
+        : "";
+
+    return {
+      W,
+      H,
+      padT,
+      padB,
+      plotW,
+      plotH,
+      n,
+      step,
+      barW,
+      cx,
+      maxBurn,
+      maxSide,
+      maxCum,
+      zeroY,
+      baseY,
+      burnH,
+      sideH,
+      cumY,
+      cumBurnPath,
+      cumIncPath,
+    };
+  }, [visible]);
+
+  const activeIndex =
+    hoverIdx !== null && visible[hoverIdx] ? hoverIdx : visible.length - 1;
+  const active = visible[activeIndex];
+
+  return (
+    <div className="dossier-chart-card">
+      <div className="dossier-chart-head fee-chart-head">
+        <div>
+          <span className="muted">
+            {active
+              ? date(active.dayTs, true) +
+                (active.isPartialDay ? " · Today (UTC, live)" : " (UTC)")
+              : "Daily fees burned"}
+          </span>
+          {active && (
+            <strong className="mono fee-readout">
+              {mode === "burn" && (
+                <>
+                  <span className={active.feesBurned > 0 ? "down" : "muted"}>
+                    {active.feesBurned > 0
+                      ? "−" + dollars(active.feesBurned)
+                      : "$0.00"}
+                  </span>
+                  <small className="muted">
+                    {" "}
+                    burned · Vol {money(active.volumeUsdc)}
+                    {active.tradeCount > 0
+                      ? ` · ${active.tradeCount.toLocaleString("en-US")} trades`
+                      : ""}
+                    {active.effectiveFeeBps !== null
+                      ? ` · ${active.effectiveFeeBps.toFixed(1)} bps`
+                      : ""}
+                  </small>
+                </>
+              )}
+              {mode === "compare" && (
+                <>
+                  <span className="down">−{dollars(active.feesBurned)}</span>
+                  <small className="muted"> burn · </small>
+                  <span className="up">+{dollars(active.totalIncentives)}</span>
+                  <small className="muted"> incentives · Net </small>
+                  <span className={active.netFeeImpact >= 0 ? "up" : "down"}>
+                    {signedDollars(active.netFeeImpact)}
+                  </span>
+                </>
+              )}
+              {mode === "cumulative" && (
+                <>
+                  <span className="down">−{dollars(active.cumFeesBurned)}</span>
+                  <small className="muted"> cum. burned · </small>
+                  <span className="up">+{dollars(active.cumIncentives)}</span>
+                  <small className="muted"> cum. incentives</small>
+                </>
+              )}
+            </strong>
+          )}
+        </div>
+        <div className="fee-chart-controls">
+          <Segments<"burn" | "compare" | "cumulative">
+            label="Fee chart mode"
+            items={[
+              ["burn", "Daily burn"],
+              ["compare", "vs Incentives"],
+              ["cumulative", "Cumulative"],
+            ]}
+            selected={mode}
+            select={(m) => {
+              setMode(m);
+              setHoverIdx(null);
+            }}
+          />
+          <Segments<14 | 30 | 90 | 0>
+            label="Fee chart window"
+            items={[
+              [14, "14D"],
+              [30, "30D"],
+              [90, "90D"],
+              [0, "All"],
+            ]}
+            selected={span}
+            select={(s) => {
+              setSpan(s);
+              setHoverIdx(null);
+            }}
+          />
+        </div>
+      </div>
+
+      {geom ? (
+        <svg
+          className="equity-svg fee-svg"
+          viewBox={`0 0 ${geom.W} ${geom.H}`}
+          onPointerLeave={() => setHoverIdx(null)}
+          onPointerMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const px =
+              ((e.clientX - rect.left) / Math.max(1, rect.width)) * geom.W;
+            const idx = Math.max(
+              0,
+              Math.min(geom.n - 1, Math.floor(px / geom.step)),
+            );
+            setHoverIdx(idx);
+          }}
+        >
+          {mode === "burn" && (
+            <>
+              <line
+                x1="0"
+                x2={geom.plotW}
+                y1={geom.padT}
+                y2={geom.padT}
+                className="gridline"
+                strokeDasharray="2 4"
+              />
+              <line
+                x1="0"
+                x2={geom.plotW}
+                y1={geom.padT + geom.plotH / 2}
+                y2={geom.padT + geom.plotH / 2}
+                className="gridline"
+                strokeDasharray="2 4"
+              />
+              <line
+                x1="0"
+                x2={geom.plotW}
+                y1={geom.baseY}
+                y2={geom.baseY}
+                className="gridline"
+              />
+              {visible.map((d, i) => {
+                const h = geom.burnH(d.feesBurned);
+                const isHover = i === activeIndex;
+                return (
+                  <rect
+                    key={d.dayTs}
+                    x={(geom.cx(i) - geom.barW / 2).toFixed(1)}
+                    y={(geom.baseY - h).toFixed(1)}
+                    width={geom.barW.toFixed(1)}
+                    height={h.toFixed(1)}
+                    rx={geom.barW >= 4 ? 2 : 0.5}
+                    fill="var(--down)"
+                    fillOpacity={
+                      hoverIdx === null
+                        ? isHover
+                          ? 0.95
+                          : 0.72
+                        : isHover
+                          ? 1
+                          : 0.38
+                    }
+                  />
+                );
+              })}
+              <text x={geom.W - 2} y={geom.padT + 4} textAnchor="end">
+                −{money(geom.maxBurn)}
+              </text>
+              <text
+                x={geom.W - 2}
+                y={geom.padT + geom.plotH / 2 + 4}
+                textAnchor="end"
+              >
+                −{money(geom.maxBurn / 2)}
+              </text>
+              <text x={geom.W - 2} y={geom.baseY} textAnchor="end">
+                $0
+              </text>
+            </>
+          )}
+
+          {mode === "compare" && (
+            <>
+              <line
+                x1="0"
+                x2={geom.plotW}
+                y1={geom.padT}
+                y2={geom.padT}
+                className="gridline"
+                strokeDasharray="2 4"
+              />
+              <line
+                x1="0"
+                x2={geom.plotW}
+                y1={geom.zeroY}
+                y2={geom.zeroY}
+                className="gridline"
+              />
+              <line
+                x1="0"
+                x2={geom.plotW}
+                y1={geom.baseY}
+                y2={geom.baseY}
+                className="gridline"
+                strokeDasharray="2 4"
+              />
+              {visible.map((d, i) => {
+                const upH = geom.sideH(d.totalIncentives);
+                const dnH = geom.sideH(d.feesBurned);
+                const isHover = i === activeIndex;
+                const op =
+                  hoverIdx === null
+                    ? isHover
+                      ? 0.95
+                      : 0.75
+                    : isHover
+                      ? 1
+                      : 0.35;
+                const x = (geom.cx(i) - geom.barW / 2).toFixed(1);
+                return (
+                  <g key={d.dayTs}>
+                    {upH > 0 && (
+                      <rect
+                        x={x}
+                        y={(geom.zeroY - upH).toFixed(1)}
+                        width={geom.barW.toFixed(1)}
+                        height={upH.toFixed(1)}
+                        rx={geom.barW >= 4 ? 1.5 : 0.5}
+                        fill="var(--up)"
+                        fillOpacity={op}
+                      />
+                    )}
+                    {dnH > 0 && (
+                      <rect
+                        x={x}
+                        y={geom.zeroY.toFixed(1)}
+                        width={geom.barW.toFixed(1)}
+                        height={dnH.toFixed(1)}
+                        rx={geom.barW >= 4 ? 1.5 : 0.5}
+                        fill="var(--down)"
+                        fillOpacity={op}
+                      />
+                    )}
+                  </g>
+                );
+              })}
+              <text x={geom.W - 2} y={geom.padT + 4} textAnchor="end">
+                +{money(geom.maxSide)}
+              </text>
+              <text x={geom.W - 2} y={geom.zeroY + 4} textAnchor="end">
+                $0
+              </text>
+              <text x={geom.W - 2} y={geom.baseY} textAnchor="end">
+                −{money(geom.maxSide)}
+              </text>
+            </>
+          )}
+
+          {mode === "cumulative" && geom.n >= 2 && (
+            <>
+              <line
+                x1="0"
+                x2={geom.plotW}
+                y1={geom.padT}
+                y2={geom.padT}
+                className="gridline"
+                strokeDasharray="2 4"
+              />
+              <line
+                x1="0"
+                x2={geom.plotW}
+                y1={geom.padT + geom.plotH / 2}
+                y2={geom.padT + geom.plotH / 2}
+                className="gridline"
+                strokeDasharray="2 4"
+              />
+              <line
+                x1="0"
+                x2={geom.plotW}
+                y1={geom.baseY}
+                y2={geom.baseY}
+                className="gridline"
+              />
+              <path
+                d={
+                  geom.cumIncPath +
+                  `L${geom.cx(geom.n - 1).toFixed(1)} ${geom.baseY.toFixed(1)}H${geom.cx(0).toFixed(1)}Z`
+                }
+                fill="var(--up)"
+                fillOpacity="0.08"
+              />
+              <path
+                d={
+                  geom.cumBurnPath +
+                  `L${geom.cx(geom.n - 1).toFixed(1)} ${geom.baseY.toFixed(1)}H${geom.cx(0).toFixed(1)}Z`
+                }
+                fill="var(--down)"
+                fillOpacity="0.08"
+              />
+              <path
+                d={geom.cumIncPath}
+                fill="none"
+                stroke="var(--up)"
+                strokeWidth="1.8"
+              />
+              <path
+                d={geom.cumBurnPath}
+                fill="none"
+                stroke="var(--down)"
+                strokeWidth="1.8"
+              />
+              {active && (
+                <>
+                  <circle
+                    cx={geom.cx(activeIndex)}
+                    cy={geom.cumY(active.cumIncentives)}
+                    r="3.5"
+                    fill="var(--up)"
+                    stroke="var(--panel)"
+                    strokeWidth="2"
+                  />
+                  <circle
+                    cx={geom.cx(activeIndex)}
+                    cy={geom.cumY(active.cumFeesBurned)}
+                    r="3.5"
+                    fill="var(--down)"
+                    stroke="var(--panel)"
+                    strokeWidth="2"
+                  />
+                </>
+              )}
+              <text x={geom.W - 2} y={geom.padT + 4} textAnchor="end">
+                {money(geom.maxCum)}
+              </text>
+              <text
+                x={geom.W - 2}
+                y={geom.padT + geom.plotH / 2 + 4}
+                textAnchor="end"
+              >
+                {money(geom.maxCum / 2)}
+              </text>
+              <text x={geom.W - 2} y={geom.baseY} textAnchor="end">
+                $0
+              </text>
+            </>
+          )}
+
+          {active && (
+            <line
+              x1={geom.cx(activeIndex)}
+              x2={geom.cx(activeIndex)}
+              y1={geom.padT - 4}
+              y2={geom.baseY}
+              stroke="var(--muted)"
+              strokeDasharray="2 3"
+              opacity={hoverIdx === null ? 0.35 : 0.75}
+            />
+          )}
+
+          <text x="4" y={geom.H - 4} textAnchor="start">
+            {date(visible[0].dayTs, true)}
+          </text>
+          {visible.length >= 5 && (
+            <text x={geom.plotW / 2} y={geom.H - 4} textAnchor="middle">
+              {date(visible[Math.floor(visible.length / 2)].dayTs)}
+            </text>
+          )}
+          <text x={geom.plotW - 4} y={geom.H - 4} textAnchor="end">
+            {date(visible.at(-1)!.dayTs, true)}
+          </text>
+        </svg>
+      ) : (
+        <p className="muted">No daily fee history returned for this wallet.</p>
+      )}
+    </div>
+  );
+}
+
+function FeesRewardsTab({
+  wallet,
+  summary,
+  attribution,
+  payouts,
+  payoutsTruncated,
+  takerTier,
+  takerTierName,
+  weightedVolume,
+}: {
+  wallet: string;
+  summary: FeeRewardsSummary;
+  attribution: PnlAttribution;
+  payouts: PayoutEvent[];
+  payoutsTruncated: boolean;
+  takerTier?: number | null;
+  takerTierName: string;
+  weightedVolume?: number;
+}) {
+  const [view, setView] = useState<"daily" | "payouts">("daily");
+  const [payoutFilter, setPayoutFilter] = useState<"ALL" | PayoutType>("ALL");
+
+  const activeDaysDesc = useMemo(
+    () =>
+      [...summary.days]
+        .filter(
+          (d) =>
+            d.feesBurned > 0.001 ||
+            d.totalIncentives > 0.001 ||
+            d.feesRefunded > 0.001 ||
+            d.volumeUsdc > 0.01,
+        )
+        .reverse(),
+    [summary.days],
+  );
+
+  const payoutCounts = useMemo(() => {
+    const counts: Record<PayoutType, number> = {
+      REWARD: 0,
+      MAKER_REBATE: 0,
+      TAKER_REBATE: 0,
+      YIELD: 0,
+    };
+    for (const p of payouts) counts[p.type] = (counts[p.type] ?? 0) + 1;
+    return counts;
+  }, [payouts]);
+
+  const filteredPayouts = useMemo(
+    () =>
+      payoutFilter === "ALL"
+        ? payouts
+        : payouts.filter((p) => p.type === payoutFilter),
+    [payouts, payoutFilter],
+  );
+
+  const maxDailyBurn = useMemo(
+    () => Math.max(1, ...activeDaysDesc.map((d) => d.feesBurned)),
+    [activeDaysDesc],
+  );
+  const maxPayout = useMemo(
+    () => Math.max(1, ...filteredPayouts.map((p) => p.amount)),
+    [filteredPayouts],
+  );
+
+  const incTotal = Math.max(0, summary.totalIncentives);
+  const makerPct =
+    incTotal > 0 ? Math.round((attribution.makerRebate / incTotal) * 100) : 0;
+  const takerPct =
+    incTotal > 0 ? Math.round((attribution.takerRebate / incTotal) * 100) : 0;
+  const lpPct =
+    incTotal > 0 ? Math.round((attribution.rewardIncome / incTotal) * 100) : 0;
+  const otherPct =
+    incTotal > 0 ? Math.max(0, 100 - makerPct - takerPct - lpPct) : 0;
+
+  function exportDailyCsv() {
+    download("daily-fees-" + wallet.slice(0, 10), [
+      [
+        "Date UTC",
+        "Net Fees Burned USDC",
+        "Gross Fees USDC",
+        "Fee Refunds USDC",
+        "Maker Rebate",
+        "Taker Rebate",
+        "LP Rewards",
+        "Yield",
+        "Referral",
+        "Total Incentives",
+        "Net Fee Delta",
+        "Volume USDC",
+        "Trades",
+        "Effective Fee Bps",
+        "Daily PnL",
+      ],
+      ...activeDaysDesc.map((d) => [
+        new Date(d.dayTs * 1000).toISOString().slice(0, 10),
+        Number(d.feesBurned.toFixed(2)),
+        Number(d.feesGross.toFixed(2)),
+        Number(d.feesRefunded.toFixed(2)),
+        Number(d.makerRebate.toFixed(2)),
+        Number(d.takerRebate.toFixed(2)),
+        Number(d.lpReward.toFixed(2)),
+        Number(d.yieldIncome.toFixed(2)),
+        Number(d.referralIncome.toFixed(2)),
+        Number(d.totalIncentives.toFixed(2)),
+        Number(d.netFeeImpact.toFixed(2)),
+        d.volumeUsdc,
+        d.tradeCount,
+        d.effectiveFeeBps,
+        d.dailyPnl,
+      ]),
+    ]);
+  }
+
+  function exportPayoutsCsv() {
+    download("payouts-" + wallet.slice(0, 10), [
+      ["Timestamp UTC", "Program", "Amount USDC", "Tx Hash"],
+      ...payouts.map((p) => [
+        new Date(p.timestamp * 1000).toISOString(),
+        p.type,
+        p.amount,
+        p.txHash,
+      ]),
+    ]);
+  }
+
+  const tierLabel = takerTierName
+    ? takerTier != null
+      ? `${takerTierName} (T${takerTier})`
+      : takerTierName
+    : takerTier != null
+      ? `Tier ${takerTier}`
+      : "Standard";
+
+  const sponsoredTotal =
+    attribution.sponsoredIncome ??
+    attribution.rewardIncome +
+      attribution.yieldIncome +
+      attribution.referralIncome;
+
+  return (
+    <div className="fees-tab">
+      <dl className="deposit-kpis">
+        <div>
+          <dt>All-time fees burned</dt>
+          <dd
+            className={"mono " + (summary.totalBurned > 0 ? "down" : "")}
+            title={dollars(-summary.totalBurned)}
+          >
+            {summary.totalBurned > 0 ? "−" + money(summary.totalBurned) : "$0"}
+          </dd>
+          <small>
+            7d −{money(summary.burned7d)} · 30d −{money(summary.burned30d)}
+          </small>
+        </div>
+        <div>
+          <dt>Total incentives</dt>
+          <dd
+            className={"mono " + (summary.totalIncentives > 0 ? "up" : "")}
+            title={dollars(summary.totalIncentives)}
+          >
+            {summary.totalIncentives > 0
+              ? "+" + money(summary.totalIncentives)
+              : "$0"}
+          </dd>
+          <small>
+            {summary.feeRecoveryPct !== null
+              ? `${summary.feeRecoveryPct}% of fees recovered`
+              : "Rebates + LP + Yield"}
+          </small>
+        </div>
+        <div>
+          <dt>Net fee balance</dt>
+          <dd
+            className={
+              "mono " +
+              (summary.netFeeImpact > 0
+                ? "up"
+                : summary.netFeeImpact < 0
+                  ? "down"
+                  : "")
+            }
+            title={dollars(summary.netFeeImpact)}
+          >
+            {summary.netFeeImpact > 0 ? "+" : ""}
+            {money(summary.netFeeImpact)}
+          </dd>
+          <small>
+            {summary.effectiveFeeBps !== null
+              ? `Eff. ${summary.effectiveFeeBps.toFixed(1)} bps`
+              : "Incentives minus fees"}
+            {summary.totalRefunded > 0
+              ? ` · Refunded ${money(summary.totalRefunded)}`
+              : ""}
+          </small>
+        </div>
+        <div>
+          <dt>Peak daily burn</dt>
+          <dd
+            className={"mono " + (summary.peakBurnDay ? "down" : "")}
+            title={
+              summary.peakBurnDay
+                ? dollars(-summary.peakBurnDay.amount)
+                : undefined
+            }
+          >
+            {summary.peakBurnDay
+              ? "−" + money(summary.peakBurnDay.amount)
+              : "$0"}
+          </dd>
+          <small>
+            {summary.peakBurnDay
+              ? `${date(summary.peakBurnDay.dayTs, true)} · avg ${money(summary.avgBurnPerActiveDay)}/d`
+              : "No active fee days"}
+          </small>
+        </div>
+      </dl>
+
+      <DailyFeesChart days={summary.days} />
+
+      <div className="dossier-grid">
+        <section className="subcard">
+          <h3>Rewards, rebates &amp; fee ledger</h3>
+          {incTotal > 0 && (
+            <div className="dna-bar-block incentive-mix">
+              <div className="dna-bar-labels">
+                <span>Maker {makerPct}%</span>
+                <span>Taker {takerPct}%</span>
+                <span>LP {lpPct}%</span>
+                {otherPct > 0 && <span>Yield {otherPct}%</span>}
+              </div>
+              <div className="sector-bar">
+                {makerPct > 0 && (
+                  <span
+                    style={{
+                      width: makerPct + "%",
+                      background: "var(--series)",
+                    }}
+                  />
+                )}
+                {takerPct > 0 && (
+                  <span
+                    style={{
+                      width: takerPct + "%",
+                      background: "var(--compare)",
+                    }}
+                  />
+                )}
+                {lpPct > 0 && (
+                  <span
+                    style={{ width: lpPct + "%", background: "var(--up)" }}
+                  />
+                )}
+                {otherPct > 0 && (
+                  <span
+                    style={{
+                      width: otherPct + "%",
+                      background: "var(--muted)",
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+          <dl className="attrib-list">
+            <div>
+              <dt>
+                Maker rebates
+                {payoutCounts.MAKER_REBATE > 0 && (
+                  <span className="count-hint">
+                    {" "}
+                    · {payoutCounts.MAKER_REBATE}x
+                  </span>
+                )}
+              </dt>
+              <dd
+                className={
+                  "mono " + (attribution.makerRebate > 0 ? "up" : "muted")
+                }
+              >
+                {attribution.makerRebate > 0 ? "+" : ""}
+                {dollars(attribution.makerRebate)}
+              </dd>
+            </div>
+            <div>
+              <dt>
+                Taker rebates
+                {payoutCounts.TAKER_REBATE > 0 && (
+                  <span className="count-hint">
+                    {" "}
+                    · {payoutCounts.TAKER_REBATE}x
+                  </span>
+                )}
+              </dt>
+              <dd
+                className={
+                  "mono " + (attribution.takerRebate > 0 ? "up" : "muted")
+                }
+              >
+                {attribution.takerRebate > 0 ? "+" : ""}
+                {dollars(attribution.takerRebate)}
+              </dd>
+            </div>
+            <div>
+              <dt>
+                LP liquidity rewards
+                {payoutCounts.REWARD > 0 && (
+                  <span className="count-hint"> · {payoutCounts.REWARD}x</span>
+                )}
+              </dt>
+              <dd
+                className={
+                  "mono " + (attribution.rewardIncome > 0 ? "up" : "muted")
+                }
+              >
+                {attribution.rewardIncome > 0 ? "+" : ""}
+                {dollars(attribution.rewardIncome)}
+              </dd>
+            </div>
+            <div>
+              <dt>
+                Holding yield
+                {payoutCounts.YIELD > 0 && (
+                  <span className="count-hint"> · {payoutCounts.YIELD}x</span>
+                )}
+              </dt>
+              <dd
+                className={
+                  "mono " + (attribution.yieldIncome > 0 ? "up" : "muted")
+                }
+              >
+                {attribution.yieldIncome > 0 ? "+" : ""}
+                {dollars(attribution.yieldIncome)}
+              </dd>
+            </div>
+            {attribution.referralIncome > 0 && (
+              <div>
+                <dt>Referral income</dt>
+                <dd className="mono up">
+                  +{dollars(attribution.referralIncome)}
+                </dd>
+              </div>
+            )}
+            {summary.totalRefunded > 0 && (
+              <>
+                <div>
+                  <dt>Gross fees charged</dt>
+                  <dd className="mono down">
+                    −{dollars(summary.totalGrossFees)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Fee refunds credited</dt>
+                  <dd className="mono up">+{dollars(summary.totalRefunded)}</dd>
+                </div>
+              </>
+            )}
+            <div>
+              <dt>Net fees burned</dt>
+              <dd
+                className={
+                  "mono " + (summary.totalBurned > 0 ? "down" : "muted")
+                }
+              >
+                {summary.totalBurned > 0
+                  ? "−" + dollars(summary.totalBurned)
+                  : "$0.00"}
+              </dd>
+            </div>
+            <div className="attrib-total">
+              <dt>Net fee &amp; incentive balance</dt>
+              <dd
+                className={
+                  "mono " +
+                  (summary.netFeeImpact > 0
+                    ? "up"
+                    : summary.netFeeImpact < 0
+                      ? "down"
+                      : "muted")
+                }
+              >
+                {signedDollars(summary.netFeeImpact)}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <section className="subcard">
+          <h3>Fee tier &amp; program profile</h3>
+          <dl className="dna-grid">
+            <div>
+              <dt>Taker VIP tier</dt>
+              <dd className="mono">{tierLabel}</dd>
+            </div>
+            <div>
+              <dt>30d weighted vol</dt>
+              <dd
+                className="mono"
+                title={weightedVolume ? dollars(weightedVolume) : undefined}
+              >
+                {weightedVolume ? money(weightedVolume) : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>Effective fee rate</dt>
+              <dd className="mono">
+                {summary.effectiveFeeBps !== null
+                  ? summary.effectiveFeeBps.toFixed(1) + " bps"
+                  : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>Active fee days</dt>
+              <dd className="mono">
+                {summary.activeFeeDays} / {summary.days.length}d
+              </dd>
+            </div>
+            <div>
+              <dt>Avg burn / active day</dt>
+              <dd
+                className={
+                  "mono " + (summary.avgBurnPerActiveDay > 0 ? "down" : "")
+                }
+              >
+                {summary.avgBurnPerActiveDay > 0
+                  ? "−" + money(summary.avgBurnPerActiveDay)
+                  : "$0"}
+              </dd>
+            </div>
+            <div>
+              <dt>Sponsored income</dt>
+              <dd className={"mono " + (sponsoredTotal > 0 ? "up" : "muted")}>
+                {sponsoredTotal > 0 ? "+" + money(sponsoredTotal) : "$0"}
+              </dd>
+            </div>
+            <div>
+              <dt>Realized LP PnL</dt>
+              <dd
+                className={
+                  "mono " +
+                  ((attribution.realizedLpPnl ?? 0) > 0
+                    ? "up"
+                    : (attribution.realizedLpPnl ?? 0) < 0
+                      ? "down"
+                      : "muted")
+                }
+              >
+                {(attribution.realizedLpPnl ?? 0) > 0 ? "+" : ""}
+                {money(attribution.realizedLpPnl ?? 0)}
+              </dd>
+            </div>
+            <div>
+              <dt>30d incentives</dt>
+              <dd
+                className={
+                  "mono " + (summary.incentives30d > 0 ? "up" : "muted")
+                }
+              >
+                {summary.incentives30d > 0
+                  ? "+" + money(summary.incentives30d)
+                  : "$0"}
+              </dd>
+            </div>
+            <div>
+              <dt>Share volume</dt>
+              <dd className="mono">
+                {attribution.shareVolume
+                  ? attribution.shareVolume.toLocaleString("en-US", {
+                      notation: "compact",
+                      maximumFractionDigits: 2,
+                    })
+                  : "—"}
+              </dd>
+            </div>
+          </dl>
+
+          <div className="cash-breakdown">
+            <span className="muted">Daily ledger audit</span>
+            <span className="mono">
+              {summary.days.length} UTC days ·{" "}
+              {summary.reconciledDiffUsd <= 0.05
+                ? "$0.00 diff vs all-time"
+                : dollars(summary.reconciledDiffUsd) + " diff"}
+            </span>
+          </div>
+        </section>
+      </div>
+
+      <div className="deposit-bar-row">
+        <Segments<"daily" | "payouts">
+          label="Fee ledger view"
+          items={[
+            ["daily", `Daily breakdown (${activeDaysDesc.length})`],
+            ["payouts", `On-chain payouts (${payouts.length})`],
+          ]}
+          selected={view}
+          select={setView}
+        />
+        <div className="fee-toolbar-right">
+          {view === "payouts" && payouts.length > 0 && (
+            <Segments<"ALL" | PayoutType>
+              label="Payout program filter"
+              items={[
+                ["ALL", `All (${payouts.length})`],
+                ["REWARD", `LP (${payoutCounts.REWARD})`],
+                ["MAKER_REBATE", `Maker (${payoutCounts.MAKER_REBATE})`],
+                ["TAKER_REBATE", `Taker (${payoutCounts.TAKER_REBATE})`],
+                ["YIELD", `Yield (${payoutCounts.YIELD})`],
+              ]}
+              selected={payoutFilter}
+              select={setPayoutFilter}
+            />
+          )}
+          <button
+            className="control"
+            onClick={view === "daily" ? exportDailyCsv : exportPayoutsCsv}
+            disabled={
+              view === "daily" ? !activeDaysDesc.length : !payouts.length
+            }
+          >
+            <Download size={14} />
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      {view === "payouts" && payoutsTruncated && (
+        <p className="sim-warn">
+          Showing the most recent 2,000 on-chain reward, rebate and yield
+          payouts.
+        </p>
+      )}
+
+      {view === "daily" ? (
+        !activeDaysDesc.length ? (
+          <div className="empty">
+            <p>No daily fee or reward activity recorded for this wallet.</p>
+          </div>
+        ) : (
+          <div className="scroll">
+            <table className="compact-table fee-ledger-table">
+              <thead>
+                <tr>
+                  <th>Date (UTC)</th>
+                  <th>Fees burned</th>
+                  <th>Maker</th>
+                  <th>Taker</th>
+                  <th>LP</th>
+                  <th className="hide-sm">Yield</th>
+                  <th>Net delta</th>
+                  <th className="hide-sm">Volume</th>
+                  <th className="hide-sm">Bps</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeDaysDesc.slice(0, 365).map((d) => (
+                  <tr key={d.dayTs}>
+                    <td className="mono">
+                      {date(d.dayTs, true)}
+                      {d.isPartialDay && (
+                        <span className="live-day-tag">Today</span>
+                      )}
+                    </td>
+                    <td
+                      className="mono notional-cell"
+                      title={
+                        d.feesRefunded > 0
+                          ? `Gross −${dollars(d.feesGross)} · Refunded +${dollars(d.feesRefunded)} · Net −${dollars(d.feesBurned)}`
+                          : dollars(-d.feesBurned)
+                      }
+                    >
+                      {d.feesBurned > 0 && (
+                        <div
+                          className="notional-bar down"
+                          style={{
+                            width:
+                              Math.min(
+                                100,
+                                (d.feesBurned / maxDailyBurn) * 100,
+                              ) + "%",
+                          }}
+                        />
+                      )}
+                      <span className={d.feesBurned > 0 ? "down" : "muted"}>
+                        {d.feesBurned > 0 ? "−" + dollars(d.feesBurned) : "—"}
+                      </span>
+                    </td>
+                    <td
+                      className={"mono " + (d.makerRebate > 0 ? "up" : "muted")}
+                    >
+                      {d.makerRebate > 0 ? "+" + dollars(d.makerRebate) : "—"}
+                    </td>
+                    <td
+                      className={"mono " + (d.takerRebate > 0 ? "up" : "muted")}
+                    >
+                      {d.takerRebate > 0 ? "+" + dollars(d.takerRebate) : "—"}
+                    </td>
+                    <td className={"mono " + (d.lpReward > 0 ? "up" : "muted")}>
+                      {d.lpReward > 0 ? "+" + dollars(d.lpReward) : "—"}
+                    </td>
+                    <td
+                      className={
+                        "mono hide-sm " + (d.yieldIncome > 0 ? "up" : "muted")
+                      }
+                    >
+                      {d.yieldIncome > 0 ? "+" + dollars(d.yieldIncome) : "—"}
+                    </td>
+                    <td
+                      className={
+                        "mono " +
+                        (d.netFeeImpact > 0.005
+                          ? "up"
+                          : d.netFeeImpact < -0.005
+                            ? "down"
+                            : "muted")
+                      }
+                    >
+                      {Math.abs(d.netFeeImpact) >= 0.01
+                        ? signedDollars(d.netFeeImpact)
+                        : "—"}
+                    </td>
+                    <td
+                      className="mono hide-sm muted"
+                      title={dollars(d.volumeUsdc)}
+                    >
+                      {d.volumeUsdc > 0 ? money(d.volumeUsdc) : "—"}
+                    </td>
+                    <td className="mono hide-sm muted">
+                      {d.effectiveFeeBps !== null
+                        ? d.effectiveFeeBps.toFixed(1)
+                        : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : !filteredPayouts.length ? (
+        <div className="empty">
+          <p>No recorded reward, rebate or yield payouts for this filter.</p>
+        </div>
+      ) : (
+        <div className="scroll">
+          <table className="compact-table cashflow-table">
+            <thead>
+              <tr>
+                <th>Date (UTC)</th>
+                <th>Program</th>
+                <th>Amount</th>
+                <th>Polygon tx</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredPayouts.slice(0, 250).map((ev, i) => {
+                const meta = PAYOUT_LABELS[ev.type] ?? {
+                  label: ev.type,
+                  cls: "neutral",
+                };
+                return (
+                  <tr key={ev.txHash + ":" + ev.timestamp + ":" + i}>
+                    <td className="mono">
+                      {date(ev.timestamp, true)}{" "}
+                      {clock(ev.timestamp).slice(0, 5)}
+                    </td>
+                    <td>
+                      <span className={"badge " + meta.cls}>{meta.label}</span>
+                    </td>
+                    <td
+                      className="mono notional-cell"
+                      title={dollars(ev.amount)}
+                    >
+                      <div
+                        className="notional-bar up"
+                        style={{
+                          width:
+                            Math.min(100, (ev.amount / maxPayout) * 100) + "%",
+                        }}
+                      />
+                      <span className="up">+{dollars(ev.amount)}</span>
+                    </td>
+                    <td>
+                      {ev.txHash ? (
+                        <a
+                          className="inline-link mono"
+                          href={"https://polygonscan.com/tx/" + ev.txHash}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {ev.txHash.slice(0, 8)}…
+                          <ExternalLink size={12} />
+                        </a>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );
@@ -591,7 +1773,7 @@ export function WalletModal({
 }) {
   const [copied, setCopied] = useState(false);
   const [tab, setTab] = useState<
-    "overview" | "deposits" | "positions" | "closed"
+    "overview" | "fees" | "deposits" | "positions" | "closed"
   >("overview");
   const profile = useWalletProfile(wallet);
   const hasFullProfile = Boolean(profile.data?.attribution);
@@ -613,6 +1795,11 @@ export function WalletModal({
   const analytics = useMemo(() => {
     if (!data) return null;
     return analyzeTrader(data);
+  }, [data]);
+
+  const feeSummary = useMemo(() => {
+    if (!data) return null;
+    return buildDailyFeeStats(data.equityCurve, data.attribution);
   }, [data]);
 
   const fallbackSummary = useMemo(() => {
@@ -811,6 +1998,7 @@ export function WalletModal({
               {(
                 [
                   ["overview", "Overview"],
+                  ["fees", "Fees & Rewards"],
                   [
                     "deposits",
                     `Deposits (${cf!.depositCount + cf!.withdrawalCount})`,
@@ -843,11 +2031,14 @@ export function WalletModal({
                       <dl className="attrib-list">
                         {[
                           ["Gross trading PnL", attr!.tradePnl],
-                          ["Fees paid", attr!.feesPaid],
+                          ["Fees burned (net)", attr!.feesPaid],
                           ["Maker rebates", attr!.makerRebate],
                           ["Taker rebates", attr!.takerRebate],
                           ["LP rewards", attr!.rewardIncome],
                           ["Balance yield", attr!.yieldIncome],
+                          ...(attr!.referralIncome > 0
+                            ? [["Referral income", attr!.referralIncome]]
+                            : []),
                           ["Net economic PnL", attr!.economicPnl],
                         ].map(([name, val]) => {
                           const numVal = Number(val);
@@ -967,6 +2158,18 @@ export function WalletModal({
                 </div>
               )}
 
+              {tab === "fees" && feeSummary && (
+                <FeesRewardsTab
+                  wallet={wallet}
+                  summary={feeSummary}
+                  attribution={attr!}
+                  payouts={data.payouts ?? []}
+                  payoutsTruncated={Boolean(data.payoutsTruncated)}
+                  takerTier={data.takerTier}
+                  takerTierName={data.takerTierName}
+                  weightedVolume={data.weightedVolume}
+                />
+              )}
               {tab === "deposits" && (
                 <DepositsTab
                   wallet={wallet}

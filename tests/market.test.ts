@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   analyzeTrader,
   applyPreset,
+  buildDailyFeeStats,
   csv,
+  date,
   day,
   defaults,
   delta,
@@ -282,4 +284,109 @@ test("trader analyzer computes edge score, drawdown, win rate, entry DNA and tag
   assert.equal(formatHoldTime(0.5), "30m");
   assert.equal(formatHoldTime(12), "12.0h");
   assert.equal(formatHoldTime(72), "3.0d");
+});
+
+test("buildDailyFeeStats reconciles midnight snapshots, intraday updates, refunds and BPS to the cent", () => {
+  // Exact midnight closing timestamps (Dec 27 00:00 closes Dec 26; Dec 28 00:00 closes Dec 27)
+  // plus a live intraday snapshot on Dec 28 (15:14 UTC) with zero duplicate dates.
+  const dec27Midnight = Date.UTC(2026, 11, 27) / 1000;
+  const dec28Midnight = Date.UTC(2026, 11, 28) / 1000;
+  const dec28Intraday = dec28Midnight + 15 * 3600 + 14 * 60;
+
+  const stats = buildDailyFeeStats(
+    [
+      {
+        timestamp: dec27Midnight,
+        economicPnl: 1000,
+        feesPaid: -100,
+        feesGross: -150,
+        feesRefunded: 50,
+        makerRebate: 40,
+        takerRebate: 10,
+        rewardIncome: 20,
+        yieldIncome: 5,
+        referralIncome: 0,
+        walletIncome: 75,
+        volumeUsdc: 50000,
+        tradeCount: 25,
+      },
+      {
+        timestamp: dec28Midnight,
+        economicPnl: 2500,
+        feesPaid: -600,
+        feesGross: -750,
+        feesRefunded: 150,
+        makerRebate: 340,
+        takerRebate: 110,
+        rewardIncome: 120,
+        yieldIncome: 15,
+        referralIncome: 0,
+        walletIncome: 585,
+        volumeUsdc: 250000,
+        tradeCount: 125,
+      },
+      {
+        timestamp: dec28Intraday,
+        economicPnl: 3100,
+        feesPaid: -850,
+        feesGross: -1000,
+        feesRefunded: 150,
+        makerRebate: 540,
+        takerRebate: 210,
+        rewardIncome: 170,
+        yieldIncome: 20,
+        referralIncome: 0,
+        walletIncome: 940,
+        volumeUsdc: 350000,
+        tradeCount: 175,
+      },
+    ],
+    {
+      feesPaid: -850,
+      feesGross: -1000,
+      feesRefunded: 150,
+      makerRebate: 540,
+      takerRebate: 210,
+      rewardIncome: 170,
+      yieldIncome: 20,
+      referralIncome: 0,
+      walletIncome: 940,
+      volumeUsdc: 350000,
+      tradeCount: 175,
+    },
+  );
+
+  assert.equal(stats.days.length, 3);
+  assert.equal(date(stats.days[0].dayTs, true), "Dec 26, 2026");
+  assert.equal(date(stats.days[1].dayTs, true), "Dec 27, 2026");
+  assert.equal(date(stats.days[2].dayTs, true), "Dec 28, 2026");
+  assert.equal(stats.days[0].isPartialDay, false);
+  assert.equal(stats.days[1].isPartialDay, false);
+  assert.equal(stats.days[2].isPartialDay, true);
+
+  assert.equal(stats.days[0].feesBurned, 100);
+  assert.equal(stats.days[1].feesBurned, 500);
+  assert.equal(stats.days[1].feesRefunded, 100);
+  assert.equal(stats.days[1].makerRebate, 300);
+  assert.equal(stats.days[1].takerRebate, 100);
+  assert.equal(stats.days[1].lpReward, 100);
+  assert.equal(stats.days[1].yieldIncome, 10);
+  assert.equal(stats.days[1].totalIncentives, 510);
+  assert.equal(stats.days[1].netFeeImpact, 10);
+  assert.equal(stats.days[1].effectiveFeeBps, 25);
+  assert.equal(stats.days[2].feesBurned, 250);
+  assert.equal(stats.days[2].totalIncentives, 355);
+
+  assert.equal(stats.totalBurned, 850);
+  assert.equal(stats.totalGrossFees, 1000);
+  assert.equal(stats.totalRefunded, 150);
+  assert.equal(stats.burned7d, 850);
+  assert.equal(stats.burned30d, 850);
+  assert.equal(stats.totalIncentives, 940);
+  assert.equal(stats.netFeeImpact, 90);
+  assert.equal(stats.feeRecoveryPct, 110.6);
+  assert.equal(stats.activeFeeDays, 3);
+  assert.equal(stats.peakBurnDay?.dayTs, Date.UTC(2026, 11, 27) / 1000);
+  assert.equal(stats.peakBurnDay?.amount, 500);
+  assert.equal(stats.reconciledDiffUsd, 0);
 });

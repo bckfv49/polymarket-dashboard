@@ -2059,7 +2059,7 @@ dialog .search {
   flex-wrap: wrap;
 }
 
-.dossier-chart-head span {
+.dossier-chart-head > div > span {
   display: block;
   font-size: 12px;
 }
@@ -2184,10 +2184,92 @@ dialog .search {
   font-size: 12px;
 }
 
-.deposits-tab {
+.deposits-tab,
+.fees-tab {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.fee-chart-head {
+  align-items: center;
+}
+
+.fee-chart-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fee-readout {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.fee-svg {
+  height: 184px;
+}
+
+.incentive-mix {
+  margin-top: 0;
+  margin-bottom: 12px;
+  padding-top: 0;
+  padding-bottom: 12px;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.count-hint {
+  font: 400 11px var(--mono);
+  color: var(--muted);
+}
+
+.fee-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.live-day-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font: 500 10px/14px var(--font);
+  background: var(--wash);
+  color: var(--accent);
+  vertical-align: middle;
+}
+
+.fee-ledger-table :is(th, td) {
+  padding: 0 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.fee-ledger-table :is(th, td):first-child {
+  padding-left: 12px;
+}
+
+.fee-ledger-table :is(th, td):last-child {
+  padding-right: 12px;
+}
+
+.fee-ledger-table .notional-bar {
+  top: 8px;
+  bottom: 8px;
+}
+
+.badge.accent {
+  background: var(--wash);
+  color: var(--accent);
+}
+
+.badge.neutral {
+  background: var(--surface);
+  color: var(--secondary);
 }
 
 .deposit-kpis {

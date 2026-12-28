@@ -650,8 +650,52 @@ def _fetch_cashflows(client: httpx.Client, address: str) -> tuple[list[dict], bo
     return events, truncated
 
 
+def _fetch_payouts(client: httpx.Client, address: str) -> tuple[list[dict], bool]:
+    events: list[dict] = []
+    cursor: str | None = None
+    truncated = False
+    payout_types = ("REWARD", "MAKER_REBATE", "TAKER_REBATE", "YIELD")
+    for page in range(2):
+        params: dict[str, Any] = {
+            "user": address,
+            "type": ",".join(payout_types),
+            "limit": 1000,
+        }
+        if cursor:
+            params["cursor"] = cursor
+        res = client.get(f"{DATA_API}/activity", params=params)
+        res.raise_for_status()
+        body = res.json()
+        if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+            break
+        for row in body["data"]:
+            if not isinstance(row, dict):
+                continue
+            kind = str(row.get("type") or "")
+            amount = number(row.get("usdc_size")) or number(row.get("size"))
+            ts = number(row.get("timestamp"))
+            if kind in payout_types and amount and amount > 0 and ts:
+                events.append(
+                    {
+                        "timestamp": int(ts),
+                        "type": kind,
+                        "amount": round(amount, 4),
+                        "txHash": str(row.get("transaction_hash") or ""),
+                    }
+                )
+        pag = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
+        if pag.get("has_more") and pag.get("next_cursor"):
+            if page == 1:
+                truncated = True
+            cursor = str(pag["next_cursor"])
+        else:
+            break
+    events.sort(key=lambda item: item["timestamp"], reverse=True)
+    return events, truncated
+
+
 def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
-    """Comprehensive wallet dossier: stats, PnL attribution, equity curve, deposits, positions, cash."""
+    """Comprehensive wallet dossier: stats, PnL attribution, equity curve, deposits, payouts, cash."""
     address = clean_wallet(wallet)
     if not address:
         raise ValueError("Invalid wallet address")
@@ -661,7 +705,7 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         res.raise_for_status()
         return res.json()
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=9) as pool:
         f_pub = pool.submit(get_json, f"{GAMMA_ROOT}/public-profile", {"address": address})
         f_stats = pool.submit(get_json, f"{DATA_API}/user-stats", {"user": address})
         f_pnl = pool.submit(
@@ -693,6 +737,7 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             },
         )
         f_cf = pool.submit(_fetch_cashflows, client, address)
+        f_pay = pool.submit(_fetch_payouts, client, address)
         f_cash = pool.submit(fetch_polygon_cash, client, address)
 
         def safe(fut, default):
@@ -708,6 +753,7 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         closed_raw = safe(f_closed, {"data": []})
         redeem_raw = safe(f_redeem, {"data": []})
         cashflows, cf_truncated = safe(f_cf, ([], False))
+        payouts, payouts_truncated = safe(f_pay, ([], False))
         balances = safe(f_cash, None)
 
     pub_dict = pub if isinstance(pub, dict) else {}
@@ -722,15 +768,27 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             ts = number(pt.get("timestamp"))
             econ = number(pt.get("economic_pnl"))
             if ts and econ is not None:
+                fees_paid_val = number(pt.get("fees_paid")) or 0.0
+                fees_gross_val = number(pt.get("fees"))
                 points.append(
                     {
                         "timestamp": int(ts),
                         "economicPnl": round(econ, 2),
                         "realizedPnl": round(number(pt.get("realized_pnl")) or 0, 2),
                         "unrealizedPnl": round(number(pt.get("unrealized_pnl")) or 0, 2),
-                        "feesPaid": round(number(pt.get("fees_paid")) or 0, 2),
-                        "walletIncome": round(number(pt.get("wallet_income")) or 0, 2),
+                        "feesPaid": round(fees_paid_val, 4),
+                        "feesGross": round(
+                            fees_gross_val if fees_gross_val is not None else fees_paid_val, 4
+                        ),
+                        "feesRefunded": round(number(pt.get("fees_refunded")) or 0, 4),
+                        "makerRebate": round(number(pt.get("maker_rebate")) or 0, 4),
+                        "takerRebate": round(number(pt.get("taker_rebate")) or 0, 4),
+                        "rewardIncome": round(number(pt.get("reward_income")) or 0, 4),
+                        "yieldIncome": round(number(pt.get("yield_income")) or 0, 4),
+                        "referralIncome": round(number(pt.get("referral_income")) or 0, 4),
+                        "walletIncome": round(number(pt.get("wallet_income")) or 0, 4),
                         "volumeUsdc": round(number(pt.get("volume_usdc")) or 0, 2),
+                        "tradeCount": int(number(pt.get("trade_count")) or 0),
                     }
                 )
     points.sort(key=lambda p: p["timestamp"])
@@ -761,6 +819,9 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
     )[:150]
 
     join_ts = int(number(st.get("join_date")) or timestamp(pub_dict.get("createdAt")) or 0)
+    raw_tier = number(pub_dict.get("takerTier"))
+    fees_paid_all = number(all_pnl.get("fees_paid")) or 0.0
+    fees_gross_all = number(all_pnl.get("fees"))
     return {
         "wallet": address,
         "name": trader_label(pub_dict.get("name"), pub_dict.get("pseudonym"), address),
@@ -768,7 +829,9 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         "bio": str(pub_dict.get("bio") or "").strip()[:220],
         "verified": bool(pub_dict.get("verifiedBadge")),
         "xUsername": str(pub_dict.get("xUsername") or "").strip()[:32],
+        "takerTier": int(raw_tier) if raw_tier is not None else None,
         "takerTierName": str(pub_dict.get("takerTierName") or "").strip()[:24],
+        "weightedVolume": round(number(pub_dict.get("weightedVolume")) or 0, 2),
         "joinDate": join_ts or None,
         "views": int(number(st.get("views")) or 0),
         "marketsTraded": int(number(st.get("trades")) or 0),
@@ -776,16 +839,24 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         "attribution": {
             "economicPnl": round(number(all_pnl.get("economic_pnl")) or 0, 2),
             "realizedPnl": round(number(all_pnl.get("realized_pnl")) or 0, 2),
+            "realizedLpPnl": round(number(all_pnl.get("realized_lp_pnl")) or 0, 2),
+            "realizedComboPnl": round(number(all_pnl.get("realized_combo_pnl")) or 0, 2),
             "unrealizedPnl": round(number(all_pnl.get("unrealized_pnl")) or 0, 2),
+            "positionPnl": round(number(all_pnl.get("position_pnl")) or 0, 2),
+            "settledPnl": round(number(all_pnl.get("settled_pnl")) or 0, 2),
             "tradePnl": round(number(all_pnl.get("trade_pnl")) or 0, 2),
-            "feesPaid": round(number(all_pnl.get("fees_paid")) or 0, 2),
+            "feesPaid": round(fees_paid_all, 2),
+            "feesGross": round(fees_gross_all if fees_gross_all is not None else fees_paid_all, 2),
+            "feesRefunded": round(number(all_pnl.get("fees_refunded")) or 0, 2),
             "makerRebate": round(number(all_pnl.get("maker_rebate")) or 0, 2),
             "takerRebate": round(number(all_pnl.get("taker_rebate")) or 0, 2),
             "rewardIncome": round(number(all_pnl.get("reward_income")) or 0, 2),
             "yieldIncome": round(number(all_pnl.get("yield_income")) or 0, 2),
             "referralIncome": round(number(all_pnl.get("referral_income")) or 0, 2),
+            "sponsoredIncome": round(number(all_pnl.get("sponsored_income")) or 0, 2),
             "walletIncome": round(number(all_pnl.get("wallet_income")) or 0, 2),
             "volumeUsdc": round(number(all_pnl.get("volume_usdc")) or 0, 2),
+            "shareVolume": round(number(all_pnl.get("volume")) or 0, 2),
             "tradeCount": int(number(all_pnl.get("trade_count")) or 0),
         },
         "balances": balances,
@@ -804,6 +875,8 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             "truncated": cf_truncated,
         },
         "cashflows": cashflows,
+        "payouts": payouts,
+        "payoutsTruncated": payouts_truncated,
         "equityCurve": points,
         "openPositions": open_positions,
         "closedPositions": closed_positions,

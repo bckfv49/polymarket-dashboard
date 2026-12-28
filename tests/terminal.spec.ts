@@ -283,7 +283,9 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
           bio: "",
           verified: false,
           xUsername: "sharpflow",
+          takerTier: 5,
           takerTierName: "Diamond",
+          weightedVolume: 2400000,
           joinDate: demo.timestamp - 86400 * 60,
           views: 4200,
           marketsTraded: 38,
@@ -291,16 +293,21 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
           attribution: {
             economicPnl: 95000,
             realizedPnl: 90000,
+            realizedLpPnl: 450,
             unrealizedPnl: 5000,
             tradePnl: 96000,
             feesPaid: -4000,
+            feesGross: -4500,
+            feesRefunded: 500,
             makerRebate: 2500,
             takerRebate: 500,
-            rewardIncome: 0,
-            yieldIncome: 0,
+            rewardIncome: 1200,
+            yieldIncome: 80,
             referralIncome: 0,
-            walletIncome: 3000,
+            sponsoredIncome: 1280,
+            walletIncome: 4280,
             volumeUsdc: 320000,
+            shareVolume: 640000,
             tradeCount: 240,
           },
           balances: { pusd: 45000, usdce: 0, usdc: 0, totalCash: 45000 },
@@ -332,24 +339,53 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
               txHash: "0xdef67890",
             },
           ],
-          equityCurve: [
+          payouts: [
             {
-              timestamp: demo.timestamp - 86400 * 30,
-              economicPnl: 0,
-              realizedPnl: 0,
-              unrealizedPnl: 0,
-              feesPaid: 0,
-              walletIncome: 0,
-              volumeUsdc: 10000,
+              timestamp: demo.timestamp - 86400,
+              type: "REWARD",
+              amount: 1200,
+              txHash: "0xrew99887",
             },
             {
-              timestamp: demo.timestamp,
+              timestamp: demo.timestamp - 86400 * 2,
+              type: "MAKER_REBATE",
+              amount: 2500,
+              txHash: "0xmak11223",
+            },
+          ],
+          payoutsTruncated: false,
+          equityCurve: [
+            {
+              timestamp: Math.floor(demo.timestamp / 86400) * 86400 - 86400,
+              economicPnl: 40000,
+              realizedPnl: 38000,
+              unrealizedPnl: 2000,
+              feesPaid: -1500,
+              feesGross: -1700,
+              feesRefunded: 200,
+              makerRebate: 1000,
+              takerRebate: 200,
+              rewardIncome: 500,
+              yieldIncome: 30,
+              walletIncome: 1730,
+              volumeUsdc: 120000,
+              tradeCount: 90,
+            },
+            {
+              timestamp: Math.floor(demo.timestamp / 86400) * 86400,
               economicPnl: 95000,
               realizedPnl: 90000,
               unrealizedPnl: 5000,
               feesPaid: -4000,
-              walletIncome: 3000,
+              feesGross: -4500,
+              feesRefunded: 500,
+              makerRebate: 2500,
+              takerRebate: 500,
+              rewardIncome: 1200,
+              yieldIncome: 80,
+              walletIncome: 4280,
               volumeUsdc: 320000,
+              tradeCount: 240,
             },
           ],
           openPositions: [
@@ -459,6 +495,14 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
   await expect(
     walletDialog.getByText("PnL attribution (all-time)"),
   ).toBeVisible();
+  await walletDialog
+    .getByRole("button", { name: "Fees & Rewards", exact: true })
+    .click();
+  await expect(walletDialog.getByText("All-time fees burned")).toBeVisible();
+  await expect(walletDialog.getByText("Diamond (T5)")).toBeVisible();
+  await expect(walletDialog.getByText("$0.00 diff vs all-time")).toBeVisible();
+  await walletDialog.getByRole("button", { name: /On-chain payouts/ }).click();
+  await expect(walletDialog.getByText("0xrew998…")).toBeVisible();
   await walletDialog.getByRole("button", { name: /Deposits/ }).click();
   await expect(walletDialog.getByText("Playing on house money")).toBeVisible();
   await expect(walletDialog.getByText("0xabc123…")).toBeVisible();

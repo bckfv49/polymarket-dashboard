@@ -282,7 +282,15 @@ def test_profile_search_winners_and_wallet_dossier(monkeypatch):
                 },
             )
         if path == "/public-profile":
-            return httpx.Response(200, json={"name": "DeskAlpha", "takerTierName": "Platinum"})
+            return httpx.Response(
+                200,
+                json={
+                    "name": "DeskAlpha",
+                    "takerTier": 4,
+                    "takerTierName": "Platinum",
+                    "weightedVolume": 950000.5,
+                },
+            )
         if path == "/v2/user-stats":
             return httpx.Response(
                 200,
@@ -295,11 +303,23 @@ def test_profile_search_winners_and_wallet_dossier(monkeypatch):
                         "all_time_pnl": {
                             "economic_pnl": 14000,
                             "realized_pnl": 12000,
+                            "realized_lp_pnl": 200,
+                            "realized_combo_pnl": 0,
                             "unrealized_pnl": 2000,
+                            "position_pnl": 13000,
+                            "settled_pnl": 12000,
                             "trade_pnl": 15000,
+                            "fees": -2000,
+                            "fees_refunded": 500,
                             "fees_paid": -1500,
                             "maker_rebate": 500,
-                            "wallet_income": 500,
+                            "taker_rebate": 250,
+                            "reward_income": 200,
+                            "yield_income": 50,
+                            "referral_income": 0,
+                            "sponsored_income": 250,
+                            "wallet_income": 1000,
+                            "volume": 160000,
                             "volume_usdc": 80000,
                             "trade_count": 64,
                         },
@@ -312,29 +332,77 @@ def test_profile_search_winners_and_wallet_dossier(monkeypatch):
                 json={
                     "data": {
                         "points": [
-                            {"timestamp": 100, "economic_pnl": 0},
-                            {"timestamp": 200, "economic_pnl": 14000},
+                            {
+                                "timestamp": 1798329600,
+                                "economic_pnl": 0,
+                                "fees": -400,
+                                "fees_refunded": 100,
+                                "fees_paid": -300,
+                                "maker_rebate": 100,
+                                "taker_rebate": 50,
+                                "reward_income": 50,
+                                "yield_income": 10,
+                                "wallet_income": 210,
+                                "volume_usdc": 20000,
+                                "trade_count": 14,
+                            },
+                            {
+                                "timestamp": 1798416000,
+                                "economic_pnl": 14000,
+                                "fees": -2000,
+                                "fees_refunded": 500,
+                                "fees_paid": -1500,
+                                "maker_rebate": 500,
+                                "taker_rebate": 250,
+                                "reward_income": 200,
+                                "yield_income": 50,
+                                "wallet_income": 1000,
+                                "volume_usdc": 80000,
+                                "trade_count": 64,
+                            },
                         ]
                     }
                 },
             )
         if path == "/v2/activity":
-            assert request.url.params["exclude_deposits_withdrawals"] == "false"
+            kind = request.url.params.get("type", "")
+            if "DEPOSIT" in kind:
+                assert request.url.params["exclude_deposits_withdrawals"] == "false"
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "type": "DEPOSIT",
+                                "usdc_size": 5000,
+                                "timestamp": 105,
+                                "transaction_hash": "0x1",
+                            },
+                            {
+                                "type": "WITHDRAWAL",
+                                "usdc_size": 7000,
+                                "timestamp": 180,
+                                "transaction_hash": "0x2",
+                            },
+                        ],
+                        "pagination": {"has_more": False, "next_cursor": None},
+                    },
+                )
             return httpx.Response(
                 200,
                 json={
                     "data": [
                         {
-                            "type": "DEPOSIT",
-                            "usdc_size": 5000,
-                            "timestamp": 105,
-                            "transaction_hash": "0x1",
+                            "type": "REWARD",
+                            "usdc_size": 200,
+                            "timestamp": 1798380000,
+                            "transaction_hash": "0xrew1",
                         },
                         {
-                            "type": "WITHDRAWAL",
-                            "usdc_size": 7000,
-                            "timestamp": 180,
-                            "transaction_hash": "0x2",
+                            "type": "MAKER_REBATE",
+                            "usdc_size": 500,
+                            "timestamp": 1798383600,
+                            "transaction_hash": "0xreb1",
                         },
                     ],
                     "pagination": {"has_more": False, "next_cursor": None},
@@ -375,9 +443,18 @@ def test_profile_search_winners_and_wallet_dossier(monkeypatch):
         assert len(wins) == 1 and wins[0]["multiple"] == 4.0
 
         prof = client.get(f"/api/markets/wallet/{wallet}/profile").json()
+        assert prof["takerTier"] == 4
         assert prof["takerTierName"] == "Platinum"
+        assert prof["weightedVolume"] == 950000.5
         assert prof["cashflowSummary"]["totalDeposited"] == 5000
         assert prof["cashflowSummary"]["totalWithdrawn"] == 7000
         assert prof["cashflowSummary"]["houseMoney"] is True
         assert prof["balances"]["pusd"] == 250.0
         assert prof["attribution"]["feesPaid"] == -1500
+        assert prof["attribution"]["feesGross"] == -2000
+        assert prof["attribution"]["feesRefunded"] == 500
+        assert prof["attribution"]["realizedLpPnl"] == 200
+        assert len(prof["payouts"]) == 2
+        assert prof["payouts"][0]["type"] == "MAKER_REBATE"
+        assert prof["equityCurve"][-1]["makerRebate"] == 500
+        assert prof["equityCurve"][-1]["tradeCount"] == 64

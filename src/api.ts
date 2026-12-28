@@ -89,16 +89,24 @@ export interface WalletPosition {
 export interface PnlAttribution {
   economicPnl: number;
   realizedPnl: number;
+  realizedLpPnl?: number;
+  realizedComboPnl?: number;
   unrealizedPnl: number;
+  positionPnl?: number;
+  settledPnl?: number;
   tradePnl: number;
   feesPaid: number;
+  feesGross?: number;
+  feesRefunded?: number;
   makerRebate: number;
   takerRebate: number;
   rewardIncome: number;
   yieldIncome: number;
   referralIncome: number;
+  sponsoredIncome?: number;
   walletIncome: number;
   volumeUsdc: number;
+  shareVolume?: number;
   tradeCount: number;
 }
 
@@ -112,6 +120,15 @@ export interface CashBalances {
 export interface CashflowEvent {
   timestamp: number;
   type: "DEPOSIT" | "WITHDRAWAL";
+  amount: number;
+  txHash: string;
+}
+
+export type PayoutType = "REWARD" | "MAKER_REBATE" | "TAKER_REBATE" | "YIELD";
+
+export interface PayoutEvent {
+  timestamp: number;
+  type: PayoutType;
   amount: number;
   txHash: string;
 }
@@ -137,8 +154,16 @@ export interface EquityPoint {
   realizedPnl: number;
   unrealizedPnl: number;
   feesPaid: number;
+  feesGross?: number;
+  feesRefunded?: number;
+  makerRebate?: number;
+  takerRebate?: number;
+  rewardIncome?: number;
+  yieldIncome?: number;
+  referralIncome?: number;
   walletIncome: number;
   volumeUsdc: number;
+  tradeCount?: number;
 }
 
 export interface WalletProfile {
@@ -148,7 +173,9 @@ export interface WalletProfile {
   bio: string;
   verified: boolean;
   xUsername: string;
+  takerTier?: number | null;
   takerTierName: string;
+  weightedVolume?: number;
   joinDate: number | null;
   views: number;
   marketsTraded: number;
@@ -157,6 +184,8 @@ export interface WalletProfile {
   balances: CashBalances | null;
   cashflowSummary: CashflowSummary;
   cashflows: CashflowEvent[];
+  payouts?: PayoutEvent[];
+  payoutsTruncated?: boolean;
   equityCurve: EquityPoint[];
   openPositions: WalletPosition[];
   closedPositions: WalletPosition[];

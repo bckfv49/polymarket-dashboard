@@ -233,7 +233,9 @@ test("Worker serves trader profile search, biggest winners and full wallet dossi
     if (url.pathname === "/public-profile")
       return Response.json({
         name: "WhaleAlpha",
+        takerTier: 5,
         takerTierName: "Diamond",
+        weightedVolume: 2150000,
         createdAt: "2026-01-01T00:00:00Z",
       });
     if (url.pathname === "/v2/user-stats")
@@ -246,11 +248,18 @@ test("Worker serves trader profile search, biggest winners and full wallet dossi
           all_time_pnl: {
             economic_pnl: 25000,
             realized_pnl: 20000,
+            realized_lp_pnl: 350,
             unrealized_pnl: 5000,
             trade_pnl: 26000,
+            fees: -2600,
+            fees_refunded: 600,
             fees_paid: -2000,
             maker_rebate: 1000,
-            wallet_income: 1000,
+            taker_rebate: 400,
+            reward_income: 300,
+            yield_income: 50,
+            wallet_income: 1750,
+            volume: 420000,
             volume_usdc: 250000,
             trade_count: 180,
           },
@@ -260,29 +269,72 @@ test("Worker serves trader profile search, biggest winners and full wallet dossi
       return Response.json({
         data: {
           points: [
-            { timestamp: 100, economic_pnl: 0 },
-            { timestamp: 200, economic_pnl: 25000 },
+            {
+              timestamp: 1798329600,
+              economic_pnl: 0,
+              fees: -600,
+              fees_refunded: 100,
+              fees_paid: -500,
+              maker_rebate: 200,
+              reward_income: 100,
+              wallet_income: 300,
+              volume_usdc: 50000,
+              trade_count: 30,
+            },
+            {
+              timestamp: 1798416000,
+              economic_pnl: 25000,
+              fees: -2600,
+              fees_refunded: 600,
+              fees_paid: -2000,
+              maker_rebate: 1000,
+              taker_rebate: 400,
+              reward_income: 300,
+              yield_income: 50,
+              wallet_income: 1750,
+              volume_usdc: 250000,
+              trade_count: 180,
+            },
           ],
         },
       });
-    if (url.pathname === "/v2/activity")
+    if (url.pathname === "/v2/activity") {
+      if ((url.searchParams.get("type") || "").includes("DEPOSIT"))
+        return Response.json({
+          data: [
+            {
+              type: "DEPOSIT",
+              usdc_size: 10000,
+              timestamp: 110,
+              transaction_hash: "0xaaa",
+            },
+            {
+              type: "WITHDRAWAL",
+              usdc_size: 15000,
+              timestamp: 190,
+              transaction_hash: "0xbbb",
+            },
+          ],
+          pagination: { has_more: false, next_cursor: null },
+        });
       return Response.json({
         data: [
           {
-            type: "DEPOSIT",
-            usdc_size: 10000,
-            timestamp: 110,
-            transaction_hash: "0xaaa",
+            type: "REWARD",
+            usdc_size: 300,
+            timestamp: 1798380000,
+            transaction_hash: "0xrew",
           },
           {
-            type: "WITHDRAWAL",
-            usdc_size: 15000,
-            timestamp: 190,
-            transaction_hash: "0xbbb",
+            type: "YIELD",
+            usdc_size: 50,
+            timestamp: 1798390000,
+            transaction_hash: "0xyld",
           },
         ],
         pagination: { has_more: false, next_cursor: null },
       });
+    }
     if (url.pathname === "/v2/positions") return Response.json({ data: [] });
     if (url.pathname === "/v2/biggest-winners")
       return Response.json({
@@ -326,10 +378,17 @@ test("Worker serves trader profile search, biggest winners and full wallet dossi
   );
   assert.equal(profRes.status, 200);
   const prof = await profRes.json();
+  assert.equal(prof.takerTier, 5);
   assert.equal(prof.takerTierName, "Diamond");
+  assert.equal(prof.weightedVolume, 2150000);
   assert.equal(prof.cashflowSummary.totalDeposited, 10000);
   assert.equal(prof.cashflowSummary.totalWithdrawn, 15000);
   assert.equal(prof.cashflowSummary.houseMoney, true);
   assert.equal(prof.balances.pusd, 100);
   assert.equal(prof.attribution.feesPaid, -2000);
+  assert.equal(prof.attribution.feesGross, -2600);
+  assert.equal(prof.attribution.feesRefunded, 600);
+  assert.equal(prof.payouts.length, 2);
+  assert.equal(prof.payouts[0].type, "YIELD");
+  assert.equal(prof.equityCurve.at(-1).rewardIncome, 300);
 });

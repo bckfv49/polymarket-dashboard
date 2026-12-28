@@ -628,6 +628,50 @@ async function fetchCashflows(address, signal) {
   return { events, truncated };
 }
 
+const payoutTypes = new Set([
+  "REWARD",
+  "MAKER_REBATE",
+  "TAKER_REBATE",
+  "YIELD",
+]);
+
+async function fetchPayouts(address, signal) {
+  const events = [];
+  let cursor = null;
+  let truncated = false;
+  for (let page = 0; page < 2; page++) {
+    const params = {
+      user: address,
+      type: "REWARD,MAKER_REBATE,TAKER_REBATE,YIELD",
+      limit: 1000,
+    };
+    if (cursor) params.cursor = cursor;
+    const body = await remote(data + "/activity", params, signal);
+    for (const row of list(body?.data)) {
+      const type = String(row?.type || "");
+      const amount = num(row?.usdc_size) ?? num(row?.size);
+      const timestamp = num(row?.timestamp);
+      if (payoutTypes.has(type) && amount > 0 && timestamp > 0) {
+        events.push({
+          timestamp: Math.trunc(timestamp),
+          type,
+          amount: Number(amount.toFixed(4)),
+          txHash: String(row?.transaction_hash || ""),
+        });
+      }
+    }
+    const pag = body?.pagination;
+    if (pag?.has_more && pag?.next_cursor) {
+      if (page === 1) truncated = true;
+      cursor = String(pag.next_cursor);
+    } else {
+      break;
+    }
+  }
+  events.sort((a, b) => b.timestamp - a.timestamp);
+  return { events, truncated };
+}
+
 async function fetchWalletProfile(address, signal) {
   const [
     pubRes,
@@ -637,6 +681,7 @@ async function fetchWalletProfile(address, signal) {
     closedRes,
     redeemRes,
     cfRes,
+    payoutRes,
     balances,
   ] = await Promise.all([
     remote(gamma + "/public-profile", { address }, signal).catch(() => ({})),
@@ -677,6 +722,10 @@ async function fetchWalletProfile(address, signal) {
       events: [],
       truncated: false,
     })),
+    fetchPayouts(address, signal).catch(() => ({
+      events: [],
+      truncated: false,
+    })),
     fetchPolygonCash(address, signal).catch(() => null),
   ]);
 
@@ -693,14 +742,24 @@ async function fetchWalletProfile(address, signal) {
       const ts = num(pt?.timestamp);
       const econ = num(pt?.economic_pnl);
       if (!(ts > 0) || econ === null) return null;
+      const feesPaidVal = num(pt?.fees_paid) ?? 0;
+      const feesGrossVal = num(pt?.fees);
       return {
         timestamp: Math.trunc(ts),
         economicPnl: Number(econ.toFixed(2)),
         realizedPnl: Number((num(pt?.realized_pnl) ?? 0).toFixed(2)),
         unrealizedPnl: Number((num(pt?.unrealized_pnl) ?? 0).toFixed(2)),
-        feesPaid: Number((num(pt?.fees_paid) ?? 0).toFixed(2)),
-        walletIncome: Number((num(pt?.wallet_income) ?? 0).toFixed(2)),
+        feesPaid: Number(feesPaidVal.toFixed(4)),
+        feesGross: Number((feesGrossVal ?? feesPaidVal).toFixed(4)),
+        feesRefunded: Number((num(pt?.fees_refunded) ?? 0).toFixed(4)),
+        makerRebate: Number((num(pt?.maker_rebate) ?? 0).toFixed(4)),
+        takerRebate: Number((num(pt?.taker_rebate) ?? 0).toFixed(4)),
+        rewardIncome: Number((num(pt?.reward_income) ?? 0).toFixed(4)),
+        yieldIncome: Number((num(pt?.yield_income) ?? 0).toFixed(4)),
+        referralIncome: Number((num(pt?.referral_income) ?? 0).toFixed(4)),
+        walletIncome: Number((num(pt?.wallet_income) ?? 0).toFixed(4)),
         volumeUsdc: Number((num(pt?.volume_usdc) ?? 0).toFixed(2)),
+        tradeCount: Math.trunc(num(pt?.trade_count) ?? 0),
       };
     })
     .filter(Boolean)
@@ -745,6 +804,9 @@ async function fetchWalletProfile(address, signal) {
   const joinDate =
     Math.trunc(num(st.join_date) ?? 0) ||
     (Number.isFinite(createdSec) ? Math.floor(createdSec / 1000) : null);
+  const rawTier = num(pub.takerTier);
+  const feesPaidAll = num(allPnl.fees_paid) ?? 0;
+  const feesGrossAll = num(allPnl.fees);
 
   return {
     wallet: address,
@@ -759,9 +821,11 @@ async function fetchWalletProfile(address, signal) {
     xUsername: String(pub.xUsername || "")
       .trim()
       .slice(0, 32),
+    takerTier: rawTier !== null ? Math.trunc(rawTier) : null,
     takerTierName: String(pub.takerTierName || "")
       .trim()
       .slice(0, 24),
+    weightedVolume: Number((num(pub.weightedVolume) ?? 0).toFixed(2)),
     joinDate,
     views: Math.trunc(num(st.views) ?? 0),
     marketsTraded: Math.trunc(num(st.trades) ?? 0),
@@ -769,16 +833,26 @@ async function fetchWalletProfile(address, signal) {
     attribution: {
       economicPnl: Number((num(allPnl.economic_pnl) ?? 0).toFixed(2)),
       realizedPnl: Number((num(allPnl.realized_pnl) ?? 0).toFixed(2)),
+      realizedLpPnl: Number((num(allPnl.realized_lp_pnl) ?? 0).toFixed(2)),
+      realizedComboPnl: Number(
+        (num(allPnl.realized_combo_pnl) ?? 0).toFixed(2),
+      ),
       unrealizedPnl: Number((num(allPnl.unrealized_pnl) ?? 0).toFixed(2)),
+      positionPnl: Number((num(allPnl.position_pnl) ?? 0).toFixed(2)),
+      settledPnl: Number((num(allPnl.settled_pnl) ?? 0).toFixed(2)),
       tradePnl: Number((num(allPnl.trade_pnl) ?? 0).toFixed(2)),
-      feesPaid: Number((num(allPnl.fees_paid) ?? 0).toFixed(2)),
+      feesPaid: Number(feesPaidAll.toFixed(2)),
+      feesGross: Number((feesGrossAll ?? feesPaidAll).toFixed(2)),
+      feesRefunded: Number((num(allPnl.fees_refunded) ?? 0).toFixed(2)),
       makerRebate: Number((num(allPnl.maker_rebate) ?? 0).toFixed(2)),
       takerRebate: Number((num(allPnl.taker_rebate) ?? 0).toFixed(2)),
       rewardIncome: Number((num(allPnl.reward_income) ?? 0).toFixed(2)),
       yieldIncome: Number((num(allPnl.yield_income) ?? 0).toFixed(2)),
       referralIncome: Number((num(allPnl.referral_income) ?? 0).toFixed(2)),
+      sponsoredIncome: Number((num(allPnl.sponsored_income) ?? 0).toFixed(2)),
       walletIncome: Number((num(allPnl.wallet_income) ?? 0).toFixed(2)),
       volumeUsdc: Number((num(allPnl.volume_usdc) ?? 0).toFixed(2)),
+      shareVolume: Number((num(allPnl.volume) ?? 0).toFixed(2)),
       tradeCount: Math.trunc(num(allPnl.trade_count) ?? 0),
     },
     balances,
@@ -799,6 +873,8 @@ async function fetchWalletProfile(address, signal) {
       truncated: cfRes.truncated,
     },
     cashflows,
+    payouts: payoutRes.events,
+    payoutsTruncated: payoutRes.truncated,
     equityCurve,
     openPositions,
     closedPositions,

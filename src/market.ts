@@ -756,3 +756,300 @@ export function analyzeTrader(
     tags: tags.slice(0, 5),
   };
 }
+
+export interface DailyFeePointInput {
+  timestamp: number;
+  economicPnl: number;
+  feesPaid: number;
+  feesGross?: number;
+  feesRefunded?: number;
+  makerRebate?: number;
+  takerRebate?: number;
+  rewardIncome?: number;
+  yieldIncome?: number;
+  referralIncome?: number;
+  walletIncome: number;
+  volumeUsdc: number;
+  tradeCount?: number;
+}
+
+export interface FeeAttributionInput {
+  feesPaid: number;
+  feesGross?: number;
+  feesRefunded?: number;
+  makerRebate: number;
+  takerRebate: number;
+  rewardIncome: number;
+  yieldIncome: number;
+  referralIncome: number;
+  sponsoredIncome?: number;
+  walletIncome: number;
+  volumeUsdc: number;
+  tradeCount: number;
+}
+
+export interface DailyFeeRow {
+  dayTs: number;
+  isPartialDay: boolean;
+  feesBurned: number;
+  feesGross: number;
+  feesRefunded: number;
+  makerRebate: number;
+  takerRebate: number;
+  lpReward: number;
+  yieldIncome: number;
+  referralIncome: number;
+  totalIncentives: number;
+  netFeeImpact: number;
+  volumeUsdc: number;
+  tradeCount: number;
+  dailyPnl: number;
+  effectiveFeeBps: number | null;
+  cumFeesBurned: number;
+  cumIncentives: number;
+}
+
+export interface FeeRewardsSummary {
+  days: DailyFeeRow[];
+  totalBurned: number;
+  totalGrossFees: number;
+  totalRefunded: number;
+  burned7d: number;
+  burned30d: number;
+  incentives7d: number;
+  incentives30d: number;
+  totalIncentives: number;
+  netFeeImpact: number;
+  feeRecoveryPct: number | null;
+  effectiveFeeBps: number | null;
+  grossFeeBps: number | null;
+  activeFeeDays: number;
+  avgBurnPerActiveDay: number;
+  peakBurnDay: { dayTs: number; amount: number; volumeUsdc: number } | null;
+  peakIncentiveDay: { dayTs: number; amount: number } | null;
+  reconciledDiffUsd: number;
+}
+
+function round4(n: number) {
+  return Math.round(n * 10000) / 10000;
+}
+
+/**
+ * Derive exact per-UTC-day burned fees, rebates, LP rewards and yield from
+ * cumulative Polymarket v2/user-pnl daily snapshots.
+ *
+ * Midnight timestamps (ts % 86400 === 0) are end-of-day closing snapshots for
+ * the preceding UTC calendar day (ts - 86400); intraday timestamps belong to
+ * their own UTC calendar day (floor(ts / 86400) * 86400).
+ */
+export function buildDailyFeeStats(
+  points: DailyFeePointInput[],
+  attribution?: FeeAttributionInput,
+): FeeRewardsSummary {
+  const ordered = [...points].sort((a, b) => a.timestamp - b.timestamp);
+  const byDay = new Map<number, DailyFeeRow>();
+
+  for (let i = 0; i < ordered.length; i++) {
+    const pt = ordered[i];
+    const prev = i > 0 ? ordered[i - 1] : null;
+    const isMidnight = pt.timestamp % day === 0;
+    const dayTs = isMidnight
+      ? Math.max(0, pt.timestamp - day)
+      : Math.floor(pt.timestamp / day) * day;
+
+    const prevFeesPaid = prev?.feesPaid ?? 0;
+    const prevFeesGross = prev ? (prev.feesGross ?? prev.feesPaid) : 0;
+    const curFeesGross = pt.feesGross ?? pt.feesPaid;
+
+    const feesBurned = -(pt.feesPaid - prevFeesPaid);
+    const feesGross = -(curFeesGross - prevFeesGross);
+    const feesRefunded = (pt.feesRefunded ?? 0) - (prev?.feesRefunded ?? 0);
+    const makerRebate = (pt.makerRebate ?? 0) - (prev?.makerRebate ?? 0);
+    const takerRebate = (pt.takerRebate ?? 0) - (prev?.takerRebate ?? 0);
+    const lpReward = (pt.rewardIncome ?? 0) - (prev?.rewardIncome ?? 0);
+    const yieldIncome = (pt.yieldIncome ?? 0) - (prev?.yieldIncome ?? 0);
+    const referralIncome =
+      (pt.referralIncome ?? 0) - (prev?.referralIncome ?? 0);
+    const totalIncentives = pt.walletIncome - (prev?.walletIncome ?? 0);
+    const volumeUsdc = pt.volumeUsdc - (prev?.volumeUsdc ?? 0);
+    const tradeCount = (pt.tradeCount ?? 0) - (prev?.tradeCount ?? 0);
+    const dailyPnl = pt.economicPnl - (prev?.economicPnl ?? 0);
+
+    // Skip an all-zero opening genesis checkpoint so empty pre-start rows never skew stats.
+    if (
+      i === 0 &&
+      Math.abs(feesBurned) < 1e-6 &&
+      Math.abs(feesGross) < 1e-6 &&
+      Math.abs(totalIncentives) < 1e-6 &&
+      Math.abs(volumeUsdc) < 1e-6 &&
+      tradeCount === 0 &&
+      Math.abs(dailyPnl) < 1e-6
+    ) {
+      continue;
+    }
+
+    const existing = byDay.get(dayTs);
+    if (existing) {
+      existing.isPartialDay = !isMidnight;
+      existing.feesBurned = round4(existing.feesBurned + feesBurned);
+      existing.feesGross = round4(existing.feesGross + feesGross);
+      existing.feesRefunded = round4(existing.feesRefunded + feesRefunded);
+      existing.makerRebate = round4(existing.makerRebate + makerRebate);
+      existing.takerRebate = round4(existing.takerRebate + takerRebate);
+      existing.lpReward = round4(existing.lpReward + lpReward);
+      existing.yieldIncome = round4(existing.yieldIncome + yieldIncome);
+      existing.referralIncome = round4(
+        existing.referralIncome + referralIncome,
+      );
+      existing.totalIncentives = round4(
+        existing.totalIncentives + totalIncentives,
+      );
+      existing.netFeeImpact = round4(
+        existing.totalIncentives - existing.feesBurned,
+      );
+      existing.volumeUsdc = Number(
+        (existing.volumeUsdc + volumeUsdc).toFixed(2),
+      );
+      existing.tradeCount += tradeCount;
+      existing.dailyPnl = Number((existing.dailyPnl + dailyPnl).toFixed(2));
+      existing.effectiveFeeBps =
+        existing.volumeUsdc > 0
+          ? Number(
+              ((existing.feesBurned / existing.volumeUsdc) * 10000).toFixed(2),
+            )
+          : null;
+      existing.cumFeesBurned = round4(Math.max(0, -pt.feesPaid));
+      existing.cumIncentives = round4(pt.walletIncome);
+    } else {
+      const vol = Number(volumeUsdc.toFixed(2));
+      const burn = round4(feesBurned);
+      const inc = round4(totalIncentives);
+      byDay.set(dayTs, {
+        dayTs,
+        isPartialDay: !isMidnight,
+        feesBurned: burn,
+        feesGross: round4(feesGross),
+        feesRefunded: round4(feesRefunded),
+        makerRebate: round4(makerRebate),
+        takerRebate: round4(takerRebate),
+        lpReward: round4(lpReward),
+        yieldIncome: round4(yieldIncome),
+        referralIncome: round4(referralIncome),
+        totalIncentives: inc,
+        netFeeImpact: round4(inc - burn),
+        volumeUsdc: vol,
+        tradeCount,
+        dailyPnl: Number(dailyPnl.toFixed(2)),
+        effectiveFeeBps:
+          vol > 0 ? Number(((burn / vol) * 10000).toFixed(2)) : null,
+        cumFeesBurned: round4(Math.max(0, -pt.feesPaid)),
+        cumIncentives: round4(pt.walletIncome),
+      });
+    }
+  }
+
+  const days = [...byDay.values()].sort((a, b) => a.dayTs - b.dayTs);
+  const lastPt = ordered.at(-1);
+  const sumBurned = days.reduce((s, r) => s + r.feesBurned, 0);
+
+  const totalBurned = Number(
+    Math.max(
+      0,
+      -(attribution ? attribution.feesPaid : (lastPt?.feesPaid ?? 0)),
+    ).toFixed(2),
+  );
+  const totalGrossFees = Number(
+    Math.max(
+      0,
+      -(attribution
+        ? (attribution.feesGross ?? attribution.feesPaid)
+        : (lastPt?.feesGross ?? lastPt?.feesPaid ?? 0)),
+    ).toFixed(2),
+  );
+  const totalRefunded = Number(
+    (attribution
+      ? (attribution.feesRefunded ?? 0)
+      : (lastPt?.feesRefunded ?? 0)
+    ).toFixed(2),
+  );
+  const totalIncentives = Number(
+    (attribution
+      ? attribution.walletIncome
+      : (lastPt?.walletIncome ?? 0)
+    ).toFixed(2),
+  );
+  const totalVolume = attribution
+    ? attribution.volumeUsdc
+    : (lastPt?.volumeUsdc ?? 0);
+
+  const latestDayTs = days.at(-1)?.dayTs ?? 0;
+  let burned7d = 0;
+  let burned30d = 0;
+  let incentives7d = 0;
+  let incentives30d = 0;
+  let activeFeeDays = 0;
+  let peakBurnDay: {
+    dayTs: number;
+    amount: number;
+    volumeUsdc: number;
+  } | null = null;
+  let peakIncentiveDay: { dayTs: number; amount: number } | null = null;
+
+  for (const r of days) {
+    if (r.dayTs >= latestDayTs - 6 * day) {
+      burned7d += r.feesBurned;
+      incentives7d += r.totalIncentives;
+    }
+    if (r.dayTs >= latestDayTs - 29 * day) {
+      burned30d += r.feesBurned;
+      incentives30d += r.totalIncentives;
+    }
+    if (r.feesBurned >= 0.01) {
+      activeFeeDays += 1;
+    }
+    if (r.feesBurned > (peakBurnDay?.amount ?? 0)) {
+      peakBurnDay = {
+        dayTs: r.dayTs,
+        amount: Number(r.feesBurned.toFixed(2)),
+        volumeUsdc: r.volumeUsdc,
+      };
+    }
+    if (r.totalIncentives > (peakIncentiveDay?.amount ?? 0)) {
+      peakIncentiveDay = {
+        dayTs: r.dayTs,
+        amount: Number(r.totalIncentives.toFixed(2)),
+      };
+    }
+  }
+
+  return {
+    days,
+    totalBurned,
+    totalGrossFees,
+    totalRefunded,
+    burned7d: Number(burned7d.toFixed(2)),
+    burned30d: Number(burned30d.toFixed(2)),
+    incentives7d: Number(incentives7d.toFixed(2)),
+    incentives30d: Number(incentives30d.toFixed(2)),
+    totalIncentives,
+    netFeeImpact: Number((totalIncentives - totalBurned).toFixed(2)),
+    feeRecoveryPct:
+      totalBurned > 0
+        ? Number(((totalIncentives / totalBurned) * 100).toFixed(1))
+        : null,
+    effectiveFeeBps:
+      totalVolume > 0
+        ? Number(((totalBurned / totalVolume) * 10000).toFixed(2))
+        : null,
+    grossFeeBps:
+      totalVolume > 0
+        ? Number(((totalGrossFees / totalVolume) * 10000).toFixed(2))
+        : null,
+    activeFeeDays,
+    avgBurnPerActiveDay:
+      activeFeeDays > 0 ? Number((totalBurned / activeFeeDays).toFixed(2)) : 0,
+    peakBurnDay,
+    peakIncentiveDay,
+    reconciledDiffUsd: Number(Math.abs(sumBurned - totalBurned).toFixed(2)),
+  };
+}
