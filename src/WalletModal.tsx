@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -495,6 +495,17 @@ function DailyFeesChart({ days }: { days: DailyFeeRow[] }) {
             );
           })}
         >
+          {hoverIdx !== null && (
+            <line
+              x1={geom.cx(activeIndex)}
+              x2={geom.cx(activeIndex)}
+              y1={geom.padT}
+              y2={geom.baseY}
+              stroke="var(--wash)"
+              strokeWidth={Math.min(36, Math.max(4, geom.step))}
+              pointerEvents="none"
+            />
+          )}
           {mode === "burn" && (
             <>
               <line
@@ -724,19 +735,6 @@ function DailyFeesChart({ days }: { days: DailyFeeRow[] }) {
                 $0
               </text>
             </>
-          )}
-
-          {active && (
-            <line
-              x1={geom.cx(activeIndex)}
-              x2={geom.cx(activeIndex)}
-              y1={geom.padT - 4}
-              y2={geom.baseY}
-              stroke="var(--muted)"
-              pointerEvents="none"
-              strokeDasharray="2 3"
-              opacity={hoverIdx === null ? 0.35 : 0.75}
-            />
           )}
 
           <text x="4" y={geom.H - 4} textAnchor="start">
@@ -1826,10 +1824,12 @@ function PositionsTable({
 export function WalletModal({
   wallet,
   label,
+  onViewed,
   close,
 }: {
   wallet: string;
   label?: string;
+  onViewed: (wallet: string, name: string) => void;
   close: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -1888,6 +1888,12 @@ export function WalletModal({
     data?.name && !data.name.startsWith("0x")
       ? data.name
       : label || data?.name || shortWallet(wallet);
+
+  useEffect(() => {
+    if (data?.wallet?.toLowerCase() === wallet.toLowerCase()) {
+      onViewed(wallet, displayName);
+    }
+  }, [data?.wallet, wallet, displayName, onViewed]);
 
   const attr = data?.attribution;
   const cf = data?.cashflowSummary;

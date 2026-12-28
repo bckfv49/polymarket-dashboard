@@ -37,6 +37,7 @@ import { Controls, exportMarketsCsv, MarketTable, PresetBar } from "./Table";
 import { TradersView } from "./Traders";
 import { Close, Modal, Thumbnail } from "./ui";
 import { WalletModal } from "./WalletModal";
+import { useRecentTraders } from "./recentTraders";
 import {
   applyPreset,
   clock,
@@ -334,6 +335,7 @@ function App() {
   });
   const [oddsFormat, setOddsFormat] = useState<OddsFormat>(loadOdds);
   const alerts = useRules();
+  const recentTraders = useRecentTraders();
   const [watch, setWatch] = useState(savedList);
   const [storageError, setStorageError] = useState(false);
   const [page, setPage] = useState<Page>("Markets");
@@ -774,6 +776,8 @@ function App() {
               {page === "Traders" && (
                 <TradersView
                   sample={sample}
+                  recent={recentTraders.recent}
+                  clearRecent={recentTraders.clear}
                   onInspectWallet={(wallet, label) =>
                     setWalletInspect({ wallet, label })
                   }
@@ -972,8 +976,10 @@ function App() {
 
             {walletInspect && (
               <WalletModal
+                key={walletInspect.wallet}
                 wallet={walletInspect.wallet}
                 label={walletInspect.label}
+                onViewed={recentTraders.remember}
                 close={() => setWalletInspect(null)}
               />
             )}

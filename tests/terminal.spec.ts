@@ -286,11 +286,12 @@ async function mockLiveFeeds(
           },
         ],
       });
-    if (path.endsWith("/profile"))
+    if (path.endsWith("/profile")) {
+      const address = path.split("/")[4];
       return route.fulfill({
         json: {
-          wallet,
-          name: "SharpFlow",
+          wallet: address,
+          name: address === wallet ? "SharpFlow" : "Desk " + address.slice(-1),
           pseudonym: "Swift-Owl",
           bio: "",
           verified: false,
@@ -453,6 +454,7 @@ async function mockLiveFeeds(
           ...profile,
         },
       });
+    }
     if (path.startsWith("/api/markets/wallet/"))
       return route.fulfill({
         json: [
@@ -569,7 +571,8 @@ test("fee readout follows the actual bar across chart windows and widths", async
     const bars = chart.locator("rect");
     await expect(bars).toHaveCount(count);
     await bars.last().hover();
-    await expect(bars.last()).toHaveCSS("cursor", "default");
+    await expect(bars.last()).toHaveCSS("cursor", /url\(.+\).*default$/);
+    await expect(chart.locator('line[stroke-dasharray="2 3"]')).toHaveCount(0);
     await expect(head).toContainText("Apr 30, 2026");
     await expect(head).toContainText("−$120.00");
     await bars.first().hover();
@@ -583,6 +586,16 @@ test("fee readout follows the actual bar across chart windows and widths", async
   await chart.locator("g").nth(28).locator("rect").first().hover();
   await expect(head).toContainText("−$119.00");
   await expect(head).toContainText("+$2.00");
+  await expect(chart.locator("text").first()).toHaveCSS(
+    "cursor",
+    /url\(.+\).*default$/,
+  );
+  await dialog.getByText("Cumulative").click();
+  await chart.hover();
+  await expect(chart.locator("path").first()).toHaveCSS(
+    "cursor",
+    /url\(.+\).*default$/,
+  );
 });
 
 test("fee chart controls do not select text and still support keyboard focus", async ({
@@ -856,4 +869,85 @@ test("the price low label clears its marker even on the last grid line", async (
       })
       .toBeGreaterThan(0);
   }
+});
+
+test("recent traders record opened dossiers, not typed queries, and survive reload", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  await page.goto("/");
+  const traders = page.locator("nav").getByRole("button", { name: "Traders" });
+  const field = page.getByLabel("Search trader by username or 0x wallet");
+  const history = page.getByRole("listbox", {
+    name: "Recently viewed traders",
+  });
+  const dialog = page.getByRole("dialog", { name: "Wallet positions" });
+  await traders.click();
+  await field.fill("just typing");
+  const result = page.getByRole("option", { name: /SharpFlow/ });
+  await expect(result).toBeVisible();
+  await field.fill("");
+  await expect(history).toHaveCount(0);
+  await field.fill("sharp");
+  await result.click();
+  await expect(dialog.getByText("Fees & Rewards")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await field.click();
+  await expect(history.getByRole("option")).toHaveCount(1);
+  await expect(history).toContainText("SharpFlow");
+  await field.press("Escape");
+  await expect(history).toHaveCount(0);
+  await field.click();
+  await history.getByRole("option").click();
+  await expect(dialog.getByText("Fees & Rewards")).toBeVisible();
+  await page.keyboard.press("Escape");
+  for (const id of ["a", "b", "c", "d", "e", "B"]) {
+    await field.fill("0x" + id.repeat(40));
+    await field.press("Enter");
+    await expect(dialog.getByText("Fees & Rewards")).toBeVisible();
+    await page.keyboard.press("Escape");
+  }
+  await page.reload();
+  await traders.click();
+  await field.click();
+  await expect(history.getByRole("option")).toHaveCount(5);
+  await expect(history.locator("strong")).toHaveText([
+    "Desk b",
+    "Desk e",
+    "Desk d",
+    "Desk c",
+    "Desk a",
+  ]);
+  await page.getByRole("button", { name: "Clear recent traders" }).click();
+  await page.reload();
+  await traders.click();
+  await field.click();
+  await expect(history).toHaveCount(0);
+});
+
+test("recent traders include other entry points and exclude failed profiles", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  await page.route("**/api/markets/wallet/0x999*/profile", (route) =>
+    route.fulfill({ status: 502 }),
+  );
+  await page.goto("/");
+  await page.locator("nav").getByRole("button", { name: "Flow" }).click();
+  await page.getByText("SharpFlow", { exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Wallet positions" });
+  await expect(dialog.getByText("Fees & Rewards")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.locator("nav").getByRole("button", { name: "Traders" }).click();
+  const field = page.getByLabel("Search trader by username or 0x wallet");
+  await field.fill("0x" + "9".repeat(40));
+  await field.press("Enter");
+  await expect(dialog.getByText(/Full profile unavailable/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await field.click();
+  const history = page.getByRole("listbox", {
+    name: "Recently viewed traders",
+  });
+  await expect(history.getByRole("option")).toHaveCount(1);
+  await expect(history).toContainText("SharpFlow");
 });

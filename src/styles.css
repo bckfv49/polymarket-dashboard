@@ -2244,6 +2244,13 @@ dialog .search {
   height: 184px;
 }
 
+.fee-svg,
+.fee-svg * {
+  cursor:
+    url("./arrow-cursor.svg") 1 1,
+    default;
+}
+
 .incentive-mix {
   margin-top: 0;
   margin-bottom: 12px;
@@ -2381,8 +2388,9 @@ dialog .search {
   top: calc(100% + 6px);
   left: 0;
   right: 0;
-  max-width: 480px;
-  max-height: 320px;
+  max-width: 440px;
+  max-height: min(320px, 55dvh);
+  overscroll-behavior: contain;
   overflow: auto;
   z-index: 12;
   background: var(--panel);
@@ -2413,6 +2421,20 @@ dialog .search {
   background: var(--surface);
 }
 
+.recent-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 10px;
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+.recent-header button {
+  width: auto;
+  color: var(--accent);
+}
+
 .profile-hit-main {
   flex: 1;
   min-width: 0;
@@ -2421,6 +2443,12 @@ dialog .search {
 .profile-hit-main strong {
   display: block;
   font-size: 13px;
+}
+
+.profile-hit-main :is(strong, small) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .profile-hit-main small {
