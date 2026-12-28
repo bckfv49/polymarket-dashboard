@@ -127,6 +127,23 @@ button:not(:disabled):active {
   transform: scale(0.98);
 }
 
+.segments,
+.segments button,
+.tabs button,
+.chart,
+.equity-svg,
+.depth-chart svg {
+  -webkit-user-select: none;
+  user-select: none;
+  caret-color: transparent;
+}
+
+.equity-svg,
+.depth-chart svg {
+  touch-action: pan-y pinch-zoom;
+  cursor: crosshair;
+}
+
 button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -1385,6 +1402,7 @@ td {
   font-weight: 400;
   width: 100%;
   line-height: 20px;
+  scroll-margin-top: 112px;
 }
 
 .row-title:active {
@@ -1542,6 +1560,14 @@ footer a {
   flex-direction: column;
 }
 
+.view-stack .table-section {
+  overflow-x: auto;
+}
+
+.view-stack .stats.ledger > div {
+  display: block;
+}
+
 .split-bar {
   height: 6px;
   border-radius: 4px;
@@ -1687,6 +1713,11 @@ footer a {
 .trader-cell {
   width: 100%;
   white-space: normal;
+}
+
+.trader-name {
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .trader-cell strong {
@@ -1956,6 +1987,7 @@ dialog .search {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .edge-pill {
@@ -2077,8 +2109,7 @@ dialog .search {
 
 .equity-svg {
   width: 100%;
-  height: 164px;
-  cursor: crosshair;
+  height: 168px;
   overflow: visible;
 }
 
@@ -2192,7 +2223,8 @@ dialog .search {
 }
 
 .fee-chart-head {
-  align-items: center;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .fee-chart-controls {
@@ -2200,9 +2232,10 @@ dialog .search {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  max-width: 100%;
 }
 
-.fee-readout {
+.fee-chart-head .fee-readout {
   font-size: 14px;
   line-height: 20px;
 }
@@ -2230,6 +2263,21 @@ dialog .search {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.wallet-modal .segments {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.wallet-modal .segments button {
+  white-space: nowrap;
+  flex: auto;
+}
+
+.ledger-more {
+  margin: 12px auto;
 }
 
 .live-day-tag {
@@ -2491,7 +2539,6 @@ dialog .search {
   border-radius: 8px;
   padding: 8px 12px;
   margin-bottom: 12px;
-  cursor: crosshair;
 }
 
 .depth-chart svg {
@@ -2990,6 +3037,9 @@ dialog .search {
   .toolbar .search {
     width: 100%;
   }
+  .toolbar.traders-bar {
+    display: flex;
+  }
   .controls {
     display: contents;
   }
@@ -3120,6 +3170,34 @@ dialog .search {
 }
 
 @media (max-width: 600px) {
+  .view-stack .toolbar {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .view-stack .tools {
+    justify-content: space-between;
+  }
+  .trader-search-wrap {
+    min-width: 0;
+  }
+  .traders-filters .segments {
+    flex: auto;
+  }
+  .traders-filters .segments button {
+    flex: auto;
+  }
+  .traders-table :is(th, td) {
+    padding: 0 6px;
+  }
+  .trader-cell {
+    overflow-wrap: anywhere;
+    min-width: 110px;
+  }
+  .traders-table .action-col,
+  .traders-table th[aria-label="Inspect"] {
+    display: none;
+  }
   :root {
     --pad: 16px;
   }
@@ -3314,6 +3392,13 @@ dialog .search {
 }
 
 @media (max-width: 400px) {
+  .fee-chart-controls .segments {
+    width: 100%;
+  }
+  .fee-chart-controls .segments button {
+    padding: 0 4px;
+    min-width: max-content;
+  }
   .brand {
     font-size: 15px;
   }

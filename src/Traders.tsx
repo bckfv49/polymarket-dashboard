@@ -48,6 +48,7 @@ export function TradersView({
   const [category, setCategory] = useState<LeaderboardCategory>("OVERALL");
   const [sortBy, setSortBy] = useState<LeaderboardSort>("PNL");
   const [queryInput, setQueryInput] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [walletError, setWalletError] = useState("");
 
   const board = useLeaderboard(
@@ -90,7 +91,8 @@ export function TradersView({
 
   const trimmed = queryInput.trim();
   const isAddress = walletRe.test(trimmed);
-  const showDropdown = !sample && trimmed.length >= 2 && !isAddress;
+  const showDropdown =
+    searchOpen && !sample && trimmed.length >= 2 && !isAddress;
 
   function submitLookup(e: React.FormEvent) {
     e.preventDefault();
@@ -206,7 +208,13 @@ export function TradersView({
       )}
 
       <div className="toolbar traders-bar">
-        <div className="trader-search-wrap">
+        <div
+          className="trader-search-wrap"
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget))
+              setSearchOpen(false);
+          }}
+        >
           <form className="wallet-lookup" onSubmit={submitLookup}>
             <div className="search wallet-search">
               <Search />
@@ -214,7 +222,17 @@ export function TradersView({
                 aria-label="Search trader by username or 0x wallet"
                 placeholder="Search trader username or paste 0x… wallet"
                 value={queryInput}
+                maxLength={60}
+                onFocus={() => setSearchOpen(true)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setSearchOpen(false);
+                    setWalletError("");
+                  }
+                }}
                 onChange={(e) => {
+                  setSearchOpen(true);
                   setQueryInput(e.target.value);
                   if (walletError) setWalletError("");
                 }}
@@ -258,6 +276,7 @@ export function TradersView({
               ) : (
                 profileSearch.data.map((hit) => (
                   <button
+                    onMouseDown={(e) => e.preventDefault()}
                     key={hit.wallet}
                     role="option"
                     onClick={() => {
@@ -369,7 +388,12 @@ export function TradersView({
                     <td className="mono muted">{row.rank}</td>
                     <td className="trader-cell">
                       <div>
-                        <strong>{row.name}</strong>
+                        <button
+                          className="trader-name"
+                          aria-label={"Inspect " + row.name}
+                        >
+                          <strong>{row.name}</strong>
+                        </button>
                         <small className="mono">
                           {shortWallet(row.wallet)}
                           {row.xUsername ? " · @" + row.xUsername : ""}
@@ -455,7 +479,12 @@ export function TradersView({
                     <td className="mono muted">{row.rank}</td>
                     <td className="trader-cell">
                       <div>
-                        <strong>{row.name}</strong>
+                        <button
+                          className="trader-name"
+                          aria-label={"Inspect " + row.name}
+                        >
+                          <strong>{row.name}</strong>
+                        </button>
                         <small>
                           {row.eventTitle || shortWallet(row.wallet)}
                           {row.resolvedAt

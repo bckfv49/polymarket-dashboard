@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Box,
@@ -280,7 +280,11 @@ export function CommandPalette({
     setCursor(0);
   }, [term]);
 
-  const activeIdx = Math.min(cursor, Math.max(0, items.length - 1));
+  const activeIdx = Math.max(0, Math.min(cursor, items.length - 1));
+  const selected = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    selected.current?.scrollIntoView({ block: "nearest" });
+  }, [activeIdx, items[activeIdx]?.id]);
 
   return (
     <Modal label="Command palette" close={close}>
@@ -296,10 +300,10 @@ export function CommandPalette({
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setCursor((i) => Math.min(items.length - 1, i + 1));
+                setCursor(Math.min(items.length - 1, activeIdx + 1));
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
-                setCursor((i) => Math.max(0, i - 1));
+                setCursor(Math.max(0, activeIdx - 1));
               } else if (
                 e.key === "Enter" &&
                 items[activeIdx] &&
@@ -316,10 +320,11 @@ export function CommandPalette({
           {items.map((item, idx) => (
             <button
               key={item.id}
+              ref={idx === activeIdx ? selected : undefined}
               role="option"
               aria-selected={idx === activeIdx}
               className={idx === activeIdx ? "active-option" : ""}
-              onMouseEnter={() => setCursor(idx)}
+              onMouseMove={() => setCursor(idx)}
               onClick={item.run}
             >
               {item.icon}

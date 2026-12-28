@@ -392,3 +392,79 @@ test("Worker serves trader profile search, biggest winners and full wallet dossi
   assert.equal(prof.payouts[0].type, "YIELD");
   assert.equal(prof.equityCurve.at(-1).rewardIncome, 300);
 });
+
+test("partial wallet responses mark missing feeds and use portfolio value for paged positions", async (t) => {
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: { all_time_pnl: { economic_pnl: 25, fees_paid: -5 } },
+      });
+    if (url.pathname === "/v2/positions")
+      return Response.json({ data: [], pagination: { has_more: true } });
+    if (url.pathname === "/v2/value")
+      return Response.json({ data: { value: 9000 } });
+    if (url.hostname.includes("publicnode") || url.hostname.includes("drpc"))
+      return Response.json([
+        { id: 1, result: "0x0" },
+        { id: 2, error: {} },
+      ]);
+    return new Response(null, { status: 503 });
+  });
+  const result = await api(
+    new URL(
+      "https://example.org/api/markets/wallet/0x" + "6".repeat(40) + "/profile",
+    ),
+    {},
+  );
+  assert.equal(result.status, 200);
+  const profile = await result.json();
+  assert.equal(profile.balances, null);
+  assert.equal(profile.openValue, 9000);
+  assert.equal(profile.openTruncated, true);
+  assert.equal(profile.closedTruncated, true);
+  assert.equal(profile.cashflowSummary.unavailable, true);
+  assert.equal(profile.payoutsUnavailable, true);
+  assert.equal(profile.historyUnavailable, true);
+  assert.equal(profile.attribution.economicPnl, 25);
+});
+
+test("missing wallet stats trigger the positions fallback", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: null }));
+  const result = await api(
+    new URL(
+      "https://example.org/api/markets/wallet/0x" + "7".repeat(40) + "/profile",
+    ),
+    {},
+  );
+  assert.equal(result.status, 502);
+});
+
+test("wallet retries can recover missing history immediately", async (t) => {
+  let attempt = 0;
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: { all_time_pnl: { economic_pnl: 12, fees_paid: -1 } },
+      });
+    if (url.pathname === "/v2/user-pnl")
+      return ++attempt === 1
+        ? new Response(null, { status: 503 })
+        : Response.json({
+            data: {
+              points: [{ timestamp: 1234, economic_pnl: 12, fees_paid: -1 }],
+            },
+          });
+    if (url.hostname.includes("publicnode"))
+      return Response.json([1, 2, 3].map((id) => ({ id, result: "0x0" })));
+    return Response.json({ data: [] });
+  });
+  const url = new URL(
+    "https://example.org/api/markets/wallet/0x" + "8".repeat(40) + "/profile",
+  );
+  assert.ok((await (await api(url, {})).json()).historyUnavailable);
+  assert.equal((await (await api(url, {})).json()).equityCurve.length, 1);
+  assert.equal((await (await api(url, {})).json()).equityCurve.length, 1);
+  assert.equal(attempt, 2);
+});

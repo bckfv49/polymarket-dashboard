@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 test.beforeEach(async ({ page }) => {
@@ -198,9 +198,12 @@ test("command palette, odds format toggle, presets and Kelly calculator work", a
   await expect(detail.getByText("Half Kelly (balanced)")).toBeVisible();
 });
 
-test("flow tape, traders leaderboard, wallet inspector and depth simulator render live feeds", async ({
-  page,
-}) => {
+async function mockLiveFeeds(
+  page: Page,
+  days = 0,
+  profile = {},
+  streaming = false,
+) {
   const wallet = "0x3333333333333333333333333333333333333333";
   const demo = await (
     await page.request.get("/api/markets?sample=true")
@@ -209,7 +212,16 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path === "/api/markets")
-      return route.fulfill({ json: { ...demo, source: "live" } });
+      return route.fulfill({
+        json: {
+          ...demo,
+          markets: demo.markets.map((m: { id: string }) => ({
+            ...m,
+            token: streaming ? m.id : null,
+          })),
+          source: "live",
+        },
+      });
     if (path === "/api/markets/flow")
       return route.fulfill({
         json: [
@@ -296,7 +308,7 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
             realizedLpPnl: 450,
             unrealizedPnl: 5000,
             tradePnl: 96000,
-            feesPaid: -4000,
+            feesPaid: days ? -((days * (days + 1)) / 2 + 0.03) : -4000,
             feesGross: -4500,
             feesRefunded: 500,
             makerRebate: 2500,
@@ -354,40 +366,52 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
             },
           ],
           payoutsTruncated: false,
-          equityCurve: [
-            {
-              timestamp: Math.floor(demo.timestamp / 86400) * 86400 - 86400,
-              economicPnl: 40000,
-              realizedPnl: 38000,
-              unrealizedPnl: 2000,
-              feesPaid: -1500,
-              feesGross: -1700,
-              feesRefunded: 200,
-              makerRebate: 1000,
-              takerRebate: 200,
-              rewardIncome: 500,
-              yieldIncome: 30,
-              walletIncome: 1730,
-              volumeUsdc: 120000,
-              tradeCount: 90,
-            },
-            {
-              timestamp: Math.floor(demo.timestamp / 86400) * 86400,
-              economicPnl: 95000,
-              realizedPnl: 90000,
-              unrealizedPnl: 5000,
-              feesPaid: -4000,
-              feesGross: -4500,
-              feesRefunded: 500,
-              makerRebate: 2500,
-              takerRebate: 500,
-              rewardIncome: 1200,
-              yieldIncome: 80,
-              walletIncome: 4280,
-              volumeUsdc: 320000,
-              tradeCount: 240,
-            },
-          ],
+          equityCurve: days
+            ? Array.from({ length: days }, (_, i) => ({
+                timestamp: Date.UTC(2026, 0, i + 2) / 1000,
+                economicPnl: i + 1,
+                realizedPnl: i + 1,
+                unrealizedPnl: 0,
+                feesPaid: -(((i + 1) * (i + 2)) / 2),
+                walletIncome: 2 * (i + 1),
+                makerRebate: 2 * (i + 1),
+                volumeUsdc: 1000 * (i + 1),
+                tradeCount: i + 1,
+              }))
+            : [
+                {
+                  timestamp: Math.floor(demo.timestamp / 86400) * 86400 - 86400,
+                  economicPnl: 40000,
+                  realizedPnl: 38000,
+                  unrealizedPnl: 2000,
+                  feesPaid: -1500,
+                  feesGross: -1700,
+                  feesRefunded: 200,
+                  makerRebate: 1000,
+                  takerRebate: 200,
+                  rewardIncome: 500,
+                  yieldIncome: 30,
+                  walletIncome: 1730,
+                  volumeUsdc: 120000,
+                  tradeCount: 90,
+                },
+                {
+                  timestamp: Math.floor(demo.timestamp / 86400) * 86400,
+                  economicPnl: 95000,
+                  realizedPnl: 90000,
+                  unrealizedPnl: 5000,
+                  feesPaid: -4000,
+                  feesGross: -4500,
+                  feesRefunded: 500,
+                  makerRebate: 2500,
+                  takerRebate: 500,
+                  rewardIncome: 1200,
+                  yieldIncome: 80,
+                  walletIncome: 4280,
+                  volumeUsdc: 320000,
+                  tradeCount: 240,
+                },
+              ],
           openPositions: [
             {
               title: demo.markets[0].question,
@@ -426,6 +450,7 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
               lastEventAt: demo.timestamp - 86400 * 18,
             },
           ],
+          ...profile,
         },
       });
     if (path.startsWith("/api/markets/wallet/"))
@@ -474,7 +499,12 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
     if (path.endsWith("/history")) return route.fulfill({ json: [] });
     return route.fulfill({ json: [] });
   });
+}
 
+test("flow tape, traders leaderboard, wallet inspector and depth simulator render live feeds", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
   await page.goto("/");
   await page.getByRole("button", { name: "Market details" }).click();
   await expect(page.getByText("Slippage simulator")).toBeVisible();
@@ -508,4 +538,321 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
   await expect(walletDialog.getByText("0xabc123…")).toBeVisible();
   await walletDialog.getByRole("button", { name: /Open/ }).click();
   await expect(walletDialog.getByText("$2.2K").first()).toBeVisible();
+});
+
+async function openDossier(page: Page, days = 120, profile = {}) {
+  await mockLiveFeeds(page, days, profile);
+  await page.goto("/");
+  await page.locator("nav").getByRole("button", { name: "Traders" }).click();
+  await page.getByText("SharpFlow", { exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Wallet positions" });
+  await expect(dialog.getByText("Fees & Rewards")).toBeVisible();
+  return dialog;
+}
+
+test("fee readout follows the actual bar across chart windows and widths", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 980 });
+  const dialog = await openDossier(page);
+  await dialog.getByText("Fees & Rewards").click();
+  const chart = dialog.locator(".fee-svg");
+  const controls = dialog.getByRole("group", { name: "Fee chart window" });
+  const head = dialog.locator(".fee-chart-head");
+  for (const [label, count] of [
+    ["30D", 30],
+    ["14D", 14],
+    ["90D", 90],
+    ["All", 120],
+  ] as const) {
+    await controls.getByText(label, { exact: true }).click();
+    const bars = chart.locator("rect");
+    await expect(bars).toHaveCount(count);
+    await bars.last().hover();
+    await expect(head).toContainText("Apr 30, 2026");
+    await expect(head).toContainText("−$120.00");
+    await bars.first().hover();
+    await expect(head).toContainText("−$" + (121 - count) + ".00");
+  }
+  await controls.getByText("30D").click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await chart.locator("rect").nth(28).hover();
+  await expect(head).toContainText("Apr 29, 2026");
+  await dialog.getByText("vs Incentives").click();
+  await chart.locator("g").nth(28).locator("rect").first().hover();
+  await expect(head).toContainText("−$119.00");
+  await expect(head).toContainText("+$2.00");
+});
+
+test("fee chart controls do not select text and still support keyboard focus", async ({
+  page,
+}) => {
+  const dialog = await openDossier(page);
+  await dialog.getByText("Fees & Rewards").click();
+  const windowControls = dialog.getByRole("group", {
+    name: "Fee chart window",
+  });
+  const button = windowControls.getByText("14D");
+  await button.dblclick();
+  await expect(button).toHaveCSS("cursor", "pointer");
+  await expect(button).toHaveCSS("user-select", "none");
+  await expect(dialog.locator(".fee-svg text").first()).toHaveCSS(
+    "user-select",
+    "none",
+  );
+  await page.keyboard.press("Tab");
+  await expect(windowControls.getByText("30D")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(windowControls.getByText("30D")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+test("PnL chart tracks the final point before the price labels", async ({
+  page,
+}) => {
+  const dialog = await openDossier(page);
+  await dialog.locator(".equity-svg circle").hover();
+  await expect(dialog.locator(".dossier-chart-head")).toContainText(
+    "May 1, 2026",
+  );
+});
+
+test.describe("touchscreen dossier", () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 844 } });
+  test("a tap keeps the chosen fee day and keyboard navigation reaches each end", async ({
+    page,
+  }) => {
+    const dialog = await openDossier(page);
+    await dialog.getByText("Fees & Rewards").click();
+    const chart = dialog.locator(".fee-svg");
+    const head = dialog.locator(".fee-chart-head");
+    await chart.locator("rect").nth(9).tap();
+    await expect(head).toContainText("Apr 10, 2026");
+    await chart.press("ArrowRight");
+    await expect(head).toContainText("Apr 11, 2026");
+    await chart.press("Home");
+    await expect(head).toContainText("Apr 1, 2026");
+    await chart.press("End");
+    await expect(head).toContainText("Apr 30, 2026");
+    await dialog.getByText("Cumulative").click();
+    await expect(chart.locator("circle")).toHaveCount(2);
+    await dialog.getByRole("button", { name: /On-chain payouts/ }).click();
+    await expect
+      .poll(() => dialog.evaluate((el) => el.scrollWidth - el.clientWidth))
+      .toBe(0);
+  });
+});
+
+test("a one-day chart shows cumulative points and the audit reports cents", async ({
+  page,
+}) => {
+  const dialog = await openDossier(page, 1);
+  await dialog.getByText("Fees & Rewards").click();
+  await dialog.getByText("Cumulative").click();
+  await expect(dialog.locator(".fee-svg circle")).toHaveCount(2);
+  await expect(dialog.getByText("$0.03 diff vs all-time")).toBeVisible();
+});
+
+test("payout and deposit exports honor their active filters", async ({
+  page,
+}) => {
+  const dialog = await openDossier(page);
+  async function exportRows() {
+    const download = page.waitForEvent("download");
+    await dialog.getByText("Export CSV").click();
+    return readFileSync(await (await download).path(), "utf8").split("\r\n");
+  }
+  await dialog.getByText("Fees & Rewards").click();
+  await dialog.getByText(/On-chain payouts/).click();
+  await dialog.getByText("Maker (1)").click();
+  const payouts = await exportRows();
+  expect(payouts).toHaveLength(2);
+  expect(payouts[1]).toContain("MAKER_REBATE");
+  await dialog
+    .locator(".dossier-tabs")
+    .getByText(/Deposits/)
+    .click();
+  await dialog.getByText(/Withdrawals \(/).click();
+  const deposits = await exportRows();
+  expect(deposits).toHaveLength(2);
+  expect(deposits[1]).toContain("WITHDRAWAL");
+});
+
+test("failed data feeds never masquerade as zero balances or verified fee history", async ({
+  page,
+}) => {
+  const dialog = await openDossier(page, 0, {
+    partial: true,
+    historyUnavailable: true,
+    equityCurve: [],
+    balances: null,
+    openTruncated: true,
+    openValue: 8500,
+    closedTruncated: true,
+    payoutsUnavailable: true,
+    payouts: [],
+  });
+  await expect(dialog.getByText("Open value")).toBeVisible();
+  await expect(dialog.getByText("$8.5K", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Recent win rate")).toBeVisible();
+  await dialog.getByText("Fees & Rewards").click();
+  await expect(dialog.getByText("Daily history unavailable")).toBeVisible();
+  await expect(dialog.getByText(/diff vs all-time/)).toHaveCount(0);
+  await dialog.getByRole("button", { name: /On-chain payouts/ }).click();
+  await expect(dialog.getByText("Payout history unavailable")).toBeVisible();
+});
+
+test("book deltas update quotes and depth together, including removals and disconnect", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page, 0, {}, true);
+  let stream: import("@playwright/test").WebSocketRoute | undefined;
+  await page.routeWebSocket(/\/ws\/market/, (socket) => {
+    socket.onMessage((message) => {
+      if (message === "PING") return;
+      stream = socket;
+      socket.send(
+        JSON.stringify({
+          event_type: "book",
+          bids: [{ price: "0.51", size: "500" }],
+          asks: [{ price: "0.62", size: "400" }],
+        }),
+      );
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Market details" }).click();
+  const depth = page.locator("dialog .depth");
+  await expect(depth.getByText("51¢")).toBeVisible();
+  await expect(page.locator(".depth-chart path[stroke]").first()).toBeVisible();
+  stream!.send(
+    JSON.stringify({
+      event_type: "price_change",
+      price_changes: [
+        {
+          side: "BUY",
+          price: "0.53",
+          size: "750",
+          best_bid: "0.53",
+          best_ask: "0.62",
+        },
+        {
+          side: "SELL",
+          price: "0.62",
+          size: "0",
+          best_bid: "0.53",
+          best_ask: "1",
+        },
+      ],
+    }),
+  );
+  await expect(depth.getByText("53¢")).toBeVisible();
+  await expect(depth.getByText("62¢")).toHaveCount(0);
+  await expect(depth.getByText("55¢")).toHaveCount(0);
+  await expect(
+    page.getByText("One or both sides empty", { exact: false }),
+  ).toBeVisible();
+  await stream!.close();
+  await expect(depth.getByText("55¢")).toBeVisible();
+});
+
+test("every loaded payout, daily fee and cashflow can be reached", async ({
+  page,
+}) => {
+  const events = Array.from({ length: 280 }, (_, i) => ({
+    timestamp: 1798416000 - i * 3600,
+    amount: 100,
+    txHash: i === 279 ? "0xlast0000" : "0x" + i,
+  }));
+  const dialog = await openDossier(page, 366, {
+    payouts: events.map((e) => ({ ...e, type: "REWARD" })),
+    cashflows: events.map((e) => ({ ...e, type: "DEPOSIT" })),
+  });
+  await dialog.getByText("Fees & Rewards").click();
+  const next = dialog.getByRole("button", { name: /Show more/ });
+  await expect(next).toBeVisible();
+  await next.click();
+  await expect(dialog.locator(".fee-ledger-table tbody tr")).toHaveCount(366);
+  await dialog.getByText(/On-chain payouts/).click();
+  await next.click();
+  await expect(dialog.getByText("0xlast00…")).toBeVisible();
+  await dialog
+    .locator(".dossier-tabs")
+    .getByText(/Deposits/)
+    .click();
+  await next.click();
+  await expect(dialog.getByText("0xlast00…")).toBeVisible();
+});
+
+test("keyboard navigation keeps highlighted commands visible and respects focused buttons", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 980, height: 600 });
+  await page.goto("/?sample=1");
+  await page.locator(".row-title").first().waitFor();
+  await page.keyboard.press("Control+k");
+  const input = page.getByLabel("Command palette search");
+  for (let i = 0; i < 12; i++) await input.press("ArrowDown");
+  await expect(
+    page.getByRole("dialog").getByRole("option", { selected: true }),
+  ).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("j");
+  await expect(page.locator(".row-focused")).toBeInViewport();
+  await page
+    .locator("nav")
+    .getByRole("button", { name: "Landscape" })
+    .press("Enter");
+  await expect(page.locator(".map-value")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("trader search works on a phone and Escape dismisses results", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto("/");
+  await page.locator("nav").getByRole("button", { name: "Traders" }).click();
+  const field = page.getByLabel("Search trader by username or 0x wallet");
+  const filters = page.getByLabel("Traders view");
+  const boxes = await Promise.all([field.boundingBox(), filters.boundingBox()]);
+  expect(boxes[0]!.y + boxes[0]!.height).toBeLessThanOrEqual(boxes[1]!.y);
+  await field.fill("Sharp");
+  const option = page.getByRole("option", { name: /SharpFlow/ });
+  await expect(option).toBeVisible();
+  await field.press("Escape");
+  await expect(option).toHaveCount(0);
+});
+
+test("the price low label clears its marker even on the last grid line", async ({
+  page,
+}) => {
+  const demo = await (
+    await page.request.get("/api/markets?sample=true")
+  ).json();
+  await page.route("**/api/markets/**/history**", (route) =>
+    route.fulfill({
+      json: [
+        [demo.timestamp - 7200, 0.6],
+        [demo.timestamp - 3600, 0.1],
+        [demo.timestamp, 0.35],
+      ],
+    }),
+  );
+  await page.goto("/?sample=1");
+  const extrema = page.locator(".chart .extrema");
+  await expect(extrema).toBeVisible();
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect
+      .poll(async () => {
+        const marker = await extrema.locator("circle").last().boundingBox();
+        const label = await extrema.locator("text").last().boundingBox();
+        return label!.y - marker!.y - marker!.height;
+      })
+      .toBeGreaterThan(0);
+  }
 });

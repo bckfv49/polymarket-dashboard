@@ -146,6 +146,7 @@ export interface CashflowSummary {
   avgDeposit: number;
   houseMoney: boolean;
   truncated: boolean;
+  unavailable?: boolean;
 }
 
 export interface EquityPoint {
@@ -186,6 +187,14 @@ export interface WalletProfile {
   cashflows: CashflowEvent[];
   payouts?: PayoutEvent[];
   payoutsTruncated?: boolean;
+  partial?: boolean;
+  payoutsUnavailable?: boolean;
+  historyUnavailable?: boolean;
+  openValue?: number | null;
+  openTruncated?: boolean;
+  openUnavailable?: boolean;
+  closedTruncated?: boolean;
+  closedUnavailable?: boolean;
   equityCurve: EquityPoint[];
   openPositions: WalletPosition[];
   closedPositions: WalletPosition[];
@@ -324,7 +333,7 @@ export function useWalletProfile(wallet: string | null) {
         signal,
       ),
     enabled: !!wallet,
-    staleTime: 45000,
+    staleTime: (query) => (query.state.data?.partial ? 0 : 45000),
   });
 }
 

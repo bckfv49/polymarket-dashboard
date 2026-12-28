@@ -78,8 +78,8 @@ function QuoteStrip({
       : ((prices.at(-1)! - low) / (high - low)) * 100;
   const cents = (p: number | null | undefined) =>
     p == null ? "—" : Number((p * 100).toFixed(2)) + "¢";
-  const rawBid = live?.bid ?? m.bid;
-  const rawAsk = live?.ask ?? m.ask;
+  const rawBid = live?.bids ? live.bid : m.bid;
+  const rawAsk = live?.asks ? live.ask : m.ask;
   const bid = rawBid && rawBid > 0 ? rawBid : null;
   const ask = rawAsk && rawAsk < 1 ? rawAsk : null;
 

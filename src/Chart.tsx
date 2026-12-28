@@ -1,4 +1,5 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { chartPointer } from "./chartPointer";
 import { useHistory } from "./api";
 import {
   clock,
@@ -137,11 +138,11 @@ export function Chart({
     const labels = ticks([...points, ...other].map((p) => p[1]));
     const height = width < 500 ? 216 : 256;
     const w = width - 64;
-    const h = height - 44;
+    const h = height - 56;
     const timeSpan = Math.max(1, end - start);
     const valSpan = Math.max(1e-6, labels.at(-1)! - labels[0]);
     const x = (t: number) => 2 + ((t - start) / timeSpan) * (w - 2);
-    const y = (p: number) => 12 + (1 - (p - labels[0]) / valSpan) * h;
+    const y = (p: number) => 16 + (1 - (p - labels[0]) / valSpan) * h;
     const buildLine = (data: Point[]) =>
       data
         .map(
@@ -156,7 +157,7 @@ export function Chart({
       "L" +
       x(last[0]).toFixed(2) +
       " " +
-      (h + 14) +
+      (h + 18) +
       "H" +
       x(first[0]).toFixed(2) +
       "Z";
@@ -300,14 +301,17 @@ export function Chart({
           );
         }
       }}
-      onPointerLeave={() => setCursor(undefined)}
-      onPointerMove={(e) => {
-        const left = e.currentTarget.getBoundingClientRect().left;
-        const t = start + ((end - start) * (e.clientX - left - 2)) / (w - 2);
-        setCursor(closest(points, t));
-      }}
     >
-      <svg width="100%" height={height} aria-hidden="true">
+      <svg
+        width="100%"
+        height={height}
+        aria-hidden="true"
+        {...chartPointer((px) => {
+          if (px === null) return setCursor(undefined);
+          const t = start + ((end - start) * (px - 2)) / (w - 2);
+          setCursor(closest(points, t));
+        })}
+      >
         <title>
           Last historical price · {date(last[0])} {clock(last[0])} UTC
         </title>
@@ -355,7 +359,7 @@ export function Chart({
             <circle cx={x(lo[0])} cy={y(lo[1])} r="2.5" fill="var(--down)" />
             <text
               x={Math.min(w - 28, Math.max(24, x(lo[0])))}
-              y={Math.min(h + 18, y(lo[1]) + 13)}
+              y={y(lo[1]) + 16}
               textAnchor="middle"
               className="extrema-label"
             >
@@ -393,7 +397,7 @@ export function Chart({
             x1={cx}
             x2={cx}
             y1={4}
-            y2={h + 16}
+            y2={h + 20}
             stroke="var(--muted)"
             strokeDasharray="2 3"
           />

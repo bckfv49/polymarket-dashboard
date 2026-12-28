@@ -540,8 +540,10 @@ export interface TraderAnalyticsInput {
     totalWithdrawn: number;
     netDeposited: number;
     houseMoney: boolean;
+    truncated?: boolean;
   };
   equityCurve: { timestamp: number; economicPnl: number }[];
+  openValue?: number | null;
   openPositions: {
     value: number;
     avgPrice: number;
@@ -587,7 +589,8 @@ export function analyzeTrader(
   input: TraderAnalyticsInput,
   nowSec = Date.now() / 1000,
 ): TraderAnalytics {
-  const openValue = input.openPositions.reduce((sum, p) => sum + p.value, 0);
+  const openValue =
+    input.openValue ?? input.openPositions.reduce((sum, p) => sum + p.value, 0);
   const cash = input.balances?.totalCash ?? 0;
   const totalEquity = openValue + cash;
   const cashSharePct =
@@ -605,7 +608,9 @@ export function analyzeTrader(
   } = input.attribution;
   const dep = input.cashflowSummary.totalDeposited;
   const cashOnCashRoiPct =
-    dep > 0 ? Number(((economicPnl / dep) * 100).toFixed(1)) : null;
+    dep > 0 && !input.cashflowSummary.truncated
+      ? Number(((economicPnl / dep) * 100).toFixed(1))
+      : null;
 
   // Closed position track record
   let wins = 0;
@@ -641,14 +646,15 @@ export function analyzeTrader(
     grossLoss > 0
       ? Number((grossWin / grossLoss).toFixed(2))
       : grossWin > 0
-        ? 9.99
+        ? Infinity
         : null;
   const payoffRatio =
     avgLoss > 0 ? Number((avgWin / avgLoss).toFixed(2)) : null;
 
   holdHours.sort((a, b) => a - b);
+  const mid = Math.floor(holdHours.length / 2);
   const medianHoldHours = holdHours.length
-    ? holdHours[Math.floor(holdHours.length / 2)]
+    ? (holdHours[mid] + holdHours[holdHours.length - 1 - mid]) / 2
     : null;
 
   // Entry price DNA across open + closed positions
@@ -1010,14 +1016,14 @@ export function buildDailyFeeStats(
     if (r.feesBurned > (peakBurnDay?.amount ?? 0)) {
       peakBurnDay = {
         dayTs: r.dayTs,
-        amount: Number(r.feesBurned.toFixed(2)),
+        amount: r.feesBurned,
         volumeUsdc: r.volumeUsdc,
       };
     }
     if (r.totalIncentives > (peakIncentiveDay?.amount ?? 0)) {
       peakIncentiveDay = {
         dayTs: r.dayTs,
-        amount: Number(r.totalIncentives.toFixed(2)),
+        amount: r.totalIncentives,
       };
     }
   }
@@ -1050,6 +1056,8 @@ export function buildDailyFeeStats(
       activeFeeDays > 0 ? Number((totalBurned / activeFeeDays).toFixed(2)) : 0,
     peakBurnDay,
     peakIncentiveDay,
-    reconciledDiffUsd: Number(Math.abs(sumBurned - totalBurned).toFixed(2)),
+    reconciledDiffUsd:
+      Math.abs(Math.round(sumBurned * 100) - Math.round(totalBurned * 100)) /
+      100,
   };
 }

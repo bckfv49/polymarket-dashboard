@@ -390,3 +390,44 @@ test("buildDailyFeeStats reconciles midnight snapshots, intraday updates, refund
   assert.equal(stats.peakBurnDay?.amount, 500);
   assert.equal(stats.reconciledDiffUsd, 0);
 });
+
+test("median hold uses both middle values and unbounded profit factor isn't capped", () => {
+  const trader = analyzeTrader({
+    joinDate: null,
+    takerTierName: "",
+    attribution: {
+      economicPnl: 10,
+      feesPaid: 0,
+      makerRebate: 0,
+      walletIncome: 0,
+      volumeUsdc: 100,
+      tradeCount: 2,
+    },
+    balances: null,
+    cashflowSummary: {
+      totalDeposited: 100,
+      totalWithdrawn: 0,
+      netDeposited: 100,
+      houseMoney: false,
+      truncated: true,
+    },
+    openPositions: [],
+    equityCurve: [],
+    closedPositions: [
+      { avgPrice: 0.5, pnl: 5, firstEntryAt: 1000, lastEventAt: 4600 },
+      { avgPrice: 0.5, pnl: 5, firstEntryAt: 1000, lastEventAt: 11800 },
+    ],
+  });
+  assert.equal(trader.medianHoldHours, 2);
+  assert.equal(trader.profitFactor, Infinity);
+  assert.equal(trader.cashOnCashRoiPct, null);
+});
+
+test("daily fee peak compares source amounts before rounding to cents", () => {
+  const zero = { economicPnl: 0, walletIncome: 0, volumeUsdc: 0 };
+  const stats = buildDailyFeeStats([
+    { ...zero, timestamp: day * 2, feesPaid: -10.004 },
+    { ...zero, timestamp: day * 3, feesPaid: -20.005 },
+  ]);
+  assert.equal(stats.peakBurnDay?.dayTs, day);
+});

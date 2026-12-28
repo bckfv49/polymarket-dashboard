@@ -144,7 +144,9 @@ function put(key, value, ttl) {
 async function cached(key, ttl, load) {
   const hit = memory.get(key);
   if (hit && Date.now() < hit.until) return hit.value;
-  return put(key, await load(), ttl);
+  const value = await load();
+  if (key.startsWith("profile:") && value.partial) return value;
+  return put(key, value, ttl);
 }
 function ranked(rows) {
   const unique = new Map();
@@ -569,9 +571,9 @@ async function fetchPolygonCash(address, signal) {
       const byId = new Map(items.map((x) => [x?.id, x?.result]));
       const vals = [1, 2, 3].map((id) => {
         const raw = byId.get(id);
-        return typeof raw === "string" && raw.startsWith("0x") && raw.length > 2
-          ? Number(BigInt(raw)) / 1e6
-          : 0;
+        if (typeof raw !== "string" || !/^0x[0-9a-f]+$/i.test(raw))
+          throw Error("Missing balance in RPC batch");
+        return Number(BigInt(raw)) / 1e6;
       });
       return {
         pusd: Number(vals[0].toFixed(2)),
@@ -599,7 +601,8 @@ async function fetchCashflows(address, signal) {
     };
     if (cursor) params.cursor = cursor;
     const body = await remote(data + "/activity", params, signal);
-    for (const row of list(body?.data)) {
+    if (!Array.isArray(body?.data)) throw Error("Invalid activity response");
+    for (const row of body.data) {
       const type = String(row?.type || "");
       const amount = num(row?.usdc_size) ?? num(row?.size);
       const timestamp = num(row?.timestamp);
@@ -617,7 +620,11 @@ async function fetchCashflows(address, signal) {
       }
     }
     const pag = body?.pagination;
-    if (pag?.has_more && pag?.next_cursor) {
+    if (pag?.has_more) {
+      if (!pag.next_cursor) {
+        truncated = true;
+        break;
+      }
       if (page === 2) truncated = true;
       cursor = String(pag.next_cursor);
     } else {
@@ -647,7 +654,8 @@ async function fetchPayouts(address, signal) {
     };
     if (cursor) params.cursor = cursor;
     const body = await remote(data + "/activity", params, signal);
-    for (const row of list(body?.data)) {
+    if (!Array.isArray(body?.data)) throw Error("Invalid activity response");
+    for (const row of body.data) {
       const type = String(row?.type || "");
       const amount = num(row?.usdc_size) ?? num(row?.size);
       const timestamp = num(row?.timestamp);
@@ -661,7 +669,11 @@ async function fetchPayouts(address, signal) {
       }
     }
     const pag = body?.pagination;
-    if (pag?.has_more && pag?.next_cursor) {
+    if (pag?.has_more) {
+      if (!pag.next_cursor) {
+        truncated = true;
+        break;
+      }
       if (page === 1) truncated = true;
       cursor = String(pag.next_cursor);
     } else {
@@ -685,17 +697,17 @@ async function fetchWalletProfile(address, signal) {
     balances,
   ] = await Promise.all([
     remote(gamma + "/public-profile", { address }, signal).catch(() => ({})),
-    remote(data + "/user-stats", { user: address }, signal).catch(() => ({})),
+    remote(data + "/user-stats", { user: address }, signal),
     remote(
       data + "/user-pnl",
       { user: address, interval: "all", fidelity: "1d" },
       signal,
-    ).catch(() => ({})),
+    ).catch(() => null),
     remote(
       data + "/positions",
       { user: address, status: "OPEN", limit: 100 },
       signal,
-    ).catch(() => ({ data: [] })),
+    ).catch(() => null),
     remote(
       data + "/positions",
       {
@@ -706,7 +718,7 @@ async function fetchWalletProfile(address, signal) {
         limit: 100,
       },
       signal,
-    ).catch(() => ({ data: [] })),
+    ).catch(() => null),
     remote(
       data + "/positions",
       {
@@ -717,32 +729,25 @@ async function fetchWalletProfile(address, signal) {
         limit: 100,
       },
       signal,
-    ).catch(() => ({ data: [] })),
-    fetchCashflows(address, signal).catch(() => ({
-      events: [],
-      truncated: false,
-    })),
-    fetchPayouts(address, signal).catch(() => ({
-      events: [],
-      truncated: false,
-    })),
+    ).catch(() => null),
+    fetchCashflows(address, signal).catch(() => null),
+    fetchPayouts(address, signal).catch(() => null),
     fetchPolygonCash(address, signal).catch(() => null),
   ]);
 
   const pub = pubRes && typeof pubRes === "object" ? pubRes : {};
-  const st =
-    statsRes?.data && typeof statsRes.data === "object" ? statsRes.data : {};
-  const allPnl =
-    st.all_time_pnl && typeof st.all_time_pnl === "object"
-      ? st.all_time_pnl
-      : {};
+  const st = statsRes?.data;
+  const allPnl = st?.all_time_pnl;
+  if (num(allPnl?.economic_pnl) === null || num(allPnl?.fees_paid) === null)
+    throw Error("Missing all-time wallet stats");
 
-  const equityCurve = list(pnlRes?.data?.points)
+  const rawPoints = pnlRes?.data?.points;
+  const equityCurve = list(rawPoints)
     .map((pt) => {
       const ts = num(pt?.timestamp);
       const econ = num(pt?.economic_pnl);
-      if (!(ts > 0) || econ === null) return null;
-      const feesPaidVal = num(pt?.fees_paid) ?? 0;
+      const feesPaidVal = num(pt?.fees_paid);
+      if (!(ts > 0) || econ === null || feesPaidVal === null) return null;
       const feesGrossVal = num(pt?.fees);
       return {
         timestamp: Math.trunc(ts),
@@ -765,7 +770,9 @@ async function fetchWalletProfile(address, signal) {
     .filter(Boolean)
     .sort((a, b) => a.timestamp - b.timestamp);
 
-  const cashflows = cfRes.events;
+  const historyUnavailable =
+    !Array.isArray(rawPoints) || equityCurve.length !== rawPoints.length;
+  const cashflows = cfRes?.events ?? [];
   const deps = cashflows.filter((e) => e.type === "DEPOSIT");
   const wds = cashflows.filter((e) => e.type === "WITHDRAWAL");
   const totalDeposited = Number(
@@ -776,23 +783,28 @@ async function fetchWalletProfile(address, signal) {
   );
   const netDeposited = Number((totalDeposited - totalWithdrawn).toFixed(2));
 
-  let openPositions = [];
-  try {
-    openPositions = normalizePositions(openRes, false);
-  } catch {
-    openPositions = [];
+  const openUnavailable = !Array.isArray(openRes?.data);
+  const openTruncated = Boolean(openRes?.pagination?.has_more);
+  const openPositions = openUnavailable ? [] : normalizePositions(openRes);
+  let openValue = null;
+  if (openTruncated || openUnavailable) {
+    const value = await remote(
+      data + "/value",
+      { user: address },
+      signal,
+    ).catch(() => null);
+    openValue = num(value?.data?.value);
   }
   const mergedClosed = new Map();
-  for (const batch of [closedRes, redeemRes]) {
-    try {
-      for (const item of normalizePositions(batch, true)) {
-        const key = `${item.conditionId}:${item.outcome}`;
-        if (!mergedClosed.has(key)) mergedClosed.set(key, item);
-      }
-    } catch {
-      /* Ignore malformed batch */
+  const closedBatches = [closedRes, redeemRes];
+  for (const batch of closedBatches) {
+    if (!Array.isArray(batch?.data)) continue;
+    for (const item of normalizePositions(batch, true)) {
+      const key = `${item.conditionId}:${item.outcome}`;
+      if (!mergedClosed.has(key)) mergedClosed.set(key, item);
     }
   }
+  signal?.throwIfAborted();
   const closedPositions = [...mergedClosed.values()]
     .sort(
       (a, b) =>
@@ -800,6 +812,7 @@ async function fetchWalletProfile(address, signal) {
     )
     .slice(0, 150);
 
+  const closedUnavailable = closedBatches.some((b) => !Array.isArray(b?.data));
   const createdSec = Date.parse(pub.createdAt);
   const joinDate =
     Math.trunc(num(st.join_date) ?? 0) ||
@@ -869,13 +882,31 @@ async function fetchWalletProfile(address, signal) {
       avgDeposit: deps.length
         ? Number((totalDeposited / deps.length).toFixed(2))
         : 0,
-      houseMoney: deps.length > 0 && netDeposited < 0,
-      truncated: cfRes.truncated,
+      houseMoney: deps.length > 0 && netDeposited < 0 && !cfRes?.truncated,
+      truncated: cfRes?.truncated ?? false,
+      unavailable: !cfRes,
     },
     cashflows,
-    payouts: payoutRes.events,
-    payoutsTruncated: payoutRes.truncated,
-    equityCurve,
+    payouts: payoutRes?.events ?? [],
+    payoutsTruncated: payoutRes?.truncated ?? false,
+    partial:
+      !payoutRes ||
+      !cfRes ||
+      historyUnavailable ||
+      openUnavailable ||
+      closedUnavailable ||
+      !balances ||
+      (openTruncated && openValue === null),
+    payoutsUnavailable: !payoutRes,
+    historyUnavailable,
+    equityCurve: historyUnavailable ? [] : equityCurve,
+    openValue,
+    openUnavailable,
+    openTruncated,
+    closedUnavailable,
+    closedTruncated:
+      closedBatches.some((b) => b?.pagination?.has_more) ||
+      mergedClosed.size > 150,
     openPositions,
     closedPositions,
   };

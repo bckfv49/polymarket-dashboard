@@ -458,3 +458,50 @@ def test_profile_search_winners_and_wallet_dossier(monkeypatch):
         assert prof["payouts"][0]["type"] == "MAKER_REBATE"
         assert prof["equityCurve"][-1]["makerRebate"] == 500
         assert prof["equityCurve"][-1]["tradeCount"] == 64
+
+
+def test_wallet_does_not_invent_zero_balances_or_history_on_feed_failure():
+    def handle(request):
+        if request.url.path == "/v2/user-stats":
+            return httpx.Response(
+                200, json={"data": {"all_time_pnl": {"economic_pnl": 25, "fees_paid": -5}}}
+            )
+        if request.url.path == "/v2/positions":
+            return httpx.Response(200, json={"data": [], "pagination": {"has_more": True}})
+        if request.url.path == "/v2/value":
+            return httpx.Response(200, json={"data": {"value": 9000}})
+        if request.method == "POST":
+            return httpx.Response(200, json=[{"id": 1, "result": "0x0"}, {"id": 2, "error": {}}])
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        profile = polymarket.fetch_wallet_profile(client, "0x" + "6" * 40)
+        assert profile["balances"] is None
+        assert profile["openValue"] == 9000
+        assert profile["openTruncated"]
+        assert profile["closedTruncated"]
+        assert profile["cashflowSummary"]["unavailable"]
+        assert profile["payoutsUnavailable"]
+        assert profile["historyUnavailable"]
+        assert profile["attribution"]["economicPnl"] == 25
+
+
+def test_wallet_rejects_missing_all_time_stats(monkeypatch):
+    def handle(request):
+        return httpx.Response(200, json={"data": None})
+
+    monkeypatch.setattr(
+        polymarket, "make_client", lambda: httpx.Client(transport=httpx.MockTransport(handle))
+    )
+    with TestClient(app) as client:
+        assert client.get("/api/markets/wallet/0x" + "7" * 40 + "/profile").status_code == 502
+
+
+def test_retry_can_replace_incomplete_profile_immediately():
+    with httpx.Client() as client:
+        feed = Feed(client)
+        first = {"partial": True, "equityCurve": []}
+        second = {"partial": False, "equityCurve": [{"timestamp": 1}]}
+        assert feed.cached("profile", "a", lambda *_: first) == first
+        assert feed.cached("profile", "a", lambda *_: second) == second
+        assert feed.cached("profile", "a", lambda *_: first) == second

@@ -590,11 +590,9 @@ def fetch_polygon_cash(client: httpx.Client, address: str) -> dict | None:
             vals = []
             for idx in (1, 2, 3):
                 raw = by_id.get(idx)
-                vals.append(
-                    int(raw, 16) / 1e6
-                    if isinstance(raw, str) and raw.startswith("0x") and len(raw) > 2
-                    else 0.0
-                )
+                if not isinstance(raw, str) or not re.fullmatch(r"0x[0-9a-fA-F]+", raw):
+                    raise ValueError("Missing balance in RPC batch")
+                vals.append(int(raw, 16) / 1e6)
             return {
                 "pusd": round(vals[0], 2),
                 "usdce": round(vals[1], 2),
@@ -623,7 +621,7 @@ def _fetch_cashflows(client: httpx.Client, address: str) -> tuple[list[dict], bo
         res.raise_for_status()
         body = res.json()
         if not isinstance(body, dict) or not isinstance(body.get("data"), list):
-            break
+            raise ValueError("Unexpected activity response")
         for row in body["data"]:
             if not isinstance(row, dict):
                 continue
@@ -640,7 +638,10 @@ def _fetch_cashflows(client: httpx.Client, address: str) -> tuple[list[dict], bo
                     }
                 )
         pag = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
-        if pag.get("has_more") and pag.get("next_cursor"):
+        if pag.get("has_more"):
+            if not pag.get("next_cursor"):
+                truncated = True
+                break
             if page == 2:
                 truncated = True
             cursor = str(pag["next_cursor"])
@@ -667,7 +668,7 @@ def _fetch_payouts(client: httpx.Client, address: str) -> tuple[list[dict], bool
         res.raise_for_status()
         body = res.json()
         if not isinstance(body, dict) or not isinstance(body.get("data"), list):
-            break
+            raise ValueError("Unexpected activity response")
         for row in body["data"]:
             if not isinstance(row, dict):
                 continue
@@ -684,7 +685,10 @@ def _fetch_payouts(client: httpx.Client, address: str) -> tuple[list[dict], bool
                     }
                 )
         pag = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
-        if pag.get("has_more") and pag.get("next_cursor"):
+        if pag.get("has_more"):
+            if not pag.get("next_cursor"):
+                truncated = True
+                break
             if page == 1:
                 truncated = True
             cursor = str(pag["next_cursor"])
@@ -740,35 +744,45 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         f_pay = pool.submit(_fetch_payouts, client, address)
         f_cash = pool.submit(fetch_polygon_cash, client, address)
 
-        def safe(fut, default):
+        def safe(fut):
             try:
                 return fut.result()
-            except Exception:
-                return default
+            except (httpx.HTTPError, ValueError):
+                return None
 
-        pub = safe(f_pub, {})
-        stats_raw = safe(f_stats, {})
-        pnl_raw = safe(f_pnl, {})
-        open_raw = safe(f_open, {"data": []})
-        closed_raw = safe(f_closed, {"data": []})
-        redeem_raw = safe(f_redeem, {"data": []})
-        cashflows, cf_truncated = safe(f_cf, ([], False))
-        payouts, payouts_truncated = safe(f_pay, ([], False))
-        balances = safe(f_cash, None)
+        pub = safe(f_pub)
+        stats_raw = f_stats.result()
+        pnl_raw = safe(f_pnl)
+        open_raw = safe(f_open)
+        closed_raw = safe(f_closed)
+        redeem_raw = safe(f_redeem)
+        cf = safe(f_cf)
+        pay = safe(f_pay)
+        balances = safe(f_cash)
 
+    cashflows, cf_truncated = cf or ([], False)
+    payouts, payouts_truncated = pay or ([], False)
     pub_dict = pub if isinstance(pub, dict) else {}
-    st = stats_raw.get("data", {}) if isinstance(stats_raw, dict) else {}
-    all_pnl = st.get("all_time_pnl", {}) if isinstance(st.get("all_time_pnl"), dict) else {}
+    st = stats_raw.get("data") if isinstance(stats_raw, dict) else None
+    all_pnl = st.get("all_time_pnl") if isinstance(st, dict) else None
+    if (
+        not isinstance(all_pnl, dict)
+        or number(all_pnl.get("economic_pnl")) is None
+        or number(all_pnl.get("fees_paid")) is None
+    ):
+        raise ValueError("Missing all-time wallet stats")
 
     points = []
-    if isinstance(pnl_raw, dict) and isinstance(pnl_raw.get("data"), dict):
-        for pt in array(pnl_raw["data"].get("points")):
+    history = pnl_raw.get("data") if isinstance(pnl_raw, dict) else None
+    raw_points = history.get("points") if isinstance(history, dict) else None
+    if isinstance(raw_points, list):
+        for pt in raw_points:
             if not isinstance(pt, dict):
                 continue
             ts = number(pt.get("timestamp"))
             econ = number(pt.get("economic_pnl"))
-            if ts and econ is not None:
-                fees_paid_val = number(pt.get("fees_paid")) or 0.0
+            fees_paid_val = number(pt.get("fees_paid"))
+            if ts and econ is not None and fees_paid_val is not None:
                 fees_gross_val = number(pt.get("fees"))
                 points.append(
                     {
@@ -791,6 +805,9 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
                         "tradeCount": int(number(pt.get("trade_count")) or 0),
                     }
                 )
+    history_unavailable = not isinstance(raw_points, list) or len(raw_points) != len(points)
+    if history_unavailable:
+        points = []
     points.sort(key=lambda p: p["timestamp"])
 
     deps = [e for e in cashflows if e["type"] == "DEPOSIT"]
@@ -799,10 +816,26 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
     total_wd = round(sum(e["amount"] for e in wds), 2)
     net_dep = round(total_dep - total_wd, 2)
 
+    def has_more(batch):
+        page = batch.get("pagination") if isinstance(batch, dict) else None
+        return isinstance(page, dict) and bool(page.get("has_more"))
+
+    open_unavailable = False
     try:
-        open_positions = _normalize_positions(open_raw, closed=False)
+        open_positions = _normalize_positions(open_raw)
     except ValueError:
         open_positions = []
+        open_unavailable = True
+    open_value = None
+    if has_more(open_raw) or open_unavailable:
+        try:
+            payload = get_json(f"{DATA_API}/value", {"user": address})
+            value_data = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(value_data, dict):
+                open_value = number(value_data.get("value"))
+        except (httpx.HTTPError, ValueError):
+            pass
+    closed_unavailable = False
     merged_closed: dict[str, dict] = {}
     for raw_batch in (closed_raw, redeem_raw):
         try:
@@ -811,7 +844,7 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
                 if k not in merged_closed:
                     merged_closed[k] = item
         except ValueError:
-            continue
+            closed_unavailable = True
     closed_positions = sorted(
         merged_closed.values(),
         key=lambda item: (item["lastEventAt"], abs(item["pnl"])),
@@ -871,12 +904,29 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             "largestDeposit": max((e["amount"] for e in deps), default=0.0),
             "largestWithdrawal": max((e["amount"] for e in wds), default=0.0),
             "avgDeposit": round(total_dep / len(deps), 2) if deps else 0.0,
-            "houseMoney": len(deps) > 0 and net_dep < 0,
+            "houseMoney": len(deps) > 0 and net_dep < 0 and not cf_truncated,
+            "unavailable": cf is None,
             "truncated": cf_truncated,
         },
         "cashflows": cashflows,
         "payouts": payouts,
         "payoutsTruncated": payouts_truncated,
+        "partial": (
+            pay is None
+            or cf is None
+            or history_unavailable
+            or open_unavailable
+            or closed_unavailable
+            or balances is None
+            or (has_more(open_raw) and open_value is None)
+        ),
+        "payoutsUnavailable": pay is None,
+        "historyUnavailable": history_unavailable,
+        "openValue": open_value,
+        "openTruncated": has_more(open_raw),
+        "openUnavailable": open_unavailable,
+        "closedTruncated": has_more(closed_raw) or has_more(redeem_raw) or len(merged_closed) > 150,
+        "closedUnavailable": closed_unavailable,
         "equityCurve": points,
         "openPositions": open_positions,
         "closedPositions": closed_positions,

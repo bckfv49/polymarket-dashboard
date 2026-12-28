@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 const CLOB_WS = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
 
@@ -37,7 +37,7 @@ function parseLevels(rows: unknown, desc: boolean): [number, number][] | null {
     }
   }
   out.sort((a, b) => (desc ? b[0] - a[0] : a[0] - b[0]));
-  return out.slice(0, 20);
+  return out;
 }
 
 export function useLiveQuote(
@@ -48,7 +48,7 @@ export function useLiveQuote(
   const lastPriceRef = useRef<number | null>(null);
   const flashTimerRef = useRef<number | undefined>(undefined);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setState(emptyState);
     lastPriceRef.current = null;
     if (!enabled || !tokenId || typeof WebSocket === "undefined") return;
@@ -58,6 +58,13 @@ export function useLiveQuote(
     let ws: WebSocket | null = null;
     let pingTimer: number | undefined;
     let retryTimer: number | undefined;
+    // Keep all levels so deleting the best quote promotes the next level into the top 20.
+    let book: {
+      bids: [number, number][];
+      asks: [number, number][];
+      epoch: unknown;
+      seq: number | null;
+    } | null = null;
 
     function triggerFlash(nextPrice: number) {
       const prev = lastPriceRef.current;
@@ -70,70 +77,94 @@ export function useLiveQuote(
       return nextPrice > prev ? "up" : "down";
     }
 
+    function publishBook() {
+      if (!book) return;
+      const bids = book.bids.slice(0, 20);
+      const asks = book.asks.slice(0, 20);
+      const bid = bids[0]?.[0] ?? null;
+      const ask = asks[0]?.[0] ?? null;
+      const flash =
+        bid !== null && ask !== null ? triggerFlash((bid + ask) / 2) : null;
+      setState((cur) => ({
+        ...cur,
+        connected: true,
+        bids,
+        asks,
+        bid,
+        ask,
+        updatedAt: Math.floor(Date.now() / 1000),
+        flash: flash ?? cur.flash,
+      }));
+    }
+
     function applyEvent(msg: Record<string, unknown>) {
       const asset = msg.asset_id ?? msg.assetId;
       if (asset && String(asset) !== tokenId) return;
 
-      const eventType = String(msg.event_type ?? "");
+      const eventType = msg.event_type;
       if (
         eventType === "book" ||
-        Array.isArray(msg.bids) ||
-        Array.isArray(msg.asks)
+        (Array.isArray(msg.bids) && Array.isArray(msg.asks))
       ) {
         const bids = parseLevels(msg.bids, true);
         const asks = parseLevels(msg.asks, false);
-        const topBid = bids?.[0]?.[0] ?? null;
-        const topAsk = asks?.[0]?.[0] ?? null;
-        const mid =
-          topBid !== null && topAsk !== null
-            ? (topBid + topAsk) / 2
-            : (topBid ?? topAsk);
-        const flash = mid !== null ? triggerFlash(mid) : null;
-        setState((cur) => ({
-          ...cur,
-          connected: true,
-          bids: bids ?? cur.bids,
-          asks: asks ?? cur.asks,
-          bid: topBid ?? cur.bid,
-          ask: topAsk ?? cur.ask,
-          updatedAt: Math.floor(Date.now() / 1000),
-          flash: flash ?? cur.flash,
-        }));
+        if (!bids || !asks) return;
+        book = {
+          bids,
+          asks,
+          epoch: msg.epoch,
+          seq: typeof msg.seq === "number" ? msg.seq : null,
+        };
+        publishBook();
         return;
       }
 
-      if (eventType === "price_change" && Array.isArray(msg.price_changes)) {
-        for (const ch of msg.price_changes) {
-          if (!ch || typeof ch !== "object") continue;
-          const item = ch as Record<string, unknown>;
-          if (item.asset_id && String(item.asset_id) !== tokenId) continue;
-          const bestBid = Number(item.best_bid);
-          const bestAsk = Number(item.best_ask);
+      if (
+        eventType === "price_change" &&
+        Array.isArray(msg.price_changes) &&
+        book
+      ) {
+        let changed = false;
+        for (const item of msg.price_changes) {
+          if (!item || (item.asset_id && String(item.asset_id) !== tokenId))
+            continue;
+          if (typeof item.seq === "number") {
+            if (book.seq !== null) {
+              if (item.epoch === book.epoch && item.seq <= book.seq) continue;
+              if (item.epoch !== book.epoch || item.seq !== book.seq + 1) {
+                book = null;
+                setState(emptyState);
+                ws?.close();
+                return;
+              }
+            }
+            book.epoch = item.epoch;
+            book.seq = item.seq;
+          }
           const price = Number(item.price);
-          const validBid =
-            Number.isFinite(bestBid) && bestBid > 0 && bestBid < 1
-              ? bestBid
-              : null;
-          const validAsk =
-            Number.isFinite(bestAsk) && bestAsk > 0 && bestAsk < 1
-              ? bestAsk
-              : null;
-          const ref =
-            validBid !== null && validAsk !== null
-              ? (validBid + validAsk) / 2
-              : Number.isFinite(price) && price > 0 && price < 1
-                ? price
-                : null;
-          const flash = ref !== null ? triggerFlash(ref) : null;
-          setState((cur) => ({
-            ...cur,
-            connected: true,
-            bid: validBid ?? cur.bid,
-            ask: validAsk ?? cur.ask,
-            updatedAt: Math.floor(Date.now() / 1000),
-            flash: flash ?? cur.flash,
-          }));
+          const size = Number(item.size);
+          if (
+            !(price > 0 && price <= 1) ||
+            item.size == null ||
+            !Number.isFinite(size) ||
+            size < 0
+          )
+            continue;
+          if (item.side !== "BUY" && item.side !== "SELL") continue;
+          const bid = item.side === "BUY";
+          const levels: [number, number][] = bid ? book.bids : book.asks;
+          const at = levels.findIndex(([p]) => (bid ? p <= price : p >= price));
+          const index = at < 0 ? levels.length : at;
+          const exists = levels[index]?.[0] === price;
+          if (size === 0) {
+            if (!exists) continue;
+            levels.splice(index, 1);
+          } else {
+            levels.splice(index, exists ? 1 : 0, [price, size]);
+          }
+          if (index < 20) changed = true;
         }
+        if (changed) publishBook();
         return;
       }
 
@@ -145,7 +176,6 @@ export function useLiveQuote(
             ...cur,
             connected: true,
             lastPrice: p,
-            updatedAt: Math.floor(Date.now() / 1000),
             flash: flash ?? cur.flash,
           }));
         }
@@ -163,7 +193,6 @@ export function useLiveQuote(
         if (closed || !ws) return;
         attempts = 0;
         ws.send(JSON.stringify({ assets_ids: [tokenId], type: "market" }));
-        setState((cur) => ({ ...cur, connected: true }));
         pingTimer = window.setInterval(() => {
           if (ws?.readyState === WebSocket.OPEN) ws.send("PING");
         }, 10000);
@@ -188,7 +217,9 @@ export function useLiveQuote(
       ws.addEventListener("close", () => {
         window.clearInterval(pingTimer);
         if (closed) return;
-        setState((cur) => ({ ...cur, connected: false }));
+        book = null;
+        lastPriceRef.current = null;
+        setState(emptyState);
         if (attempts < 3) {
           attempts += 1;
           retryTimer = window.setTimeout(connect, 1500 * attempts);

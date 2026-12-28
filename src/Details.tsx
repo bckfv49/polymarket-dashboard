@@ -18,6 +18,7 @@ import {
   type Point,
   type Range,
 } from "./market";
+import { chartPointer, useChartWidth } from "./chartPointer";
 import { Change, Segments } from "./ui";
 import type { LiveQuote } from "./ws";
 
@@ -54,13 +55,8 @@ function DepthChart({
   bids: [number, number][];
   asks: [number, number][];
 }) {
-  const [hover, setHover] = useState<{
-    side: "bid" | "ask";
-    price: number;
-    cumUsd: number;
-    cumShares: number;
-    x: number;
-  } | null>(null);
+  const { ref, width: W } = useChartWidth();
+  const [pointerX, setPointerX] = useState<number | null>(null);
 
   const chart = useMemo(() => {
     if (!bids.length && !asks.length) return null;
@@ -96,8 +92,7 @@ function DepthChart({
       askPts.at(-1)?.cumUsd ?? 0,
     );
 
-    const W = 680;
-    const H = 128;
+    const H = 120;
     const padB = 20;
     const plotH = H - padB;
     const x = (p: number) =>
@@ -105,31 +100,21 @@ function DepthChart({
     const y = (u: number) => 8 + (1 - u / maxUsd) * (plotH - 12);
 
     const buildStep = (
-      pts: { price: number; cumUsd: number }[],
-      reverse: boolean,
+      levels: { price: number; cumUsd: number }[],
+      edge: number,
     ) => {
-      if (!pts.length) return { line: "", area: "" };
-      const ordered = reverse ? [...pts].reverse() : pts;
-      let d =
-        "M" +
-        x(ordered[0].price).toFixed(1) +
-        " " +
-        y(ordered[0].cumUsd).toFixed(1);
-      for (let i = 1; i < ordered.length; i++) {
-        d +=
-          "H" +
-          x(ordered[i].price).toFixed(1) +
-          "V" +
-          y(ordered[i].cumUsd).toFixed(1);
+      if (!levels.length) return { line: "", area: "" };
+      const start = x(levels[0].price).toFixed(1);
+      let line = `M${start} ${plotH}`;
+      for (const level of levels) {
+        line += `H${x(level.price).toFixed(1)}V${y(level.cumUsd).toFixed(1)}`;
       }
-      const firstX = x(ordered[0].price).toFixed(1);
-      const lastX = x(ordered.at(-1)!.price).toFixed(1);
-      const area = d + "V" + plotH + "H" + firstX + "Z";
-      return { line: d, area, firstX, lastX };
+      line += `H${edge}`;
+      return { line, area: line + `V${plotH}Z` };
     };
 
-    const bidPath = buildStep(bidPts, true);
-    const askPath = buildStep(askPts, false);
+    const bidPath = buildStep(bidPts, 4);
+    const askPath = buildStep(askPts, W - 4);
     const mid =
       bids.length && asks.length ? (bids[0][0] + asks[0][0]) / 2 : null;
 
@@ -142,42 +127,30 @@ function DepthChart({
       maxUsd,
       mid,
       x,
-      y,
-      bidPts,
-      askPts,
+      levels: [
+        ...bidPts.map((pt) => ({ ...pt, x: x(pt.price), side: "bid" })),
+        ...askPts.map((pt) => ({ ...pt, x: x(pt.price), side: "ask" })),
+      ],
       bidPath,
       askPath,
     };
-  }, [bids, asks]);
+  }, [bids, asks, W]);
 
   if (!chart) return null;
+  const hover =
+    pointerX === null
+      ? null
+      : chart.levels.reduce((best, level) =>
+          Math.abs(level.x - pointerX) < Math.abs(best.x - pointerX)
+            ? level
+            : best,
+        );
 
   return (
-    <div
-      className="depth-chart"
-      onPointerLeave={() => setHover(null)}
-      onPointerMove={(e) => {
-        const rect = e.currentTarget.getBoundingClientRect();
-        const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
-        const price = chart.lo + ratio * (chart.hi - chart.lo);
-        const candidates = [
-          ...chart.bidPts.map((pt) => ({ side: "bid" as const, ...pt })),
-          ...chart.askPts.map((pt) => ({ side: "ask" as const, ...pt })),
-        ];
-        if (!candidates.length) return;
-        let best = candidates[0];
-        let dist = Math.abs(best.price - price);
-        for (const c of candidates) {
-          const d = Math.abs(c.price - price);
-          if (d < dist) {
-            dist = d;
-            best = c;
-          }
-        }
-        setHover({ ...best, x: chart.x(best.price) });
-      }}
-    >
+    <div className="depth-chart">
       <svg
+        ref={ref}
+        {...chartPointer(setPointerX)}
         viewBox={`0 0 ${chart.W} ${chart.H}`}
         aria-label="Cumulative order book depth"
       >
@@ -278,8 +251,8 @@ function Depth({
   const [simSide, setSimSide] = useState<"buy" | "sell">("buy");
   const [simUsd, setSimUsd] = useState(2500);
 
-  const bids = live?.bids?.length ? live.bids : data?.bids;
-  const asks = live?.asks?.length ? live.asks : data?.asks;
+  const bids = live?.bids ?? data?.bids;
+  const asks = live?.asks ?? data?.asks;
   const stamp = live?.updatedAt ?? data?.timestamp ?? 0;
 
   const totals = useMemo(() => {
@@ -332,7 +305,7 @@ function Depth({
             ? "Spread " + cents(askRows[0][0] - bidRows[0][0])
             : "One or both sides empty"}{" "}
           · {clock(stamp)} UTC
-          {live?.connected && (
+          {live?.updatedAt && (
             <span className="ws-pill" title="Live CLOB WebSocket feed">
               <Radio size={12} /> Stream
             </span>

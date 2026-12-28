@@ -341,6 +341,15 @@ export function MarketTable({
   }, [scope, sort, desc, index]);
 
   useEffect(() => {
+    if (focusIdx < 0) return;
+    const row = document.querySelector<HTMLButtonElement>(
+      ".row-focused .row-title",
+    );
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+  }, [focusIdx]);
+
+  useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (document.querySelector("dialog[open]")) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -352,9 +361,6 @@ export function MarketTable({
       } else if (e.key === "k") {
         e.preventDefault();
         setFocusIdx((i) => Math.max(0, i <= 0 ? 0 : i - 1));
-      } else if (e.key === "Enter" && focusIdx >= 0 && visible[focusIdx]) {
-        e.preventDefault();
-        open(visible[focusIdx]);
       } else if (e.key === "s" && focusIdx >= 0 && visible[focusIdx]) {
         e.preventDefault();
         toggle(visible[focusIdx].id);
@@ -362,7 +368,7 @@ export function MarketTable({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, focusIdx, open, toggle]);
+  }, [visible, focusIdx, toggle]);
 
   function col(key: Sort, name: string, cls = "") {
     return (

@@ -70,6 +70,8 @@ class Feed:
                     return cache[key]
             with self.limit:
                 value = fetch(self.client, key)
+            if name == "profile" and value.get("partial"):
+                return value
             with self.lock:
                 cache[key] = value
             return value

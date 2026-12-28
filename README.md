@@ -11,7 +11,8 @@ A read-only workspace for following prediction markets. Track probability moves,
 1. Choose a contract in **Top movers**, switch the right rail to **Surge** for unusual 24-hour volume spikes, or open **Events** to inspect multi-outcome probability sums.
 2. Switch between **24H**, **7D**, and **30D** history, toggle odds between **%**, **¢**, **Decimal**, and **American**, or press **⌘K / Ctrl+K** for instant navigation and wallet lookup.
 3. Open any contract to inspect the live cumulative depth chart, run the **Slippage simulator**, review top **Holders & Open Interest**, or size a view with the **Kelly / EV Calculator**.
-4. Switch to **Flow** for the live whale tape or **Traders** to search any trader by username or `0x…` address, browse sector leaderboards and **Biggest wins**, and open full trader dossiers with all-time deposit/withdrawal ledgers, PnL attribution, live Polygon cash balances, and Edge Scores.
+4. Switch to **Flow** for large trades or **Traders** to search by username or `0x…` address. Open a profile to inspect positions, deposits, withdrawals, PnL and Polygon cash balances.
+5. In **Fees & Rewards**, hover or tap a bar to see that UTC day's fees. With the chart focused, use the arrow keys to step through days or **Home** and **End** to jump to either end. The period selector changes the chart. The tables and CSV exports cover the loaded history and respect the selected payout or transfer filter.
 
 ## Run locally
 
@@ -57,6 +58,10 @@ Drag the plot or use the arrow keys to rotate it. Switch dot coloring between **
 The overview combines the top 200 markets by 24-hour volume with the top 100 by lifetime volume, deduplicated by market ID. The default screen keeps contracts between 2% and 98% with at least $100,000 in total volume. Use **Filters → Clear limits → Apply filters** to see the full selection. Summary values describe the current selection.
 
 Prices refer to the first outcome returned by Polymarket. A price of $0.62 implies a 62% probability (`3.16x` at 31.6%, `+216` in American odds). A move from 62% to 65% is **+3 percentage points**. Volume velocity compares 24-hour turnover against the 7-day daily average. All timestamps use UTC.
+
+The fee chart uses changes in cumulative fees paid after refunds. A midnight snapshot closes the preceding UTC day. The audit compares the sum of daily fees with the separate all-time total to the cent. The feeds can update at different times.
+
+Wallet profiles list up to 100 open and 150 recent closed or redeemable positions. A **+** beside the count means more positions exist. Win rate and profit factor use the displayed sample. When the open list is incomplete, the terminal requests the portfolio value separately. Account equity also requires a cash balance. The activity feed loads up to 3,000 transfers and 2,000 payouts. The profile flags incomplete histories and omits cash-on-cash ROI if deposits are truncated.
 
 ## Architecture
 
