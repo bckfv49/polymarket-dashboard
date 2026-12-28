@@ -141,7 +141,7 @@ button:not(:disabled):active {
 .equity-svg,
 .depth-chart svg {
   touch-action: pan-y pinch-zoom;
-  cursor: crosshair;
+  cursor: default;
 }
 
 button:disabled {
@@ -888,7 +888,7 @@ i.compare-dot {
   position: relative;
   min-width: 0;
   touch-action: pan-y;
-  cursor: crosshair;
+  cursor: default;
   outline-offset: 4px;
 }
 

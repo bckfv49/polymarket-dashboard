@@ -569,6 +569,7 @@ test("fee readout follows the actual bar across chart windows and widths", async
     const bars = chart.locator("rect");
     await expect(bars).toHaveCount(count);
     await bars.last().hover();
+    await expect(bars.last()).toHaveCSS("cursor", "default");
     await expect(head).toContainText("Apr 30, 2026");
     await expect(head).toContainText("−$120.00");
     await bars.first().hover();
