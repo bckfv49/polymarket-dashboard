@@ -444,6 +444,23 @@ function App() {
   }, [oddsFormat]);
 
   useEffect(() => {
+    const root = document.documentElement;
+    function pointer() {
+      root.toggleAttribute("data-pointer", true);
+    }
+    function keyboard(e: KeyboardEvent) {
+      if (!["Shift", "Control", "Alt", "Meta"].includes(e.key))
+        root.removeAttribute("data-pointer");
+    }
+    window.addEventListener("pointerdown", pointer, true);
+    window.addEventListener("keydown", keyboard, true);
+    return () => {
+      window.removeEventListener("pointerdown", pointer, true);
+      window.removeEventListener("keydown", keyboard, true);
+    };
+  }, []);
+
+  useEffect(() => {
     function sync() {
       const next = pageFromUrl();
       if (next !== page) selectPage(next);

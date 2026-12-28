@@ -123,19 +123,37 @@ button {
   border-radius: 8px;
 }
 
-button:not(:disabled):active {
+button:where(:enabled):active {
   transform: scale(0.98);
 }
 
+button,
+select,
+a.control,
+a.icon,
+nav,
+.tabs,
 .segments,
-.segments button,
-.tabs button,
+.remember,
 .chart,
 .equity-svg,
-.depth-chart svg {
+.depth-chart svg,
+.map > svg {
   -webkit-user-select: none;
   user-select: none;
   caret-color: transparent;
+}
+
+a,
+.markets tbody tr,
+.traders-table tbody tr {
+  caret-color: transparent;
+}
+
+.remember,
+.remember input,
+input[type="range"] {
+  cursor: pointer;
 }
 
 .equity-svg,
@@ -157,6 +175,19 @@ a:hover {
 :focus-visible {
   outline: 2px solid var(--series);
   outline-offset: 2px;
+}
+
+:is(nav, .tabs, .segments, .profile-dropdown) button:focus-visible {
+  outline-offset: -2px;
+}
+
+:is(nav, .tabs) button:focus-visible {
+  border-inline: 3px solid transparent;
+  margin-inline: -3px;
+}
+
+[data-pointer] :is(button, a, select, dialog, [tabindex]):focus-visible {
+  outline: none;
 }
 
 ::selection {
@@ -282,15 +313,21 @@ nav,
   color: var(--secondary);
 }
 
+nav,
+.tabs {
+  padding-inline: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
 nav {
   gap: 20px;
   align-self: stretch;
-  overflow-x: auto;
-  scrollbar-width: none;
   min-width: 0;
 }
 
-nav::-webkit-scrollbar {
+nav::-webkit-scrollbar,
+.tabs::-webkit-scrollbar {
   display: none;
 }
 
@@ -1433,8 +1470,7 @@ td {
   background: var(--quiet);
 }
 
-.markets tbody tr:focus-within,
-.markets tbody tr.row-focused {
+.markets tbody tr:focus-within {
   background: var(--wash);
 }
 
@@ -2504,12 +2540,6 @@ dialog .search {
   gap: 16px;
   min-height: 48px;
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.tabs::-webkit-scrollbar {
-  display: none;
 }
 
 .tabs a {
@@ -2829,7 +2859,6 @@ dialog .search {
   flex: 1;
   touch-action: none;
   cursor: grab;
-  user-select: none;
   min-height: 200px;
 }
 
@@ -3041,6 +3070,24 @@ dialog .search {
   }
 }
 
+@media (max-width: 1140px) {
+  .header-inner {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0;
+    padding-top: 8px;
+  }
+  nav {
+    grid-row: 2;
+    grid-column: span 2;
+    min-height: 44px;
+    gap: 16px;
+  }
+  .market-panel {
+    scroll-margin-top: 96px;
+  }
+}
+
 @media (max-width: 1080px) {
   .liquid,
   .feed time,
@@ -3089,18 +3136,6 @@ dialog .search {
   }
   .compare span {
     display: inline;
-  }
-  .header-inner {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0;
-    padding-top: 8px;
-  }
-  nav {
-    grid-row: 2;
-    grid-column: span 2;
-    min-height: 44px;
-    gap: 16px;
   }
   .stats {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3264,7 +3299,7 @@ dialog .search {
     gap: 6px;
   }
   nav {
-    gap: 12px;
+    gap: 4px;
     justify-content: space-between;
   }
   nav button {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -317,11 +317,10 @@ export function MarketTable({
   const [sort, setSort] = useState<Sort>("volume24h");
   const [desc, setDesc] = useState(true);
   const [paging, setPaging] = useState({ scope, page: 0 });
-  const [focusIdx, setFocusIdx] = useState(-1);
+  const body = useRef<HTMLTableSectionElement>(null);
   const page = paging.scope === scope ? paging.page : 0;
   function setPage(value: number) {
     setPaging({ scope, page: value });
-    setFocusIdx(-1);
   }
   const [size, setSize] = useState(15);
 
@@ -337,38 +336,34 @@ export function MarketTable({
   );
 
   useEffect(() => {
-    setFocusIdx(-1);
-  }, [scope, sort, desc, index]);
-
-  useEffect(() => {
-    if (focusIdx < 0) return;
-    const row = document.querySelector<HTMLButtonElement>(
-      ".row-focused .row-title",
-    );
-    row?.focus({ preventScroll: true });
-    row?.scrollIntoView({ block: "nearest" });
-  }, [focusIdx]);
-
-  useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (!body.current || !["j", "k", "s"].includes(e.key)) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       if (document.querySelector("dialog[open]")) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "j") {
+      const current =
+        body.current.querySelector<HTMLTableRowElement>("tr:focus-within")
+          ?.sectionRowIndex ?? -1;
+      if (e.key === "s") {
+        if (!visible[current] || e.repeat) return;
         e.preventDefault();
-        setFocusIdx((i) => Math.min(visible.length - 1, i + 1));
-      } else if (e.key === "k") {
-        e.preventDefault();
-        setFocusIdx((i) => Math.max(0, i <= 0 ? 0 : i - 1));
-      } else if (e.key === "s" && focusIdx >= 0 && visible[focusIdx]) {
-        e.preventDefault();
-        toggle(visible[focusIdx].id);
+        toggle(visible[current].id);
+        return;
       }
+      e.preventDefault();
+      const next =
+        e.key === "j"
+          ? Math.min(visible.length - 1, current + 1)
+          : Math.max(0, current - 1);
+      const title =
+        body.current.rows[next]?.querySelector<HTMLButtonElement>(".row-title");
+      title?.focus({ preventScroll: true });
+      title?.scrollIntoView({ block: "nearest" });
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, focusIdx, toggle]);
+  }, [visible, toggle]);
 
   function col(key: Sort, name: string, cls = "") {
     return (
@@ -409,16 +404,12 @@ export function MarketTable({
             {col("end", "Ends", "ends")}
           </tr>
         </thead>
-        <tbody>
-          {visible.map((m, idx) => {
+        <tbody ref={body}>
+          {visible.map((m) => {
             const vel = velocity(m);
             const sp = spreadCents(m);
             return (
-              <tr
-                key={m.id}
-                className={idx === focusIdx ? "row-focused" : ""}
-                onClick={() => open(m)}
-              >
+              <tr key={m.id} onClick={() => open(m)}>
                 <td>
                   <StarButton
                     m={m}

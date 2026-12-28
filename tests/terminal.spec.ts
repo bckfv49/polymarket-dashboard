@@ -101,11 +101,25 @@ test("Enter opens catalog results and keeps the dialog open", async ({
 test("phone layout keeps categories legible and rows in bounds", async ({
   page,
 }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "watchlist",
+      JSON.stringify(Array.from({ length: 123 }, (_, i) => String(i))),
+    );
+    localStorage.setItem("bckfv.odds", "dec");
+  });
   await page.goto("/?sample=1");
   await page.locator(".row-title").first().waitFor();
-  for (const width of [320, 390, 600, 768, 1024, 1280]) {
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 390, 600, 768, 941, 980, 1024, 1081, 1141, 1280]) {
     await page.setViewportSize({ width, height: 844 });
     await expect(page.locator(".categories")).toBeVisible();
+    expect(
+      await page
+        .locator("nav")
+        .evaluate((el) => el.scrollWidth - el.clientWidth),
+      `Navigation clipped at ${width}px`,
+    ).toBeLessThan(2);
     expect(await page.evaluate(() => document.body.scrollWidth)).toBe(width);
     expect(
       await page
@@ -653,7 +667,10 @@ test.describe("touchscreen dossier", () => {
     page,
   }) => {
     const dialog = await openDossier(page);
-    await dialog.getByText("Fees & Rewards").click();
+    const fees = dialog.getByText("Fees & Rewards");
+    await fees.tap();
+    await expect(fees).toHaveCSS("caret-color", "rgba(0, 0, 0, 0)");
+    await expect(fees).toHaveCSS("outline-style", "none");
     const chart = dialog.locator(".fee-svg");
     const head = dialog.locator(".fee-chart-head");
     await chart.locator("rect").nth(9).tap();
@@ -814,6 +831,99 @@ test("every loaded payout, daily fee and cashflow can be reached", async ({
   await expect(dialog.getByText("0xlast00…")).toBeVisible();
 });
 
+test("tab clicks leave no caret or focus ring and Tab restores keyboard focus", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  await page.goto("/");
+  const nav = page.locator("nav");
+  const traders = nav.getByRole("button", { name: "Traders" });
+  await traders.click();
+  await expect(traders).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press("Shift");
+  await expect(traders).toHaveCSS("outline-style", "none");
+  await expect(traders).toHaveCSS("user-select", "none");
+  await expect(traders).toHaveCSS("caret-color", "rgba(0, 0, 0, 0)");
+  await page.keyboard.press("Tab");
+  const landscape = nav.getByRole("button", { name: "Landscape" });
+  await expect(landscape).toBeFocused();
+  await expect(landscape).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Shift+Tab");
+  await expect(traders).toBeFocused();
+  await traders.click();
+  await expect(traders).toHaveCSS("outline-style", "none");
+  const field = page.getByLabel("Search trader by username or 0x wallet");
+  await field.fill("sharp");
+  const result = page.getByRole("option", { name: /SharpFlow/ });
+  await expect(result).toBeVisible();
+  await field.press("ArrowDown");
+  await expect(result).toBeFocused();
+  await expect(result).toHaveCSS("outline-style", "solid");
+  await expect(result.locator("strong")).toHaveCSS(
+    "caret-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await page.keyboard.press("Escape");
+  await expect(field).toBeFocused();
+  await expect(field).not.toHaveCSS("caret-color", "rgba(0, 0, 0, 0)");
+  await field.press("End");
+  await field.press("x");
+  await expect(field).toHaveValue("sharpx");
+});
+
+test("pressing a tab does not shrink it and button labels cannot be selected", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?sample=1");
+  const markets = page.locator("nav").getByRole("button", { name: "Markets" });
+  await markets.hover();
+  await page.mouse.down();
+  expect(await markets.evaluate((el) => getComputedStyle(el).transform)).toBe(
+    "none",
+  );
+  await page.mouse.up();
+  await page.locator(".row-title").first().waitFor();
+  const controls = page.locator(
+    "button, .segments, .tabs, nav, select, a.control",
+  );
+  expect(
+    await controls.evaluateAll((elements) =>
+      elements
+        .filter(
+          (el) =>
+            getComputedStyle(el).userSelect !== "none" ||
+            getComputedStyle(el).caretColor !== "rgba(0, 0, 0, 0)",
+        )
+        .map((el) => el.outerHTML.slice(0, 80)),
+    ),
+  ).toEqual([]);
+});
+
+test("only the focused market responds to the star shortcut", async ({
+  page,
+}) => {
+  await page.goto("/?sample=1");
+  const rows = page.locator(".markets tbody tr");
+  await rows.first().waitFor();
+  await page.keyboard.press("j");
+  await expect(rows.first().locator(".row-title")).toBeFocused();
+  await page.locator(".odds-btn").click();
+  await page.keyboard.press("s");
+  await expect(rows.first().locator(".star")).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await rows.nth(1).locator(".row-title").focus();
+  await page.keyboard.press("s");
+  await expect(rows.nth(1).locator(".star")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.keyboard.press("k");
+  await expect(rows.first().locator(".row-title")).toBeFocused();
+});
+
 test("keyboard navigation keeps highlighted commands visible and respects focused buttons", async ({
   page,
 }) => {
@@ -828,7 +938,7 @@ test("keyboard navigation keeps highlighted commands visible and respects focuse
   ).toBeInViewport();
   await page.keyboard.press("Escape");
   await page.keyboard.press("j");
-  await expect(page.locator(".row-focused")).toBeInViewport();
+  await expect(page.locator(".markets .row-title:focus")).toBeInViewport();
   await page
     .locator("nav")
     .getByRole("button", { name: "Landscape" })
