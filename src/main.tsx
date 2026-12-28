@@ -28,7 +28,7 @@ import {
   Waves,
   X,
 } from "lucide-react";
-import { get, marketQuery } from "./api";
+import { get, marketQuery, MissingMarketError, useWalletProfile } from "./api";
 import { CommandPalette } from "./CommandPalette";
 import { FlowView } from "./Flow";
 import { Landscape } from "./Landscape";
@@ -36,7 +36,6 @@ import { MarketPanel, Movers } from "./MarketPanel";
 import { Controls, exportMarketsCsv, MarketTable, PresetBar } from "./Table";
 import { TradersView } from "./Traders";
 import { Close, liveFeedUrl, Modal, Thumbnail } from "./ui";
-import { WalletModal } from "./WalletModal";
 import { useRecentTraders } from "./recentTraders";
 import {
   applyPreset,
@@ -346,14 +345,61 @@ function Catalog({
   );
 }
 
-function App() {
-  const [light, setLight] = useState(() => {
-    try {
-      return localStorage.getItem("theme") !== "dark";
-    } catch {
-      return true;
-    }
+type WalletSelection = {
+  wallet: string;
+  label?: string;
+  fromSearch?: boolean;
+};
+
+function WalletDialog({
+  selection,
+  remember,
+  close,
+}: {
+  selection: WalletSelection;
+  remember: (wallet: string, name: string) => void;
+  close: () => void;
+}) {
+  const profile = useWalletProfile(selection.wallet);
+  const view = useQuery({
+    queryKey: ["wallet-view"],
+    queryFn: () => import("./WalletModal"),
+    staleTime: "static",
   });
+  const WalletModal = view.data?.WalletModal;
+  if (!WalletModal)
+    return (
+      <Modal label="Trader profile" close={close}>
+        <div className="dialog-heading">
+          <h2>
+            {view.isError
+              ? "Unable to load the profile view"
+              : "Loading profile…"}
+          </h2>
+          <Close close={close} />
+        </div>
+        {view.isError && (
+          <button className="control" onClick={() => location.reload()}>
+            Reload terminal
+          </button>
+        )}
+      </Modal>
+    );
+  return (
+    <WalletModal
+      wallet={selection.wallet}
+      profile={profile}
+      label={selection.label}
+      onViewed={selection.fromSearch ? remember : undefined}
+      close={close}
+    />
+  );
+}
+
+function App() {
+  const [light, setLight] = useState(
+    () => document.documentElement.dataset.theme !== "dark",
+  );
   const [oddsFormat, setOddsFormat] = useState<OddsFormat>(loadOdds);
   const alerts = useRules();
   const recentTraders = useRecentTraders();
@@ -364,11 +410,9 @@ function App() {
   const [text, setText] = useState("");
   const [catalog, setCatalog] = useState(false);
   const [palette, setPalette] = useState(false);
-  const [walletInspect, setWalletInspect] = useState<{
-    wallet: string;
-    label?: string;
-    fromSearch?: boolean;
-  } | null>(null);
+  const [walletInspect, setWalletInspect] = useState<WalletSelection | null>(
+    null,
+  );
   const [category, setCategory] = useState("");
   const [preset, setPreset] = useState<ScreenerPreset>("");
   const [filters, setFilters] = useState(() =>
@@ -383,6 +427,18 @@ function App() {
   const [chosen, setChosen] = useState("");
   const [detail, setDetail] = useState(location.hash.slice(1));
   const search = useRef<HTMLInputElement>(null);
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const strip = nav.current;
+    const active = strip?.querySelector("button[aria-current]");
+    if (!strip || !active) return;
+    const item = active.getBoundingClientRect();
+    const bounds = strip.getBoundingClientRect();
+    if (item.right > bounds.right)
+      strip.scrollLeft += item.right - bounds.right;
+    else if (item.left < bounds.left)
+      strip.scrollLeft -= bounds.left - item.left;
+  }, [page, watch.length]);
   const isScreenerPage =
     page === "Markets" || page === "Landscape" || page === "Watchlist";
 
@@ -397,34 +453,51 @@ function App() {
   const canSearch = !sample && text.trim().length >= 2;
   const all = useMemo(() => data?.markets ?? [], [data?.markets]);
   const detailId = /^\d{1,20}$/.test(detail) ? detail : "";
+  const marketIds = useMemo(() => new Set(all.map((m) => m.id)), [all]);
   const missing = [
     ...new Set([
       ...(isWatch ? watch : []),
       ...alerts.rules.filter((r) => !r.hit).map((r) => r.id),
       detailId,
     ]),
-  ].filter((id) => id && data && !sample && !all.some((m) => m.id === id));
+  ].filter((id) => id && data && !sample && !marketIds.has(id));
   const extra = useQueries({ queries: missing.map(marketQuery) });
-  const available = useMemo(
-    () =>
-      all.concat(extra.flatMap((result) => (result.data ? [result.data] : []))),
-    [all, extra],
-  );
-  const quotes = useMemo(
-    () =>
-      all.concat(
-        extra.flatMap((result) =>
-          result.data && !result.isError && !result.isStale
-            ? [result.data]
-            : [],
+  const available = extra.length
+    ? all.concat(
+        extra.flatMap((q) =>
+          q.data && !(q.error instanceof MissingMarketError) ? [q.data] : [],
         ),
-      ),
-    [all, extra],
-  );
+      )
+    : all;
+  const quotes = extra.length
+    ? all.concat(
+        extra.flatMap((q) =>
+          q.data && !q.isError && !q.isStale ? [q.data] : [],
+        ),
+      )
+    : all;
+  const watchIds = useMemo(() => new Set(watch), [watch]);
   const source = useMemo(
-    () => (isWatch ? available.filter((m) => watch.includes(m.id)) : all),
-    [isWatch, available, watch, all],
+    () => (isWatch ? available.filter((m) => watchIds.has(m.id)) : all),
+    [isWatch, available, watchIds, all],
   );
+  const missingWatch = missing.filter(
+    (id, i) =>
+      isWatch &&
+      watchIds.has(id) &&
+      extra[i].error instanceof MissingMarketError,
+  );
+  const failedWatch = extra.filter(
+    (q, i) =>
+      isWatch &&
+      watchIds.has(missing[i]) &&
+      q.isError &&
+      !(q.error instanceof MissingMarketError),
+  );
+  const loadingWatch = extra.some(
+    (q, i) => isWatch && watchIds.has(missing[i]) && q.isPending,
+  );
+  const detailQuery = extra[missing.indexOf(detailId)];
   const rows = useMemo(() => {
     const base = filterMarkets(
       source,
@@ -441,7 +514,8 @@ function App() {
     [rows, chosen],
   );
   const active = available.find((m) => m.id === detailId);
-  const busy = extra.some((q) => q.isPending);
+  const detailFailed =
+    detailQuery?.isError && !(detailQuery.error instanceof MissingMarketError);
   const stale = overview.isError || data?.source === "cached";
   const emptyList = isWatch && !watch.length;
 
@@ -550,9 +624,11 @@ function App() {
   });
 
   function toggle(id: string) {
-    const next = watch.includes(id)
-      ? watch.filter((v) => v !== id)
-      : [...watch, id];
+    saveWatch(
+      watchIds.has(id) ? watch.filter((v) => v !== id) : [...watch, id],
+    );
+  }
+  function saveWatch(next: string[]) {
     setWatch(next);
     try {
       localStorage.setItem("watchlist", JSON.stringify(next));
@@ -685,7 +761,7 @@ function App() {
             <img src={import.meta.env.BASE_URL + "mark.svg"} alt="" />
             bckfv <span>Terminal</span>
           </button>
-          <nav>
+          <nav ref={nav}>
             {pages.map((name, i) => {
               const Icon = navIcons[i];
               return (
@@ -718,7 +794,9 @@ function App() {
             >
               <span className={data && !sample && !stale ? "online" : ""} />
               {!data
-                ? "Connecting"
+                ? overview.isError
+                  ? "Offline"
+                  : "Connecting"
                 : sample
                   ? "Sample"
                   : stale
@@ -793,7 +871,7 @@ function App() {
       </header>
       <main className="wrap">
         <h1 className="sr-only">bckfv Terminal · {page}</h1>
-        {!data ? (
+        {!data && isScreenerPage ? (
           <div className="empty big" role="status">
             {overview.isPending ? (
               <div className="skeleton-stack pad" aria-busy="true">
@@ -812,18 +890,20 @@ function App() {
           </div>
         ) : (
           <>
-            {(sample || stale) && (
+            {data && (sample || stale) && (
               <div className="notice" role="status">
                 {sample ? "Sample data" : "Last available quotes"} from{" "}
                 {date(data.timestamp, true)} at {clock(data.timestamp)} UTC ·{" "}
                 {sampleMode ? (
                   <a href={liveFeedUrl()}>Return to live feed</a>
-                ) : (
+                ) : isScreenerPage ? (
                   "Live feed unavailable"
+                ) : (
+                  "Market quotes unavailable. This section uses a separate live feed."
                 )}
               </div>
             )}
-            {data.partial && (
+            {data?.partial && isScreenerPage && (
               <div className="notice">
                 Some ranking feeds are unavailable. Totals reflect the loaded
                 markets.
@@ -835,20 +915,28 @@ function App() {
                 reload.
               </p>
             )}
-            {isWatch && !sample && watch.length > source.length && !busy && (
-              <div className="notice">
-                {watch.length - source.length} saved markets are closed or
-                unavailable{" "}
+            {failedWatch.length > 0 && (
+              <div className="notice" role="status">
+                Could not refresh {failedWatch.length} saved{" "}
+                {failedWatch.length === 1 ? "market" : "markets"}. Your list is
+                unchanged.{" "}
                 <button
-                  onClick={() => {
-                    const ids = source.map((m) => m.id);
-                    setWatch(ids);
-                    try {
-                      localStorage.setItem("watchlist", JSON.stringify(ids));
-                    } catch {
-                      setStorageError(true);
-                    }
-                  }}
+                  disabled={failedWatch.some((q) => q.isFetching)}
+                  onClick={() => failedWatch.forEach((q) => void q.refetch())}
+                >
+                  Retry saved markets
+                </button>
+              </div>
+            )}
+            {missingWatch.length > 0 && (
+              <div className="notice">
+                {missingWatch.length} saved{" "}
+                {missingWatch.length === 1 ? "market is" : "markets are"} closed
+                or unavailable.{" "}
+                <button
+                  onClick={() =>
+                    saveWatch(watch.filter((id) => !missingWatch.includes(id)))
+                  }
                 >
                   Remove unavailable
                 </button>
@@ -858,8 +946,8 @@ function App() {
             <div key={page} className="page-stage">
               {page === "Flow" && (
                 <FlowView
-                  sample={sample}
-                  markets={available}
+                  sample={sampleMode}
+                  markets={sample ? [] : available}
                   oddsFormat={oddsFormat}
                   onOpenMarket={open}
                   onInspectWallet={(wallet, label) =>
@@ -870,7 +958,7 @@ function App() {
 
               {page === "Traders" && (
                 <TradersView
-                  sample={sample}
+                  sample={sampleMode}
                   recent={recentTraders.recent}
                   clearRecent={recentTraders.clear}
                   onSearchResult={(wallet, label) =>
@@ -882,7 +970,7 @@ function App() {
                 />
               )}
 
-              {isScreenerPage && (
+              {data && isScreenerPage && (
                 <>
                   {!emptyList && (
                     <Stats
@@ -907,7 +995,8 @@ function App() {
                           market={market}
                           rows={rows}
                           sample={sample}
-                          saved={watch.includes(market.id)}
+                          paused={Boolean(detailId || walletInspect)}
+                          saved={watchIds.has(market.id)}
                           oddsFormat={oddsFormat}
                           toggle={() => toggle(market.id)}
                           choose={choose}
@@ -1007,8 +1096,14 @@ function App() {
                     />
                   ) : (
                     <div className="empty big" role="status">
-                      {busy ? (
+                      {loadingWatch ? (
                         "Loading saved markets…"
+                      ) : isWatch && watch.length > 0 && !source.length ? (
+                        <h2>
+                          {sample
+                            ? "No saved markets in this sample"
+                            : "No saved markets available"}
+                        </h2>
                       ) : emptyList ? (
                         <>
                           <Star />
@@ -1056,7 +1151,7 @@ function App() {
               />
             )}
 
-            {palette && (
+            {palette && data && (
               <CommandPalette
                 markets={available}
                 oddsFormat={oddsFormat}
@@ -1074,13 +1169,10 @@ function App() {
             )}
 
             {walletInspect && (
-              <WalletModal
+              <WalletDialog
                 key={walletInspect.wallet}
-                wallet={walletInspect.wallet}
-                label={walletInspect.label}
-                onViewed={
-                  walletInspect.fromSearch ? recentTraders.remember : undefined
-                }
+                selection={walletInspect}
+                remember={recentTraders.remember}
                 close={() => setWalletInspect(null)}
               />
             )}
@@ -1094,7 +1186,8 @@ function App() {
                     market={active}
                     rows={available}
                     sample={sample}
-                    saved={watch.includes(active.id)}
+                    paused={Boolean(walletInspect)}
+                    saved={watchIds.has(active.id)}
                     oddsFormat={oddsFormat}
                     toggle={() => toggle(active.id)}
                     choose={open}
@@ -1106,10 +1199,27 @@ function App() {
                 ) : (
                   <div className="dialog-heading">
                     <h2>
-                      {busy
+                      {detailQuery?.isPending || (!data && overview.isPending)
                         ? "Loading market…"
-                        : "Market closed or unavailable"}
+                        : detailFailed || !data
+                          ? "Unable to load market"
+                          : "Market closed or unavailable"}
                     </h2>
+                    {(detailFailed || (!data && overview.isError)) && (
+                      <button
+                        className="control"
+                        disabled={
+                          detailQuery?.isFetching || overview.isFetching
+                        }
+                        onClick={() =>
+                          detailQuery
+                            ? detailQuery.refetch()
+                            : overview.refetch()
+                        }
+                      >
+                        Retry market
+                      </button>
+                    )}
                     <Close close={close} />
                   </div>
                 )}

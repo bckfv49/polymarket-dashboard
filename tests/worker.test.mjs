@@ -661,3 +661,247 @@ test("Malformed open positions trigger the portfolio value fallback", async (t) 
   assert.equal(result.openValue, 7);
   assert.ok(result.openTruncated);
 });
+
+test("Pages coalesces cold lookups and only cancels when the last reader leaves", async (t) => {
+  const calls = [];
+  const ready = Promise.withResolvers();
+  let marketSignal;
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    calls.push(url.pathname);
+    if (url.pathname === "/markets") {
+      marketSignal = signal;
+      await ready.promise;
+      signal.throwIfAborted();
+      return Response.json([{ ...market, id: "6401" }]);
+    }
+    if (url.pathname === "/book")
+      return Response.json({ timestamp: 123000, bids: [], asks: [] });
+    return Response.json({ data: [{ timestamp: 222, price: 0.6 }] });
+  });
+  const a = new AbortController();
+  const b = new AbortController();
+  const url = new URL("https://example.org/api/markets/6401/history");
+  const abandoned = api(url, {}, a.signal);
+  const history = api(url, {}, b.signal);
+  const second = api(url, {}, new AbortController().signal);
+  const book = api(
+    new URL("https://example.org/api/markets/6401/book"),
+    {},
+    new AbortController().signal,
+  );
+  a.abort();
+  ready.resolve();
+  await assert.rejects(abandoned, { name: "AbortError" });
+  assert.equal(marketSignal.aborted, false);
+  assert.deepEqual(await (await history).json(), [[222, 0.6]]);
+  assert.deepEqual(await (await second).json(), [[222, 0.6]]);
+  assert.equal((await book).status, 200);
+  assert.deepEqual(calls.sort(), ["/book", "/markets", "/v2/prices-history"]);
+});
+
+test("Abandoning every reader cancels a Pages request and allows an immediate retry", async (t) => {
+  const signals = [];
+  t.mock.method(globalThis, "fetch", async (_url, { signal }) => {
+    signals.push(signal);
+    if (signals.length === 1)
+      await new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        }),
+      );
+    return Response.json({ data: [] });
+  });
+  const url = new URL("https://example.org/api/markets/flow?min=7744");
+  const controller = new AbortController();
+  const abandoned = api(url, {}, controller.signal);
+  controller.abort();
+  const retry = api(url, {}, new AbortController().signal);
+  await assert.rejects(abandoned, { name: "AbortError" });
+  assert.equal(signals[0].aborted, true);
+  assert.equal((await retry).status, 200);
+  assert.equal(signals.length, 2);
+  await assert.rejects(api(url, {}, controller.signal), { name: "AbortError" });
+});
+
+test("Fresh history survives a metadata outage until its own cache expires", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(console, "error", () => {});
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url.pathname);
+    if (url.pathname === "/markets")
+      return calls.length === 1
+        ? Response.json([{ ...market, id: "6402" }])
+        : new Response(null, { status: 503 });
+    return Response.json({ data: [{ timestamp: 100, price: 0.44 }] });
+  });
+  const url = new URL("https://example.org/api/markets/6402/history");
+  const first = await (await api(url, {})).json();
+  now += 121000;
+  assert.deepEqual(await (await api(url, {})).json(), first);
+  assert.equal(calls.length, 2);
+  now += 180000;
+  assert.equal((await api(url, {})).status, 502);
+});
+
+test("Failed concurrent requests are shared but do not poison a later retry", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () =>
+    ++calls === 1
+      ? new Response(null, { status: 503 })
+      : Response.json({ data: [] }),
+  );
+  const read = () =>
+    api(
+      new URL("https://example.org/api/markets/flow?min=1888"),
+      {},
+      new AbortController().signal,
+    );
+  const responses = await Promise.all([read(), read(), read()]);
+  assert.deepEqual(
+    responses.map((r) => r.status),
+    [502, 502, 502],
+  );
+  assert.equal(calls, 1);
+  assert.equal((await read()).status, 200);
+  assert.equal(calls, 2);
+});
+
+test("Portfolio fallback starts in parallel with slow optional feeds", async (t) => {
+  const gate = Promise.withResolvers();
+  let started = false;
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: { all_time_pnl: { economic_pnl: 10, fees_paid: -1 } },
+      });
+    if (url.pathname === "/v2/value") {
+      started = true;
+      return Response.json({ data: { value: 580 } });
+    }
+    if (url.pathname === "/v2/positions")
+      return Response.json({ data: [], pagination: { has_more: true } });
+    if (url.pathname === "/public-profile") await gate.promise;
+    return new Response(null, { status: 503 });
+  });
+  const result = api(
+    new URL(
+      "https://example.org/api/markets/wallet/0x" + "c".repeat(40) + "/profile",
+    ),
+    {},
+    new AbortController().signal,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const beforeRelease = started;
+  gate.resolve();
+  assert.equal((await (await result).json()).openValue, 580);
+  assert.equal(beforeRelease, true);
+});
+
+test("An invalid mandatory profile feed cancels slow optional requests", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const gate = Promise.withResolvers();
+  let waitSignal;
+  t.mock.method(globalThis, "fetch", async (input, { signal }) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats") return Response.json({ data: null });
+    if (url.pathname === "/public-profile") {
+      waitSignal = signal;
+      await gate.promise;
+    }
+    return new Response(null, { status: 503 });
+  });
+  const result = api(
+    new URL(
+      "https://example.org/api/markets/wallet/0x" + "d".repeat(40) + "/profile",
+    ),
+    {},
+    new AbortController().signal,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const aborted = waitSignal.aborted;
+  gate.resolve();
+  assert.equal((await result).status, 502);
+  assert.ok(aborted);
+});
+
+test("Activity page errors keep recent transfers visible and allow immediate retry", async (t) => {
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: { all_time_pnl: { economic_pnl: 8, fees_paid: -2 } },
+      });
+    if (url.pathname === "/v2/user-pnl")
+      return Response.json({ data: { points: [] } });
+    if (
+      url.pathname === "/v2/activity" &&
+      url.searchParams.get("type").includes("DEPOSIT")
+    ) {
+      const first = !url.searchParams.has("cursor");
+      if (!first && ++attempts === 1)
+        return new Response(null, { status: 503 });
+      return Response.json({
+        data: [
+          { type: "DEPOSIT", usdc_size: 100, timestamp: first ? 300 : 200 },
+        ],
+        pagination: { has_more: first, next_cursor: "two" },
+      });
+    }
+    if (url.hostname.includes("publicnode"))
+      return Response.json([1, 2, 3].map((id) => ({ id, result: "0x0" })));
+    return Response.json({ data: [] });
+  });
+  const url = new URL(
+    "https://example.org/api/markets/wallet/0x" + "e".repeat(40) + "/profile",
+  );
+  const profile = await (await api(url, {})).json();
+  assert.equal(profile.cashflowSummary.totalDeposited, 100);
+  assert.equal(profile.cashflowSummary.truncated, true);
+  assert.equal(profile.partial, true);
+  assert.equal(
+    (await (await api(url, {})).json()).cashflowSummary.totalDeposited,
+    200,
+  );
+});
+
+test("Transfer pages share one timeout budget", async (t) => {
+  let now = Date.now();
+  const budgets = [];
+  const timeouts = new WeakMap();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    const signal = new AbortController().signal;
+    timeouts.set(signal, ms);
+    return signal;
+  });
+  t.mock.method(globalThis, "fetch", async (input, { signal }) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: { all_time_pnl: { economic_pnl: 8, fees_paid: -2 } },
+      });
+    if (
+      url.pathname === "/v2/activity" &&
+      url.searchParams.get("type").includes("DEPOSIT")
+    ) {
+      budgets.push(timeouts.get(signal));
+      now += 9000;
+      return Response.json({
+        data: [{ type: "DEPOSIT", usdc_size: 75, timestamp: 123 }],
+        pagination: { has_more: true, next_cursor: String(now) },
+      });
+    }
+    return new Response(null, { status: 503 });
+  });
+  const url = new URL(
+    "https://example.org/api/markets/wallet/0x" + "f".repeat(40) + "/profile",
+  );
+  const profile = await (await api(url, {})).json();
+  assert.deepEqual(budgets, [12000, 3000]);
+  assert.ok(profile.cashflowSummary.truncated);
+});

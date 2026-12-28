@@ -22,7 +22,7 @@ import { date, dollars, money, shortWallet } from "./market";
 import { liveFeedUrl, Segments } from "./ui";
 import type { RecentTrader } from "./recentTraders";
 
-const walletRe = /^0x[0-9a-fA-F]{40}$/;
+const walletRe = /^0x[0-9a-f]{40}$/i;
 
 const categoryOptions: [LeaderboardCategory, string][] = [
   ["OVERALL", "All"],
@@ -36,25 +36,17 @@ const categoryOptions: [LeaderboardCategory, string][] = [
   ["WEATHER", "Weather"],
 ];
 
-export function TradersView({
-  sample,
-  recent,
-  clearRecent,
-  onSearchResult,
-  onInspectWallet,
-}: {
-  sample: boolean;
+type TraderSearchProps = {
   recent: RecentTrader[];
   clearRecent: () => void;
   onSearchResult: (wallet: string, label?: string) => void;
-  onInspectWallet: (wallet: string, label?: string) => void;
-}) {
-  const [boardTab, setBoardTab] = useState<"leaderboard" | "winners">(
-    "leaderboard",
-  );
-  const [period, setPeriod] = useState<LeaderboardPeriod>("WEEK");
-  const [category, setCategory] = useState<LeaderboardCategory>("OVERALL");
-  const [sortBy, setSortBy] = useState<LeaderboardSort>("PNL");
+};
+
+function TraderSearch({
+  recent,
+  clearRecent,
+  onSearchResult,
+}: TraderSearchProps) {
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
   const request = useRef(0);
@@ -62,46 +54,9 @@ export function TradersView({
   const [searchOpen, setSearchOpen] = useState(false);
   const [walletError, setWalletError] = useState("");
 
-  const board = useLeaderboard(
-    period,
-    category,
-    sortBy,
-    !sample && boardTab === "leaderboard",
-  );
-  const winners = useBiggestWinners(
-    period,
-    category,
-    !sample && boardTab === "winners",
-  );
-  const profileSearch = useProfileSearch(queryInput, !sample);
-
-  const summary = useMemo(() => {
-    const rows = board.data ?? [];
-    const totalPnl = rows.reduce((acc, r) => acc + r.pnl, 0);
-    const totalVol = rows.reduce((acc, r) => acc + r.volume, 0);
-    const pnls = rows.map((r) => r.pnl).sort((a, b) => a - b);
-    const mid = Math.floor(pnls.length / 2);
-    const medianPnl = pnls.length
-      ? pnls.length % 2
-        ? pnls[mid]
-        : (pnls[mid - 1] + pnls[mid]) / 2
-      : 0;
-    return { count: rows.length, totalPnl, totalVol, medianPnl };
-  }, [board.data]);
-
-  const winnerSummary = useMemo(() => {
-    const rows = winners.data ?? [];
-    const totalPnl = rows.reduce((acc, r) => acc + r.pnl, 0);
-    const topWin = rows.reduce((best, r) => Math.max(best, r.pnl), 0);
-    const topMult = rows.reduce(
-      (best, r) => (r.multiple && r.multiple > best ? r.multiple : best),
-      0,
-    );
-    return { count: rows.length, totalPnl, topWin, topMult };
-  }, [winners.data]);
-
   const trimmed = queryInput.trim();
   const isAddress = walletRe.test(trimmed);
+  const profileSearch = useProfileSearch(queryInput, !isAddress);
   const showRecent = !trimmed && recent.length > 0;
   const showDropdown =
     searchOpen && (showRecent || (trimmed.length >= 2 && !isAddress));
@@ -132,7 +87,7 @@ export function TradersView({
       ? profileSearch
       : await profileSearch.refetch({ cancelRefetch: false });
     if (!input.current || request.current !== id) return;
-    const first = results.data?.[0];
+    const first = results.isSuccess ? results.data?.[0] : undefined;
     if (first) return inspect(first.wallet, first.name);
     setSearchOpen(false);
     setWalletError(
@@ -141,6 +96,220 @@ export function TradersView({
         : "No Polymarket profile matched that name or address",
     );
   }
+
+  return (
+    <div
+      className="trader-search-wrap"
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (
+          e.key === "ArrowDown" &&
+          !searchOpen &&
+          e.target === input.current
+        ) {
+          e.preventDefault();
+          setSearchOpen(true);
+        } else if (e.key === "Escape") {
+          request.current++;
+          e.stopPropagation();
+          input.current?.focus();
+          setSearchOpen(false);
+          setWalletError("");
+        } else if (
+          showDropdown &&
+          (e.key === "ArrowDown" || e.key === "ArrowUp")
+        ) {
+          const rows = Array.from(
+            e.currentTarget.querySelectorAll<HTMLButtonElement>(
+              '[role="option"]',
+            ),
+          );
+          if (!rows.length) return;
+          e.preventDefault();
+          const index = rows.findIndex((row) => row === e.target);
+          const next =
+            e.key === "ArrowDown"
+              ? Math.min(index + 1, rows.length - 1)
+              : index - 1;
+          (rows[next] ?? input.current)?.focus();
+        }
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          request.current++;
+          setSearchOpen(false);
+        }
+      }}
+    >
+      <form className="wallet-lookup" onSubmit={submitLookup}>
+        <div className="search wallet-search">
+          <Search />
+          <input
+            aria-label="Search trader by username or 0x wallet"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={hasOptions}
+            aria-controls={hasOptions ? listId : undefined}
+            placeholder="Trader username or 0x… wallet"
+            value={queryInput}
+            maxLength={60}
+            ref={input}
+            autoComplete="off"
+            aria-haspopup="listbox"
+            onFocus={() => setSearchOpen(true)}
+            onClick={() => setSearchOpen(true)}
+            onChange={(e) => {
+              request.current++;
+              setSearchOpen(true);
+              setQueryInput(e.target.value);
+              if (walletError) setWalletError("");
+            }}
+          />
+          {queryInput && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => {
+                request.current++;
+                input.current?.focus();
+                setSearchOpen(true);
+                setQueryInput("");
+                setWalletError("");
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+        <button className="control primary" type="submit">
+          {isAddress ? <Wallet size={15} /> : <UserSearch size={15} />}
+          {isAddress ? "Inspect wallet" : "Find trader"}
+        </button>
+        {walletError && (
+          <span className="field-error" role="alert">
+            {walletError}
+          </span>
+        )}
+      </form>
+
+      {showDropdown && (
+        <div className="profile-dropdown">
+          {showRecent && (
+            <div className="recent-header">
+              <span>Recent searches</span>
+              <button
+                type="button"
+                aria-label="Clear recent traders"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  input.current?.focus();
+                  clearRecent();
+                }}
+              >
+                Clear
+              </button>
+            </div>
+          )}
+          <div
+            id={listId}
+            role={hasOptions ? "listbox" : "status"}
+            aria-label={
+              showRecent
+                ? "Recent trader searches"
+                : "Matching Polymarket profiles"
+            }
+          >
+            {!showRecent && profileSearch.isPending ? (
+              <p className="muted">Searching Polymarket profiles…</p>
+            ) : !showRecent && profileSearch.isError ? (
+              <p className="muted">Profile search unavailable right now.</p>
+            ) : !options.length ? (
+              <p className="muted">No profiles matched “{trimmed}”</p>
+            ) : (
+              options.map((hit) => (
+                <button
+                  onMouseDown={(e) => e.preventDefault()}
+                  key={hit.wallet}
+                  role="option"
+                  onClick={() => inspect(hit.wallet, hit.name)}
+                >
+                  {showRecent ? <History size={15} /> : <Wallet size={15} />}
+                  <span className="profile-hit-main">
+                    <strong>{hit.name}</strong>
+                    <small className="mono">
+                      {shortWallet(hit.wallet)}
+                      {"pseudonym" in hit &&
+                      hit.pseudonym &&
+                      hit.pseudonym !== hit.name
+                        ? " · " + hit.pseudonym
+                        : ""}
+                    </small>
+                  </span>
+                  <span className="inspect-cue">
+                    Dossier <ArrowUpRight size={13} />
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TradersView({
+  sample,
+  recent,
+  clearRecent,
+  onSearchResult,
+  onInspectWallet,
+}: TraderSearchProps & {
+  sample: boolean;
+  onInspectWallet: (wallet: string, label?: string) => void;
+}) {
+  const [boardTab, setBoardTab] = useState<"leaderboard" | "winners">(
+    "leaderboard",
+  );
+  const [period, setPeriod] = useState<LeaderboardPeriod>("WEEK");
+  const [category, setCategory] = useState<LeaderboardCategory>("OVERALL");
+  const [sortBy, setSortBy] = useState<LeaderboardSort>("PNL");
+  const board = useLeaderboard(
+    period,
+    category,
+    sortBy,
+    !sample && boardTab === "leaderboard",
+  );
+  const winners = useBiggestWinners(
+    period,
+    category,
+    !sample && boardTab === "winners",
+  );
+
+  const summary = useMemo(() => {
+    const rows = board.data ?? [];
+    const totalPnl = rows.reduce((acc, r) => acc + r.pnl, 0);
+    const totalVol = rows.reduce((acc, r) => acc + r.volume, 0);
+    const pnls = rows.map((r) => r.pnl).sort((a, b) => a - b);
+    const mid = Math.floor(pnls.length / 2);
+    const medianPnl = pnls.length
+      ? pnls.length % 2
+        ? pnls[mid]
+        : (pnls[mid - 1] + pnls[mid]) / 2
+      : 0;
+    return { count: rows.length, totalPnl, totalVol, medianPnl };
+  }, [board.data]);
+
+  const winnerSummary = useMemo(() => {
+    const rows = winners.data ?? [];
+    const totalPnl = rows.reduce((acc, r) => acc + r.pnl, 0);
+    const topWin = rows.reduce((best, r) => Math.max(best, r.pnl), 0);
+    const topMult = rows.reduce(
+      (best, r) => (r.multiple && r.multiple > best ? r.multiple : best),
+      0,
+    );
+    return { count: rows.length, totalPnl, topWin, topMult };
+  }, [winners.data]);
 
   if (sample) {
     return (
@@ -237,159 +406,11 @@ export function TradersView({
       )}
 
       <div className="toolbar traders-bar">
-        <div
-          className="trader-search-wrap"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              request.current++;
-              e.stopPropagation();
-              input.current?.focus();
-              setSearchOpen(false);
-              setWalletError("");
-            } else if (
-              showDropdown &&
-              (e.key === "ArrowDown" || e.key === "ArrowUp")
-            ) {
-              const rows = Array.from(
-                e.currentTarget.querySelectorAll<HTMLButtonElement>(
-                  '[role="option"]',
-                ),
-              );
-              if (!rows.length) return;
-              e.preventDefault();
-              const index = rows.findIndex((row) => row === e.target);
-              const next =
-                e.key === "ArrowDown"
-                  ? Math.min(index + 1, rows.length - 1)
-                  : index - 1;
-              (rows[next] ?? input.current)?.focus();
-            }
-          }}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget)) {
-              request.current++;
-              setSearchOpen(false);
-            }
-          }}
-        >
-          <form className="wallet-lookup" onSubmit={submitLookup}>
-            <div className="search wallet-search">
-              <Search />
-              <input
-                aria-label="Search trader by username or 0x wallet"
-                role="combobox"
-                aria-autocomplete="list"
-                aria-expanded={hasOptions}
-                aria-controls={hasOptions ? listId : undefined}
-                placeholder="Trader username or 0x… wallet"
-                value={queryInput}
-                maxLength={60}
-                ref={input}
-                autoComplete="off"
-                aria-haspopup="listbox"
-                onFocus={() => setSearchOpen(true)}
-                onClick={() => setSearchOpen(true)}
-                onChange={(e) => {
-                  request.current++;
-                  setSearchOpen(true);
-                  setQueryInput(e.target.value);
-                  if (walletError) setWalletError("");
-                }}
-              />
-              {queryInput && (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => {
-                    request.current++;
-                    input.current?.focus();
-                    setQueryInput("");
-                    setWalletError("");
-                  }}
-                >
-                  <X size={14} />
-                </button>
-              )}
-            </div>
-            <button className="control primary" type="submit">
-              {isAddress ? <Wallet size={15} /> : <UserSearch size={15} />}
-              {isAddress ? "Inspect wallet" : "Find trader"}
-            </button>
-            {walletError && (
-              <span className="field-error" role="alert">
-                {walletError}
-              </span>
-            )}
-          </form>
-
-          {showDropdown && (
-            <div className="profile-dropdown">
-              {showRecent && (
-                <div className="recent-header">
-                  <span>Recent searches</span>
-                  <button
-                    type="button"
-                    aria-label="Clear recent traders"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      input.current?.focus();
-                      clearRecent();
-                    }}
-                  >
-                    Clear
-                  </button>
-                </div>
-              )}
-              <div
-                id={listId}
-                role={hasOptions ? "listbox" : "status"}
-                aria-label={
-                  showRecent
-                    ? "Recent trader searches"
-                    : "Matching Polymarket profiles"
-                }
-              >
-                {!showRecent && profileSearch.isPending ? (
-                  <p className="muted">Searching Polymarket profiles…</p>
-                ) : !showRecent && profileSearch.isError ? (
-                  <p className="muted">Profile search unavailable right now.</p>
-                ) : !options.length ? (
-                  <p className="muted">No profiles matched “{trimmed}”</p>
-                ) : (
-                  options.map((hit) => (
-                    <button
-                      onMouseDown={(e) => e.preventDefault()}
-                      key={hit.wallet}
-                      role="option"
-                      onClick={() => inspect(hit.wallet, hit.name)}
-                    >
-                      {showRecent ? (
-                        <History size={15} />
-                      ) : (
-                        <Wallet size={15} />
-                      )}
-                      <span className="profile-hit-main">
-                        <strong>{hit.name}</strong>
-                        <small className="mono">
-                          {shortWallet(hit.wallet)}
-                          {"pseudonym" in hit &&
-                          hit.pseudonym &&
-                          hit.pseudonym !== hit.name
-                            ? " · " + hit.pseudonym
-                            : ""}
-                        </small>
-                      </span>
-                      <span className="inspect-cue">
-                        Dossier <ArrowUpRight size={13} />
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
+        <TraderSearch
+          recent={recent}
+          clearRecent={clearRecent}
+          onSearchResult={onSearchResult}
+        />
         <div className="traders-filters">
           <Segments<"leaderboard" | "winners">
             label="Traders view"

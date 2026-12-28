@@ -122,10 +122,13 @@ export function summarize(raw, parent = raw?.events?.[0]) {
   };
 }
 
-async function remote(path, params, signal) {
+const requestTimeout = 12_000;
+async function remote(path, params, signal, timeoutMs = requestTimeout) {
+  signal?.throwIfAborted();
+  if (timeoutMs <= 0) throw Error("Feed request timed out");
   const url = new URL(path);
   url.search = new URLSearchParams(params);
-  const timeout = AbortSignal.timeout(12000);
+  const timeout = AbortSignal.timeout(timeoutMs);
   const res = await fetch(url, {
     signal:
       signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : timeout,
@@ -135,20 +138,65 @@ async function remote(path, params, signal) {
   return res.json();
 }
 
-// Cache resolved values only. Worker request streams cannot cross isolate request contexts.
 const memory = new Map();
+const pending = new Map();
+
 function put(key, value, ttl) {
+  memory.delete(key);
   if (memory.size >= 850) memory.delete(memory.keys().next().value);
   memory.set(key, { value, until: Date.now() + 1000 * ttl });
   return value;
 }
-async function cached(key, ttl, load) {
+
+function fresh(key) {
   const hit = memory.get(key);
   if (hit && Date.now() < hit.until) return hit.value;
-  const value = await load();
-  if (key.startsWith("profile:") && value.partial) return value;
-  return put(key, value, ttl);
 }
+
+async function cached(key, ttl, signal, load) {
+  signal?.throwIfAborted();
+  const hit = fresh(key);
+  if (hit !== undefined) return hit;
+
+  async function read(sharedSignal) {
+    const value = await load(sharedSignal);
+    sharedSignal?.throwIfAborted();
+    if (key.startsWith("profile:") && value.partial) return value;
+    return put(key, value, ttl);
+  }
+
+  // Only Pages supplies subscriber signals. Worker requests must never share live I/O.
+  if (!signal) return read();
+  let job = pending.get(key);
+  if (!job) {
+    const controller = new AbortController();
+    const promise = read(controller.signal)
+      .catch((error) => {
+        controller.abort();
+        throw error;
+      })
+      .finally(() => {
+        if (pending.get(key) === job) pending.delete(key);
+      });
+    job = { controller, promise, readers: 0 };
+    pending.set(key, job);
+  }
+  job.readers++;
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      if (--job.readers === 0 && pending.get(key) === job) {
+        pending.delete(key);
+        job.controller.abort();
+      }
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    job.promise
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 function ranked(rows) {
   const unique = new Map();
   for (const m of rows) if (m) unique.set(m.id, m);
@@ -161,7 +209,7 @@ const sampleView = (s) => ({
 });
 async function overview(sample, signal) {
   try {
-    return await cached("overview", 120, async () => {
+    return await cached("overview", 120, signal, async (signal) => {
       const results = await Promise.allSettled(
         [
           ["volumeNum", 0],
@@ -207,7 +255,7 @@ async function overview(sample, signal) {
   }
 }
 function lookup(id, signal) {
-  return cached("id:" + id, 120, async () => {
+  return cached("id:" + id, 120, signal, async (signal) => {
     const rows = await remote(
       gamma + "/markets",
       { id, include_tag: true },
@@ -232,7 +280,9 @@ async function search(q, signal) {
       .filter((e) => e && !e.closed)
       .flatMap((e) => list(e.markets).map((m) => summarize(m, e))),
   ).slice(0, 100);
-  for (const m of rows) put("id:" + m.id, m, 120);
+  for (const m of rows) {
+    if (fresh("id:" + m.id) === undefined) put("id:" + m.id, m, 120);
+  }
   return rows;
 }
 export function normalizeHistory(payload) {
@@ -559,6 +609,7 @@ async function fetchPolygonCash(address, signal) {
     params: [{ to, data: callData }, "latest"],
   }));
   for (const rpc of polygonRpcs) {
+    signal?.throwIfAborted();
     try {
       const timeout = AbortSignal.timeout(6000);
       const res = await fetch(rpc, {
@@ -603,9 +654,25 @@ async function fetchActivity(address, signal, transfers) {
   const events = [];
   const cursors = new Set();
   let truncated = false;
+  let interrupted = false;
+  const deadline = Date.now() + requestTimeout;
   for (let page = 0; page < maxPages; page++) {
-    const body = await remote(data + "/activity", params, signal);
-    if (!Array.isArray(body?.data)) throw Error("Invalid activity response");
+    let body;
+    try {
+      body = await remote(
+        data + "/activity",
+        params,
+        signal,
+        deadline - Date.now(),
+      );
+      if (!Array.isArray(body?.data)) throw Error("Invalid activity response");
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!events.length) throw error;
+      interrupted = true;
+      truncated = true;
+      break;
+    }
     for (const row of body.data) {
       if (!kinds.includes(row?.type)) continue;
       const amount = num(row.usdc_size) ?? num(row.size);
@@ -629,15 +696,53 @@ async function fetchActivity(address, signal, transfers) {
     params.cursor = cursor;
   }
   events.sort((a, b) => b.timestamp - a.timestamp);
-  return { events, truncated };
+  return { events, truncated, interrupted };
+}
+
+async function fetchStats(address, signal) {
+  const statsRes = await remote(
+    data + "/user-stats",
+    { user: address },
+    signal,
+  );
+  const st = statsRes?.data;
+  const allPnl = st?.all_time_pnl;
+  if (num(allPnl?.economic_pnl) === null || num(allPnl?.fees_paid) === null)
+    throw Error("Missing all-time wallet stats");
+
+  return st;
+}
+
+async function fetchOpenPortfolio(address, signal) {
+  const openRes = await remote(
+    data + "/positions",
+    { user: address, status: "OPEN", limit: 100 },
+    signal,
+  ).catch(() => null);
+  signal?.throwIfAborted();
+  const openUnavailable = !Array.isArray(openRes?.data);
+  const openPositions = openUnavailable ? [] : normalizePositions(openRes);
+  const openTruncated =
+    Boolean(openRes?.pagination?.has_more) ||
+    (!openUnavailable && openPositions.length !== openRes.data.length);
+  let openValue = null;
+  if (openTruncated || openUnavailable) {
+    const value = await remote(
+      data + "/value",
+      { user: address },
+      signal,
+    ).catch(() => null);
+    openValue = num(value?.data?.value);
+  }
+  return { openPositions, openValue, openUnavailable, openTruncated };
 }
 
 async function fetchWalletProfile(address, signal) {
   const [
     pubRes,
-    statsRes,
+    st,
     pnlRes,
-    openRes,
+    { openPositions, openValue, openUnavailable, openTruncated },
     closedRes,
     redeemRes,
     cfRes,
@@ -645,17 +750,13 @@ async function fetchWalletProfile(address, signal) {
     balances,
   ] = await Promise.all([
     remote(gamma + "/public-profile", { address }, signal).catch(() => ({})),
-    remote(data + "/user-stats", { user: address }, signal),
+    fetchStats(address, signal),
     remote(
       data + "/user-pnl",
       { user: address, interval: "all", fidelity: "1d" },
       signal,
     ).catch(() => null),
-    remote(
-      data + "/positions",
-      { user: address, status: "OPEN", limit: 100 },
-      signal,
-    ).catch(() => null),
+    fetchOpenPortfolio(address, signal),
     remote(
       data + "/positions",
       {
@@ -684,11 +785,7 @@ async function fetchWalletProfile(address, signal) {
   ]);
 
   const pub = pubRes && typeof pubRes === "object" ? pubRes : {};
-  const st = statsRes?.data;
-  const allPnl = st?.all_time_pnl;
-  if (num(allPnl?.economic_pnl) === null || num(allPnl?.fees_paid) === null)
-    throw Error("Missing all-time wallet stats");
-
+  const allPnl = st.all_time_pnl;
   const rawPoints = pnlRes?.data?.points;
   const equityCurve = list(rawPoints)
     .map((pt) => {
@@ -728,20 +825,6 @@ async function fetchWalletProfile(address, signal) {
   const totalWithdrawn = wds.reduce((acc, e) => acc + e.amount, 0);
   const netDeposited = Number((totalDeposited - totalWithdrawn).toFixed(2));
 
-  const openUnavailable = !Array.isArray(openRes?.data);
-  const openPositions = openUnavailable ? [] : normalizePositions(openRes);
-  const openTruncated =
-    Boolean(openRes?.pagination?.has_more) ||
-    (!openUnavailable && openPositions.length !== openRes.data.length);
-  let openValue = null;
-  if (openTruncated || openUnavailable) {
-    const value = await remote(
-      data + "/value",
-      { user: address },
-      signal,
-    ).catch(() => null);
-    openValue = num(value?.data?.value);
-  }
   const mergedClosed = new Map();
   const closedBatches = [closedRes, redeemRes];
   for (const batch of closedBatches) {
@@ -838,7 +921,9 @@ async function fetchWalletProfile(address, signal) {
     payoutsTruncated: payoutRes?.truncated ?? false,
     partial:
       !payoutRes ||
+      payoutRes.interrupted ||
       !cfRes ||
+      cfRes.interrupted ||
       historyUnavailable ||
       openUnavailable ||
       closedUnavailable ||
@@ -860,6 +945,7 @@ async function fetchWalletProfile(address, signal) {
 }
 
 export async function api(url, source, signal) {
+  signal?.throwIfAborted();
   const sample = typeof source === "function" ? source : () => source;
   const path = url.pathname.slice("/api/markets".length);
   const demo = url.searchParams.get("sample") === "true";
@@ -877,14 +963,14 @@ export async function api(url, source, signal) {
     if (path === "/search") {
       const q = url.searchParams.get("q")?.trim();
       if (!q || q.length < 2 || q.length > 80) return fail(422);
-      return json(await cached("q:" + q, 90, () => search(q, signal)));
+      return json(await cached("q:" + q, 90, signal, (s) => search(q, s)));
     }
     if (path === "/profiles/search") {
       const q = url.searchParams.get("q")?.trim();
       if (!q || q.length < 2 || q.length > 60) return fail(422);
       return json(
-        await cached("ps:" + q.toLowerCase(), 60, () =>
-          searchProfiles(q, signal),
+        await cached("ps:" + q.toLowerCase(), 60, signal, (s) =>
+          searchProfiles(q, s),
         ),
       );
     }
@@ -898,8 +984,8 @@ export async function api(url, source, signal) {
       )
         return fail(422);
       return json(
-        await cached("flow:" + minAmount, 15, () =>
-          fetchFlow(minAmount, signal),
+        await cached("flow:" + minAmount, 15, signal, (s) =>
+          fetchFlow(minAmount, s),
         ),
       );
     }
@@ -916,8 +1002,8 @@ export async function api(url, source, signal) {
       )
         return fail(422);
       return json(
-        await cached(`lb:${period}:${category}:${sortBy}`, 120, () =>
-          fetchLeaderboard(period, category, sortBy, signal),
+        await cached(`lb:${period}:${category}:${sortBy}`, 120, signal, (s) =>
+          fetchLeaderboard(period, category, sortBy, s),
         ),
         60,
       );
@@ -933,8 +1019,8 @@ export async function api(url, source, signal) {
       )
         return fail(422);
       return json(
-        await cached(`win:${period}:${category}`, 120, () =>
-          fetchBiggestWinners(period, category, signal),
+        await cached(`win:${period}:${category}`, 120, signal, (s) =>
+          fetchBiggestWinners(period, category, s),
         ),
         60,
       );
@@ -943,8 +1029,8 @@ export async function api(url, source, signal) {
     if (profileMatch) {
       const address = profileMatch[1].toLowerCase();
       return json(
-        await cached("profile:" + address, 45, () =>
-          fetchWalletProfile(address, signal),
+        await cached("profile:" + address, 45, signal, (s) =>
+          fetchWalletProfile(address, s),
         ),
       );
     }
@@ -952,8 +1038,8 @@ export async function api(url, source, signal) {
     if (walletMatch) {
       const address = walletMatch[1].toLowerCase();
       return json(
-        await cached("wallet:" + address, 30, () =>
-          fetchWalletPositions(address, signal),
+        await cached("wallet:" + address, 30, signal, (s) =>
+          fetchWalletPositions(address, s),
         ),
       );
     }
@@ -964,6 +1050,15 @@ export async function api(url, source, signal) {
     const [, id, kind] = match;
     if (demo && kind === "history")
       return json((await sample()).histories[id] ?? []);
+    const mode =
+      kind === "history" && url.searchParams.get("intraday") === "true"
+        ? "intraday"
+        : kind;
+    // History stays fresh longer than its market metadata.
+    if (mode === "history" && fresh("id:" + id) !== null) {
+      const history = fresh(id + ":history");
+      if (history !== undefined) return json(history, 60);
+    }
     const market = await lookup(id, signal);
     if (!market) return fail(404);
     if (!kind) return json(market);
@@ -972,15 +1067,12 @@ export async function api(url, source, signal) {
       ((kind === "trades" || kind === "holders") && !market.condition)
     )
       return fail(404);
-    const mode =
-      kind === "history" && url.searchParams.get("intraday") === "true"
-        ? "intraday"
-        : kind;
     return json(
       await cached(
         id + ":" + mode,
         { history: 300, intraday: 60, book: 10, trades: 15, holders: 60 }[mode],
-        () => detail(market, mode, signal),
+        signal,
+        (s) => detail(market, mode, s),
       ),
       mode === "history" ? 60 : 0,
     );

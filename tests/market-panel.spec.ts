@@ -1,0 +1,202 @@
+import { expect, test, type Page } from "@playwright/test";
+import { mockLiveFeeds } from "./feeds";
+
+const now = Date.UTC(2026, 6, 18, 12) / 1000;
+
+async function setupMarkets(page: Page) {
+  await page.route("https://**/*", (route) => route.abort());
+  await mockLiveFeeds(page);
+  const demo = await (
+    await page.request.get("/api/markets?sample=true")
+  ).json();
+  const base = {
+    ...demo.markets[0],
+    event: "test-series",
+    token: null,
+    outcomes: ["North", "South"],
+    volume: 500000,
+    change24h: 0.02,
+  };
+  await page.route("**/api/markets", (route) =>
+    route.fulfill({
+      json: {
+        source: "live",
+        timestamp: now,
+        markets: [
+          { ...base, id: "901", question: "First round", probability: 0.6 },
+          {
+            ...base,
+            id: "902",
+            question: "Second round",
+            probability: 0.7,
+            change24h: 0.01,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/markets/*/history**", (route) =>
+    route.fulfill({
+      json: route.request().url().includes("/901/")
+        ? [
+            [now - 7200, 0.3],
+            [now - 3600, 0.5],
+            [now, 0.6],
+          ]
+        : [
+            [now + 10 * 86400, 0.4],
+            [now + 11 * 86400, 0.7],
+          ],
+    }),
+  );
+  await page.goto("/");
+  await expect(page.locator(".select-market")).toContainText("First round");
+}
+
+test("comparison cannot displace the market history or change its odds format", async ({
+  page,
+}) => {
+  await setupMarkets(page);
+  await page.getByRole("button", { name: "Odds format %" }).click();
+  const chart = page.getByRole("slider", { name: /Price history/ });
+  await expect(chart).toHaveAttribute("aria-valuetext", /60¢/);
+  await expect(chart.locator(".extrema-label").first()).toHaveText("H 60¢");
+  await expect(page.locator(".day-range dd")).toContainText("30¢");
+  await page.getByRole("button", { name: "Compare markets" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Second round/ })
+    .click();
+  await expect(page.locator(".comparison")).toContainText("No overlap");
+  await expect(chart.locator("path.series")).toHaveCount(1);
+  await chart.press("Home");
+  await expect(chart).toHaveAttribute("aria-valuetext", /30¢/);
+  await page.getByRole("button", { name: "Remove comparison" }).click();
+  await page.locator(".select-market").click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Second round/ })
+    .click();
+  await expect(chart).toHaveAttribute("aria-valuetext", /70¢/);
+  await expect(page.locator(".comparison")).toHaveCount(0);
+});
+
+test("step depth follows the displayed liquidity and sell impact has the right sign", async ({
+  page,
+}) => {
+  await setupMarkets(page);
+  await page.route("**/api/markets/*/book", (route) =>
+    route.fulfill({
+      json: {
+        bids: [
+          [0.5, 1000],
+          [0.4, 1000],
+        ],
+        asks: [
+          [0.6, 1000],
+          [0.7, 1000],
+        ],
+        timestamp: now,
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "Market details" }).click();
+  const dialog = page.getByRole("dialog", { name: "Market details" });
+  const chart = dialog.locator(".depth-chart svg");
+  await expect(chart).toBeVisible();
+  const area = await chart.boundingBox();
+  await chart.hover({ position: { x: area!.width * 0.12, y: 45 } });
+  await expect(dialog.locator(".depth-caption")).toContainText("Bid 50¢");
+  await expect(dialog.locator(".depth-caption")).toContainText(
+    "Cumulative $500",
+  );
+  await dialog.getByRole("button", { name: "Sell North" }).click();
+  await dialog.getByLabel("Simulated order size in USD").fill("900");
+  await expect(dialog.locator(".sim-readout")).toContainText("−5¢");
+  await expect(dialog.locator(".sim-readout")).toContainText("$900");
+});
+
+test("related contracts open at the top and the active detail tab is reachable on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 560 });
+  await setupMarkets(page);
+  await page.getByRole("button", { name: "Market details" }).click();
+  const dialog = page.getByRole("dialog", { name: "Market details" });
+  const order = dialog.getByRole("button", { name: "Order book", exact: true });
+  await order.press("End");
+  const related = dialog.getByRole("button", { name: "Related", exact: true });
+  await expect(related).toHaveAttribute("aria-pressed", "true");
+  await expect(related).toBeInViewport({ ratio: 0.99 });
+  await dialog.getByRole("button", { name: /Second round/ }).click();
+  await expect(
+    dialog.getByRole("heading", { name: "Second round" }),
+  ).toBeInViewport();
+  await expect(order).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/#902$/);
+});
+
+test("the calculator starts at the market and maps both outcome names to the right price", async ({
+  page,
+}) => {
+  await setupMarkets(page);
+  await page.getByRole("button", { name: "Market details" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Calculator", exact: true }).click();
+  const fair = dialog.getByRole("slider", { name: /fair probability/ });
+  await expect(fair).toHaveValue("60");
+  await expect(dialog.locator(".calc-summary")).toContainText("Pass");
+  await fair.press("Home");
+  await expect(dialog.locator(".calc-summary")).toContainText("Buy South");
+  await expect(dialog.locator(".calc-summary")).toContainText("40%");
+  await fair.press("End");
+  await expect(dialog.locator(".calc-summary")).toContainText("Buy North");
+  await expect(dialog.locator(".calc-summary")).toContainText("60%");
+});
+
+test("editing an alert in one tab updates the other without firing on an unchanged quote", async ({
+  page,
+  context,
+}) => {
+  await setupMarkets(page);
+  const second = await context.newPage();
+  await setupMarkets(second);
+  await page.getByRole("button", { name: "Set price alert" }).click();
+  const input = page.getByLabel("Target probability");
+  await input.fill("60");
+  await page.getByRole("button", { name: "Save alert" }).click();
+  await expect(input).toBeVisible();
+  expect(
+    await input.evaluate(
+      (field: HTMLInputElement) => field.validity.customError,
+    ),
+  ).toBe(true);
+  await input.fill("65");
+  await page.getByRole("button", { name: "Save alert" }).click();
+  await second.getByRole("button", { name: "Edit alert" }).click();
+  await expect(second.getByLabel("Target probability")).toHaveValue("65");
+  await second.getByRole("button", { name: "Delete alert" }).click();
+  await expect(
+    page.getByRole("button", { name: "Set price alert" }),
+  ).toBeVisible();
+  await expect(page.locator(".alert-toast")).toHaveCount(0);
+  await second.close();
+});
+
+test("zero-notional trades do not invent a 50 percent buy share", async ({
+  page,
+}) => {
+  await setupMarkets(page);
+  await page.route("**/api/markets/*/trades", (route) =>
+    route.fulfill({
+      json: [
+        { timestamp: now, price: 0, size: 200, side: "SELL", outcome: "South" },
+      ],
+    }),
+  );
+  await page.getByRole("button", { name: "Market details" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Trades", exact: true }).click();
+  await expect(dialog.locator(".imbalance")).toHaveText("1 fill · $0");
+  await expect(dialog.locator(".split-bar")).toHaveCount(0);
+});

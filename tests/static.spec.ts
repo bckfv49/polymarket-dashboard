@@ -69,3 +69,52 @@ test("the static build loads the dated sample after an upstream outage", async (
   await expect(page.locator(".notice")).toContainText("Live feed unavailable");
   await expect(page.locator(".series").first()).toBeVisible();
 });
+
+test("the trader bundle loads on demand under the Pages prefix while market quotes are offline", async ({
+  page,
+  baseURL,
+}) => {
+  const bundles: string[] = [];
+  page.on("request", (request) => {
+    if (/\/WalletModal-[\w-]+\.js$/.test(request.url()))
+      bundles.push(request.url());
+  });
+  await page.route("https://**/*", (route) => {
+    const url = new URL(route.request().url());
+    const headers = { "Access-Control-Allow-Origin": "*" };
+    if (url.pathname === "/v2/leaderboard")
+      return route.fulfill({
+        headers,
+        json: {
+          data: [
+            {
+              user_id: "0x" + "7".repeat(40),
+              user_name: "MarketReader",
+              volume: 1000,
+              pnl: 100,
+            },
+          ],
+        },
+      });
+    if (url.pathname === "/v2/user-stats")
+      return route.fulfill({
+        headers,
+        json: { data: { all_time_pnl: { economic_pnl: 100, fees_paid: -12 } } },
+      });
+    return route.abort();
+  });
+  await page.goto("./?tab=traders");
+  await expect(page.locator(".feed")).toContainText("Sample");
+  const trader = page.getByRole("button", { name: "Inspect MarketReader" });
+  await expect(trader).toBeVisible();
+  expect(bundles).toHaveLength(0);
+  await trader.click();
+  const dialog = page.getByRole("dialog", { name: "Wallet positions" });
+  await dialog.getByText("Fees & Rewards").click();
+  await expect(dialog.locator(".deposit-kpis")).toContainText("−$12");
+  await page.keyboard.press("Escape");
+  await trader.click();
+  await expect(dialog).toBeVisible();
+  expect(bundles).toHaveLength(1);
+  expect(bundles[0].startsWith(baseURL!)).toBe(true);
+});

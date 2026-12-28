@@ -12,12 +12,8 @@ export default defineConfig({
   testDir: "tests",
   testMatch: isStatic
     ? ["**/static.spec.ts", "**/screens.spec.ts"]
-    : [
-        "**/terminal.spec.ts",
-        "**/audit.spec.ts",
-        "**/controls.spec.ts",
-        "**/screens.spec.ts",
-      ],
+    : "**/*.spec.ts",
+  testIgnore: isStatic ? undefined : "**/static.spec.ts",
   use: {
     baseURL,
     launchOptions: { executablePath: process.env.CHROMIUM_PATH },

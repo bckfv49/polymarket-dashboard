@@ -2598,6 +2598,14 @@ dialog .search {
   flex-wrap: wrap;
 }
 
+.imbalance,
+.book-header,
+.oi-chip,
+.sim-readout dd,
+.picker-list button {
+  overflow-wrap: anywhere;
+}
+
 .imbalance {
   display: flex;
   align-items: center;
@@ -2638,6 +2646,17 @@ dialog .search {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.sim-controls .segments {
+  max-width: 100%;
+}
+
+.sim-controls .segments button {
+  height: auto;
+  min-height: 26px;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
 }
 
 .sim-title {
@@ -2728,6 +2747,11 @@ dialog .search {
   position: relative;
 }
 
+.depth th:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .depth td div {
   position: absolute;
   background: currentColor;
@@ -2764,6 +2788,7 @@ dialog .search {
 /* Kelly & EV Calculator */
 
 .calc {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -3292,11 +3317,24 @@ dialog .search {
   }
   .trend,
   .github,
-  .cmd-btn,
+  .cmd-btn kbd,
+  .palette-footer,
   .compare span,
   .tabs a span,
   .hide-sm {
     display: none;
+  }
+  .cmd-btn {
+    width: 32px;
+    padding: 0;
+  }
+  .palette-list button {
+    gap: 8px;
+    padding: 8px 4px;
+  }
+  .palette-label {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .stats svg {
     display: none;
@@ -3552,7 +3590,13 @@ dialog .search {
     max-height: 98dvh;
   }
   .depth {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .depth .holder-btn {
+    max-width: min(150px, 40vw);
+  }
+  .oi-chip {
+    flex-wrap: wrap;
   }
   .market-panel:not(.panel) .market-title {
     display: grid;
@@ -3594,6 +3638,9 @@ dialog .search {
   .fee-chart-controls .segments button {
     padding: 0 4px;
     min-width: max-content;
+  }
+  .brand span {
+    display: none;
   }
   .brand {
     font-size: 15px;

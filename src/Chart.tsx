@@ -3,6 +3,7 @@ import { chartPointer } from "./chartPointer";
 import { useHistory } from "./api";
 import {
   clock,
+  closestPoint,
   date,
   day,
   delta,
@@ -100,7 +101,7 @@ export const Spark = memo(function Spark({
   );
 });
 
-export function Chart({
+export const Chart = memo(function Chart({
   series,
   comparison,
   range,
@@ -127,9 +128,9 @@ export function Chart({
   }, []);
 
   const geometry = useMemo(() => {
-    const end = Math.max(series.at(-1)?.[0] ?? 0, comparison?.at(-1)?.[0] ?? 0);
+    const end = series.at(-1)?.[0] ?? 0;
     const points = windowPoints(series, range, end);
-    const other = windowPoints(comparison ?? [], range, end);
+    const other = comparison ?? [];
     if (points.length < 2) return null;
 
     const last = points.at(-1)!;
@@ -240,20 +241,9 @@ export function Chart({
   const cx = x(current[0]);
   const cy = y(current[1]);
 
-  const closest = (rows: Point[], t: number) => {
-    let bestIdx = 0;
-    let bestDist = Math.abs(rows[0][0] - t);
-    for (let i = 1; i < rows.length; i++) {
-      const dist = Math.abs(rows[i][0] - t);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    }
-    return bestIdx;
-  };
-
-  const nearestIdx = other.length ? closest(other, current[0]) : -1;
+  const nearestIdx = other.length
+    ? closestPoint(other, current[0], (p) => p[0])
+    : -1;
   const second =
     nearestIdx >= 0 && Math.abs(other[nearestIdx][0] - current[0]) <= 3600
       ? other[nearestIdx]
@@ -321,7 +311,7 @@ export function Chart({
         {...chartPointer((px) => {
           if (px === null) return setCursor(undefined);
           const t = start + ((end - start) * (px - 2)) / (w - 2);
-          setCursor(closest(points, t));
+          setCursor(closestPoint(points, t, (p) => p[0]));
         })}
       >
         <title>
@@ -344,7 +334,7 @@ export function Chart({
             />
             {Math.abs(y(v) - y(current[1])) > 19 && (
               <text x={width - 2} y={y(v) + 4} textAnchor="end">
-                {pct(v)}
+                {formatOdds(v, oddsFormat)}
               </text>
             )}
           </g>
@@ -366,7 +356,7 @@ export function Chart({
               textAnchor="middle"
               className="extrema-label"
             >
-              H {pct(hi[1])}
+              H {formatOdds(hi[1], oddsFormat)}
             </text>
             <circle cx={x(lo[0])} cy={y(lo[1])} r="2.5" fill="var(--down)" />
             <text
@@ -375,7 +365,7 @@ export function Chart({
               textAnchor="middle"
               className="extrema-label"
             >
-              L {pct(lo[1])}
+              L {formatOdds(lo[1], oddsFormat)}
             </text>
           </g>
         )}
@@ -472,4 +462,4 @@ export function Chart({
       )}
     </div>
   );
-}
+});

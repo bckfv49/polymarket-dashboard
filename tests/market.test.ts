@@ -5,6 +5,7 @@ import {
   applyPreset,
   buildDailyFeeStats,
   csv,
+  closestPoint,
   dailyFeeExport,
   date,
   day,
@@ -598,9 +599,18 @@ test("intraday checkpoints count once per UTC day and partial balances do not pr
       { timestamp: day * 4, economicPnl: 3 },
     ],
     openPositions: [],
-    closedPositions: [],
+    closedUnavailable: true,
+    closedPositions: Array.from({ length: 5 }, () => ({
+      avgPrice: 0.1,
+      pnl: 10,
+      firstEntryAt: 1,
+      lastEventAt: 3601,
+    })),
   });
   assert.equal(trader.profitableDaysPct, 75);
+  assert.equal(trader.winRatePct, null);
+  assert.equal(trader.medianHoldHours, null);
+  assert.equal(trader.avgEntryPrice, null);
   assert.equal(trader.cashSharePct, null);
   assert.equal(trader.cashOnCashRoiPct, null);
   assert.deepEqual(trader.tags, []);
@@ -620,4 +630,62 @@ test("incentive shares always sum to 100 for nonempty balances", () => {
     assert.ok(shares.every((share) => share >= 0));
   }
   assert.deepEqual(percentageParts([0, 0, 0, 0]), [0, 0, 0, 0]);
+});
+
+test("gaps in cumulative fees stay grouped and never become a peak day", () => {
+  const point = { economicPnl: 0, volumeUsdc: 10 };
+  const stats = buildDailyFeeStats([
+    { ...point, timestamp: day, feesPaid: -4, walletIncome: 2 },
+    { ...point, timestamp: day * 4, feesPaid: -44, walletIncome: 32 },
+    { ...point, timestamp: day * 5, feesPaid: -49, walletIncome: 35 },
+  ]);
+  assert.equal(stats.peakBurnDay?.amount, 5);
+  assert.equal(stats.peakIncentiveDay?.amount, 3);
+  assert.equal(stats.activeFeeDays, 2);
+  assert.equal(stats.avgBurnPerActiveDay, 4.5);
+  assert.equal(stats.burned7d, 49);
+  assert.equal(stats.incentives7d, 35);
+  assert.equal(stats.reconciledDiffUsd, 0);
+  assert.equal(stats.days[1].startTs, day);
+  assert.equal(stats.days[1].feesBurned, 40);
+  const rows = dailyFeeExport(stats.days);
+  assert.equal(rows[2][15], "Grouped");
+  assert.equal(rows[2][16], "1970-01-02T00:00:00.000Z");
+  assert.equal(rows[2][17], "1970-01-05T00:00:00.000Z");
+});
+
+test("rolling windows never assign a cross-boundary interval to a single period", () => {
+  const zero = { economicPnl: 0, volumeUsdc: 0, walletIncome: 0 };
+  const stats = buildDailyFeeStats([
+    { ...zero, timestamp: day, feesPaid: 0 },
+    { ...zero, timestamp: day * 10, feesPaid: -70, walletIncome: 10 },
+  ]);
+  assert.equal(stats.burned7d, null);
+  assert.equal(stats.incentives7d, null);
+  assert.equal(stats.burned30d, 70);
+  assert.equal(stats.incentives30d, 10);
+  assert.equal(stats.peakBurnDay, null);
+  assert.equal(stats.activeFeeDays, 0);
+  assert.equal(stats.reconciledDiffUsd, 0);
+  const partial = buildDailyFeeStats([
+    { ...zero, timestamp: day + 100, feesPaid: -1 },
+    { ...zero, timestamp: day * 3, feesPaid: -101 },
+  ]);
+  assert.equal(partial.days[1].startTs, day + 100);
+  assert.equal(partial.peakBurnDay?.amount, 1);
+});
+
+test("chart selection handles irregular gaps, ties and edges without a linear scan", () => {
+  const values = Array.from({ length: 3000 }, (_, i) => i * i);
+  for (const x of [-10, 0, 0.5, 1, 5, 9.2, 720.8, 9999, 9000001]) {
+    const distances = values.map((value) => Math.abs(x - value));
+    let calls = 0;
+    const index = closestPoint(values, x, (value) => {
+      calls++;
+      return value;
+    });
+    assert.equal(index, distances.lastIndexOf(Math.min(...distances)));
+    assert.ok(calls <= 24);
+  }
+  assert.equal(closestPoint([], 1, Number), -1);
 });

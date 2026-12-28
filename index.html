@@ -10,6 +10,15 @@
     <link rel="icon" href="/mark.svg" />
     <meta name="author" content="bckfv" />
     <meta name="theme-color" content="#ffffff" />
+    <script>
+      try {
+        if (localStorage.getItem("theme") === "dark") {
+          document.documentElement.dataset.theme = "dark";
+          document.querySelector('meta[name="theme-color"]').content =
+            "#0e131b";
+        }
+      } catch {}
+    </script>
     <title>bckfv Terminal · Polymarket analytics</title>
   </head>
   <body>

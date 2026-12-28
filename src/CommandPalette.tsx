@@ -26,7 +26,7 @@ import {
 } from "./market";
 import { Change, Close, Modal, Thumbnail } from "./ui";
 
-const walletRe = /^0x[0-9a-fA-F]{40}$/;
+const walletRe = /^0x[0-9a-f]{40}$/i;
 
 type Page = "Markets" | "Flow" | "Traders" | "Landscape" | "Watchlist";
 
@@ -70,7 +70,7 @@ export function CommandPalette({
   close,
 }: PaletteProps) {
   const [term, setTerm] = useState("");
-  const [cursor, setCursor] = useState(0);
+  const [selectedId, setSelectedId] = useState("");
   const listId = useId();
   const profileHits = useProfileSearch(
     term,
@@ -95,7 +95,12 @@ export function CommandPalette({
       });
     }
 
-    if (!sample && profileHits.data?.length) {
+    if (
+      !sample &&
+      q.length >= 3 &&
+      profileHits.isSuccess &&
+      profileHits.data.length
+    ) {
       for (const hit of profileHits.data.slice(0, 4)) {
         list.push({
           id: "trader:" + hit.wallet,
@@ -267,6 +272,7 @@ export function CommandPalette({
     light,
     sample,
     profileHits.data,
+    profileHits.isSuccess,
     close,
     onInspectWallet,
     onOpenMarket,
@@ -277,7 +283,10 @@ export function CommandPalette({
     onExportCsv,
   ]);
 
-  const activeIdx = Math.max(0, Math.min(cursor, items.length - 1));
+  const activeIdx = Math.max(
+    0,
+    items.findIndex((item) => item.id === selectedId),
+  );
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     selected.current?.scrollIntoView({ block: "nearest" });
@@ -297,21 +306,23 @@ export function CommandPalette({
             aria-activedescendant={
               items.length ? listId + "-" + activeIdx : undefined
             }
-            placeholder="Jump to market, trader name, command, or 0x wallet…"
+            placeholder="Market, trader, wallet or command"
             aria-label="Command palette search"
             value={term}
             onChange={(e) => {
               setTerm(e.target.value);
-              setCursor(0);
+              setSelectedId("");
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || !items.length) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setCursor(Math.min(items.length - 1, activeIdx + 1));
+                setSelectedId(
+                  items[Math.min(items.length - 1, activeIdx + 1)].id,
+                );
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
-                setCursor(Math.max(0, activeIdx - 1));
+                setSelectedId(items[Math.max(0, activeIdx - 1)].id);
               } else if (e.key === "Enter") {
                 e.preventDefault();
                 items[activeIdx].run();
@@ -336,7 +347,7 @@ export function CommandPalette({
               role="option"
               aria-selected={idx === activeIdx}
               className={idx === activeIdx ? "active-option" : ""}
-              onMouseMove={() => setCursor(idx)}
+              onMouseMove={() => setSelectedId(item.id)}
               onClick={item.run}
             >
               {item.icon}
@@ -357,9 +368,14 @@ export function CommandPalette({
         </div>
         {!items.length && (
           <p role="status">
-            {profileHits.isFetching
+            {!sample &&
+            term.trim().length >= 3 &&
+            term.trim().length <= 60 &&
+            profileHits.isPending
               ? "Searching for traders…"
-              : "No matching markets or commands"}
+              : profileHits.isError
+                ? "Trader search unavailable. No matching markets or commands."
+                : "No matching markets or commands"}
           </p>
         )}
         <div className="palette-footer">

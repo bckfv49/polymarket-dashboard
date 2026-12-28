@@ -5,6 +5,7 @@ RUN npm ci --no-fund --no-audit
 COPY index.html tsconfig.json vite.config.ts ./
 COPY public public
 COPY src src
+COPY worker/feeds.d.mts worker/feeds.d.mts
 RUN npm run build
 
 FROM python:3.12-slim-bookworm

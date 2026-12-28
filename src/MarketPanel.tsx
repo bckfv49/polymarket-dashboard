@@ -1,5 +1,5 @@
 import { AlarmButton, type useRules } from "./alerts";
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   CirclePlus,
@@ -60,11 +60,13 @@ function QuoteStrip({
   m,
   series,
   range,
+  oddsFormat,
   live,
 }: {
   m: Market;
   series: Point[];
   range: Range;
+  oddsFormat: OddsFormat;
   live?: LiveQuote;
 }) {
   const prices = windowPoints(series, range, series.at(-1)?.[0] ?? 0).map(
@@ -114,11 +116,11 @@ function QuoteStrip({
         <dd>
           {prices.length ? (
             <>
-              {pct(low)}
+              {formatOdds(low, oddsFormat)}
               <span className="ruler">
                 <i style={{ left: position + "%" }} />
               </span>
-              {pct(high)}
+              {formatOdds(high, oddsFormat)}
             </>
           ) : (
             "—"
@@ -134,6 +136,7 @@ type PanelProps = {
   market: Market;
   rows: Market[];
   sample: boolean;
+  paused?: boolean;
   saved: boolean;
   oddsFormat?: OddsFormat;
   toggle: () => void;
@@ -148,6 +151,7 @@ export function MarketPanel({
   market: m,
   rows,
   sample,
+  paused = false,
   saved,
   oddsFormat = "pct",
   toggle,
@@ -160,13 +164,32 @@ export function MarketPanel({
   const [picker, setPicker] = useState<"main" | "compare">();
   const [compareId, setCompareId] = useState("");
   const other = rows.find((item) => item.id === compareId && item.id !== m.id);
-  const history = useHistory(m, sample, range === 1);
-  const secondary = useHistory(other, sample, range === 1);
-  const live = useLiveQuote(m.token, !sample);
+  const history = useHistory(m, sample, range === 1, !paused);
+  const secondary = useHistory(other, sample, range === 1, !paused);
+  const live = useLiveQuote(m.token, !sample && !paused);
   const label = m.outcomes[0];
+  const title = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (compareId && !other) setCompareId("");
+  }, [compareId, other]);
+
+  // Related contracts reuse the open dialog, including its previous scroll position.
+  useLayoutEffect(() => {
+    const dialog = title.current?.closest("dialog");
+    if (!dialog?.open) return;
+    dialog.scrollTop = 0;
+    title.current?.focus({ preventScroll: true });
+  }, [m.id]);
+
+  const historyEnd = history.data?.at(-1)?.[0];
+  const comparison = useMemo(() => {
+    if (!secondary.data || historyEnd === undefined) return [];
+    return windowPoints(secondary.data, range, historyEnd);
+  }, [secondary.data, range, historyEnd]);
 
   const liveMid =
-    live.bid !== null && live.ask !== null
+    live.bid !== null && live.ask !== null && live.ask >= live.bid
       ? (live.bid + live.ask) / 2
       : live.lastPrice;
   const displayProb = liveMid ?? m.probability;
@@ -189,7 +212,7 @@ export function MarketPanel({
       <div className="market-title">
         <Thumbnail m={m} />
         <div className="market-name">
-          <h2>
+          <h2 ref={title} tabIndex={close ? -1 : undefined}>
             {close ? (
               m.question
             ) : (
@@ -292,11 +315,26 @@ export function MarketPanel({
             <i className="compare-dot" />
             {other.question} · {other.outcomes[0]}
           </span>
-          <b>
-            {secondary.isError || secondary.data?.length === 0
-              ? "No history"
-              : formatOdds(other.probability, oddsFormat)}
-          </b>
+          {secondary.isError ? (
+            <button onClick={() => secondary.refetch()}>
+              Retry comparison
+            </button>
+          ) : (
+            <b>
+              {secondary.isPending || history.isPending
+                ? "Loading…"
+                : !secondary.data?.length || historyEnd === undefined
+                  ? "No history"
+                  : !comparison.length
+                    ? "No overlap"
+                    : comparison.length < 2
+                      ? "One point"
+                      : formatOdds(
+                          comparison[comparison.length - 1][1],
+                          oddsFormat,
+                        )}
+            </b>
+          )}
           <button
             className="icon"
             aria-label="Remove comparison"
@@ -306,11 +344,23 @@ export function MarketPanel({
           </button>
         </div>
       )}
+      {history.isError && !!history.data?.length && (
+        <p role="status">
+          Showing the last available price history.{" "}
+          <button className="inline-link" onClick={() => history.refetch()}>
+            Retry price history
+          </button>
+        </p>
+      )}
       {history.data?.length ? (
         <Chart
           key={[m.id, range, compareId].join(":")}
           series={history.data}
-          comparison={secondary.data}
+          comparison={
+            comparison.length >= 2 && !secondary.isError
+              ? comparison
+              : undefined
+          }
           range={range}
           oddsFormat={oddsFormat}
         />
@@ -331,13 +381,18 @@ export function MarketPanel({
         <QuoteStrip
           m={m}
           range={range}
+          oddsFormat={oddsFormat}
           series={history.data ?? []}
           live={live}
         />
       )}
       {close && (
         <Details
-          market={m}
+          market={
+            displayProb === m.probability
+              ? m
+              : { ...m, probability: displayProb }
+          }
           sample={sample}
           range={range}
           oddsFormat={oddsFormat}

@@ -2,6 +2,7 @@
 
 import json
 import logging
+from concurrent.futures import Future
 from threading import BoundedSemaphore, Lock
 from time import monotonic, time
 
@@ -35,7 +36,7 @@ class Feed:
             "profile": TTLCache(48, ttl=45),
         }
         self.lock = Lock()
-        self.stripes = [Lock() for _ in range(64)]
+        self.pending: dict[tuple, Future] = {}
         self.limit = BoundedSemaphore(8)
 
     def overview(self):
@@ -67,31 +68,47 @@ class Feed:
         }
 
     def cached(self, name, key, fetch):
-        # Serialize duplicate in-flight requests without blocking unrelated markets.
         cache = self.caches[name]
-        with self.stripes[hash((name, key)) % len(self.stripes)]:
-            with self.lock:
-                if key in cache:
-                    return cache[key]
+        request = (name, key)
+        with self.lock:
+            if key in cache:
+                return cache[key]
+            future = self.pending.get(request)
+            owner = future is None
+            if owner:
+                self.pending[request] = future = Future()
+        if not owner:
+            return future.result()
+        try:
             with self.limit:
                 value = fetch(self.client, key)
-            if name == "profile" and value.get("partial"):
-                return value
-            with self.lock:
-                cache[key] = value
+            if name != "profile" or not value.get("partial"):
+                with self.lock:
+                    cache[key] = value
+            future.set_result(value)
             return value
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with self.lock:
+                del self.pending[request]
 
     def search(self, query):
-        rows = self.cached("search", query, api.search_markets)
-        with self.lock:
-            for row in rows:
-                self.caches["market"][row["id"]] = row
-        return rows
+        def fetch(client, term):
+            rows = api.search_markets(client, term)
+            with self.lock:
+                for row in rows:
+                    self.caches["market"].setdefault(row["id"], row)
+            return rows
+
+        return self.cached("search", query, fetch)
 
     def market(self, market_id):
         # A saved market may have dropped out of both volume rankings.
-        if self.latest and self.latest["source"] != "sample":
-            for market in self.latest["markets"]:
+        latest = self.latest
+        if latest and latest["source"] == "live" and monotonic() < self.refresh_at:
+            for market in latest["markets"]:
                 if market["id"] == market_id:
                     return market
         return self.cached("market", market_id, api.fetch_market)

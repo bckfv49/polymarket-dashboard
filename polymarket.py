@@ -6,6 +6,7 @@ import re
 import ssl
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
 
@@ -635,7 +636,7 @@ def fetch_polygon_cash(client: httpx.Client, address: str) -> dict | None:
 
 def _fetch_activity(
     client: httpx.Client, address: str, *, transfers: bool
-) -> tuple[list[dict], bool]:
+) -> tuple[list[dict], bool, bool]:
     kinds = (
         ("DEPOSIT", "WITHDRAWAL")
         if transfers
@@ -648,12 +649,23 @@ def _fetch_activity(
     events: list[dict] = []
     cursors: set[str] = set()
     truncated = False
+    interrupted = False
+    deadline = monotonic() + (client.timeout.read or 12)
     for page in range(max_pages):
-        res = client.get(f"{DATA_API}/activity", params=params)
-        res.raise_for_status()
-        body = res.json()
-        if not isinstance(body, dict) or not isinstance(body.get("data"), list):
-            raise ValueError("Unexpected activity response")
+        try:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise httpx.ReadTimeout("Activity pagination timed out")
+            res = client.get(f"{DATA_API}/activity", params=params, timeout=remaining)
+            res.raise_for_status()
+            body = res.json()
+            if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+                raise ValueError("Unexpected activity response")
+        except (httpx.HTTPError, ValueError):
+            if not events:
+                raise
+            truncated = interrupted = True
+            break
         for row in body["data"]:
             if not isinstance(row, dict) or row.get("type") not in kinds:
                 continue
@@ -681,7 +693,7 @@ def _fetch_activity(
         cursors.add(cursor)
         params["cursor"] = cursor
     events.sort(key=lambda item: item["timestamp"], reverse=True)
-    return events, truncated
+    return events, truncated, interrupted
 
 
 def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
@@ -695,15 +707,42 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         res.raise_for_status()
         return res.json()
 
+    def has_more(batch):
+        page = batch.get("pagination") if isinstance(batch, dict) else None
+        return isinstance(page, dict) and bool(page.get("has_more"))
+
+    def open_portfolio():
+        open_raw = None
+        open_unavailable = False
+        try:
+            open_raw = get_json(
+                f"{DATA_API}/positions", {"user": address, "status": "OPEN", "limit": 100}
+            )
+            open_positions = _normalize_positions(open_raw)
+        except (httpx.HTTPError, ValueError):
+            open_positions = []
+            open_unavailable = True
+        open_truncated = has_more(open_raw) or (
+            not open_unavailable and len(open_positions) != len(open_raw["data"])
+        )
+        open_value = None
+        if open_truncated or open_unavailable:
+            try:
+                payload = get_json(f"{DATA_API}/value", {"user": address})
+                value_data = payload.get("data") if isinstance(payload, dict) else None
+                if isinstance(value_data, dict):
+                    open_value = number(value_data.get("value"))
+            except (httpx.HTTPError, ValueError):
+                pass
+        return open_positions, open_value, open_unavailable, open_truncated
+
     with ThreadPoolExecutor(max_workers=9) as pool:
         f_pub = pool.submit(get_json, f"{GAMMA_ROOT}/public-profile", {"address": address})
         f_stats = pool.submit(get_json, f"{DATA_API}/user-stats", {"user": address})
         f_pnl = pool.submit(
             get_json, f"{DATA_API}/user-pnl", {"user": address, "interval": "all", "fidelity": "1d"}
         )
-        f_open = pool.submit(
-            get_json, f"{DATA_API}/positions", {"user": address, "status": "OPEN", "limit": 100}
-        )
+        f_open = pool.submit(open_portfolio)
         f_closed = pool.submit(
             get_json,
             f"{DATA_API}/positions",
@@ -739,15 +778,15 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         pub = safe(f_pub)
         stats_raw = f_stats.result()
         pnl_raw = safe(f_pnl)
-        open_raw = safe(f_open)
+        open_positions, open_value, open_unavailable, open_truncated = f_open.result()
         closed_raw = safe(f_closed)
         redeem_raw = safe(f_redeem)
         cf = safe(f_cf)
         pay = safe(f_pay)
         balances = safe(f_cash)
 
-    cashflows, cf_truncated = cf or ([], False)
-    payouts, payouts_truncated = pay or ([], False)
+    cashflows, cf_truncated, cf_interrupted = cf or ([], False, True)
+    payouts, payouts_truncated, payouts_interrupted = pay or ([], False, True)
     pub_dict = pub if isinstance(pub, dict) else {}
     st = stats_raw.get("data") if isinstance(stats_raw, dict) else None
     all_pnl = st.get("all_time_pnl") if isinstance(st, dict) else None
@@ -802,28 +841,6 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
     total_wd = math.fsum(e["amount"] for e in wds)
     net_dep = round(total_dep - total_wd, 2)
 
-    def has_more(batch):
-        page = batch.get("pagination") if isinstance(batch, dict) else None
-        return isinstance(page, dict) and bool(page.get("has_more"))
-
-    open_unavailable = False
-    try:
-        open_positions = _normalize_positions(open_raw)
-    except ValueError:
-        open_positions = []
-        open_unavailable = True
-    open_truncated = has_more(open_raw) or (
-        not open_unavailable and len(open_positions) != len(open_raw["data"])
-    )
-    open_value = None
-    if open_truncated or open_unavailable:
-        try:
-            payload = get_json(f"{DATA_API}/value", {"user": address})
-            value_data = payload.get("data") if isinstance(payload, dict) else None
-            if isinstance(value_data, dict):
-                open_value = number(value_data.get("value"))
-        except (httpx.HTTPError, ValueError):
-            pass
     closed_unavailable = False
     merged_closed: dict[str, dict] = {}
     for raw_batch in (closed_raw, redeem_raw):
@@ -901,8 +918,8 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         "payouts": payouts,
         "payoutsTruncated": payouts_truncated,
         "partial": (
-            pay is None
-            or cf is None
+            payouts_interrupted
+            or cf_interrupted
             or history_unavailable
             or open_unavailable
             or closed_unavailable

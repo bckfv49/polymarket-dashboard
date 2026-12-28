@@ -18,7 +18,7 @@ A read-only workspace for following prediction markets. Track probability moves,
 
 With Docker Compose, run `docker compose up --build` from the repository root. Open [localhost:3000](http://localhost:3000). Public data requires no API key or wallet.
 
-For a repeatable demo, open [the dated sample](http://localhost:3000/?sample=1). This mode reads recorded prices from the repository and hides live order books, whale flow, leaderboards and catalog search. Market thumbnails still load from Polymarket when available.
+For a repeatable demo, open [the dated sample](http://localhost:3000/?sample=1). This mode reads recorded prices from the repository and hides live order books, whale flow, leaderboards and catalog search. Market thumbnails still load from Polymarket when available. If live market quotes fail outside demo mode, **Flow** and **Traders** continue to use their own feeds.
 
 ### From source
 
@@ -39,7 +39,7 @@ On Windows, activate the environment with `.venv\Scripts\Activate.ps1`. For fron
 
 ## Explore the terminal
 
-- Press **⌘K / Ctrl+K** to open the command palette, jump to any market, apply screener presets, or paste any `0x…` wallet address to inspect live positions.
+- Use the command button in the header or press **⌘K / Ctrl+K** to open the command palette, jump to any market, apply screener presets, or paste any `0x…` wallet address to inspect live positions.
 - Press `/` to focus the current search box. On **Markets**, press **Enter** to search the wider Polymarket catalog. Use `j`/`k`, `Enter`, and `s` to navigate, open, and star the focused row.
 - Press `1`–`5` to switch tabs. The URL keeps the active tab when you reload or share a link. Use **Back** and **Forward** to revisit tabs.
 - Click the empty search box in **Traders** to revisit the last five profiles you opened through that box. This list stays in your browser. Select **Clear** to remove it.
@@ -59,9 +59,9 @@ Drag the plot or use the arrow keys to rotate it. Switch dot coloring between **
 
 The overview combines the top 200 markets by 24-hour volume with the top 100 by lifetime volume, deduplicated by market ID. The default screen keeps contracts between 2% and 98% with at least $100,000 in total volume. Use **Filters → Clear limits → Apply filters** to see the full selection. Summary values describe the current selection.
 
-Prices refer to the first outcome returned by Polymarket. A price of $0.62 implies a 62% probability (`3.16x` at 31.6%, `+216` in American odds). A move from 62% to 65% is **+3 percentage points**. Volume velocity compares 24-hour turnover against the 7-day daily average. All timestamps use UTC.
+Prices refer to the first outcome returned by Polymarket. A price of $0.62 corresponds to 62% (`1.61x` in decimal odds, `−163` in American odds). A move from 62% to 65% is **+3 percentage points**. Volume velocity compares 24-hour turnover against the 7-day daily average. All timestamps use UTC.
 
-The fee chart uses changes in cumulative fees paid after refunds. A midnight snapshot closes the preceding UTC day. The audit compares the sum of daily fees with the separate all-time total to the cent. The feeds can update at different times.
+The fee chart uses changes in cumulative fees paid after refunds. A midnight snapshot closes the preceding UTC day. When a closing snapshot is missing, the ledger and CSV show the full interval. The daily chart and peak calculation exclude grouped intervals. A dash in a 7-day or 30-day total means a missing boundary prevents an exact calculation. The audit compares the sum of the loaded intervals with the separate all-time total to the cent. The feeds can update at different times.
 
 Wallet profiles list up to 100 open and 150 recent closed or redeemable positions. A **+** beside the count means more positions exist. Win rate and profit factor use the displayed sample. When the open list is incomplete, the terminal requests the portfolio value separately. Account equity also requires a cash balance. The activity feed loads up to 3,000 transfers and 2,000 payouts. The profile flags incomplete histories and omits cash-on-cash ROI if deposits are truncated.
 

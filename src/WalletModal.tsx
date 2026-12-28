@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import {
   useWalletPositions,
-  useWalletProfile,
+  type useWalletProfile,
   type CashflowEvent,
   type CashflowSummary,
   type EquityPoint,
@@ -25,6 +25,7 @@ import {
   dailyFeeExport,
   feeLedger,
   clock,
+  closestPoint,
   date,
   day,
   dollars,
@@ -146,6 +147,10 @@ function EquityChart({
   const activeIndex =
     hoverIdx !== null && series[hoverIdx] ? hoverIdx : series.length - 1;
   const active = series[activeIndex];
+  const activeDate = active
+    ? date(active.timestamp, true) +
+      (mode === "cashflow" ? " " + clock(active.timestamp) : "")
+    : "";
 
   return (
     <div className="dossier-chart-card">
@@ -167,7 +172,7 @@ function EquityChart({
               {money(active.value)}
               <small className="muted">
                 {" "}
-                · {date(active.timestamp, true)} · {active.sub}
+                · {activeDate} UTC · {active.sub}
               </small>
             </strong>
           )}
@@ -197,25 +202,14 @@ function EquityChart({
           aria-valuemin={0}
           aria-valuemax={series.length - 1}
           aria-valuenow={activeIndex}
-          aria-valuetext={
-            date(active.timestamp, true) + " UTC · " + dollars(active.value)
-          }
+          aria-valuetext={activeDate + " UTC · " + dollars(active.value)}
           tabIndex={0}
           onKeyDown={chartKey(activeIndex, series.length, setHoverIdx)}
           ref={ref}
           viewBox={`0 0 ${geom.W} ${geom.H}`}
           {...chartPointer((x) => {
             if (x === null) return setHoverIdx(null);
-            let best = 0;
-            let dist = Infinity;
-            for (let i = 0; i < series.length; i++) {
-              const d = Math.abs(geom.x(series[i].timestamp) - x);
-              if (d <= dist) {
-                dist = d;
-                best = i;
-              }
-            }
-            setHoverIdx(best);
+            setHoverIdx(closestPoint(series, x, (p) => geom.x(p.timestamp)));
           })}
         >
           <line
@@ -327,17 +321,24 @@ function signedDollars(value: number) {
   return (value > 0 ? "+" : "−") + dollars(Math.abs(value));
 }
 
-function DailyFeesChart({ days }: { days: DailyFeeRow[] }) {
+const DailyFeesChart = memo(function DailyFeesChart({
+  days,
+}: {
+  days: DailyFeeRow[];
+}) {
   const [mode, setMode] = useState<"burn" | "compare" | "cumulative">("burn");
   const [span, setSpan] = useState<14 | 30 | 90 | 0>(30);
   const { ref, width: W } = useChartWidth();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const visible = useMemo(() => {
-    if (!days.length || span === 0) return days;
-    const start = days.at(-1)!.dayTs - (span - 1) * day;
-    return days.filter((d) => d.dayTs >= start);
-  }, [days, span]);
+    if (!days.length) return days;
+    const start = span === 0 ? 0 : days.at(-1)!.dayTs - (span - 1) * day;
+    return days.filter(
+      (d) =>
+        d.dayTs >= start && (mode === "cumulative" || d.startTs === d.dayTs),
+    );
+  }, [days, span, mode]);
 
   const geom = useMemo(() => {
     if (!visible.length) return null;
@@ -807,7 +808,11 @@ function DailyFeesChart({ days }: { days: DailyFeeRow[] }) {
           )}
         </svg>
       ) : (
-        <p className="muted">No daily fee history returned for this wallet.</p>
+        <p className="muted">
+          {days.length
+            ? "No individual days in this window. Switch to Cumulative for the available snapshots."
+            : "No daily fee history returned for this wallet."}
+        </p>
       )}
       {geom?.hasCredits && mode !== "cumulative" && (
         <p className="muted">
@@ -817,7 +822,7 @@ function DailyFeesChart({ days }: { days: DailyFeeRow[] }) {
       )}
     </div>
   );
-}
+});
 
 function useLedgerRows<T>(entries: T[]) {
   const [limit, setLimit] = useState(200);
@@ -861,6 +866,7 @@ function FeesRewardsTab({
   const [payoutFilter, setPayoutFilter] = useState<"ALL" | PayoutType>("ALL");
 
   const hasDays = summary.days.length > 0;
+  const measuredDays = summary.days.length - summary.groupedPeriods;
   const activeDaysDesc = useMemo(() => feeLedger(summary.days), [summary.days]);
 
   const payoutCounts = useMemo(() => {
@@ -951,7 +957,7 @@ function FeesRewardsTab({
           </dd>
           <dd className="stat-note">
             {hasDays
-              ? `7d ${money(-summary.burned7d)} · 30d ${money(-summary.burned30d)}`
+              ? `7d ${summary.burned7d === null ? "—" : money(-summary.burned7d)} · 30d ${summary.burned30d === null ? "—" : money(-summary.burned30d)}`
               : "No daily data"}
           </dd>
         </div>
@@ -1008,20 +1014,26 @@ function FeesRewardsTab({
           >
             {summary.peakBurnDay
               ? "−" + money(summary.peakBurnDay.amount)
-              : hasDays
+              : measuredDays > 0 && !summary.groupedPeriods
                 ? "$0"
                 : "—"}
           </dd>
           <dd className="stat-note">
             {summary.peakBurnDay
               ? `${date(summary.peakBurnDay.dayTs, true)} · avg ${money(summary.avgBurnPerActiveDay)}/d`
-              : hasDays
+              : measuredDays > 0 && !summary.groupedPeriods
                 ? "No active fee days"
                 : "No daily data"}
           </dd>
         </div>
       </dl>
 
+      {summary.groupedPeriods > 0 && (
+        <p className="sim-warn">
+          Some daily snapshots are missing. The ledger groups those periods by
+          date range. Daily bars, peaks and averages use individual days only.
+        </p>
+      )}
       {historyUnavailable ? (
         <p role="status">Daily history unavailable</p>
       ) : (
@@ -1222,8 +1234,8 @@ function FeesRewardsTab({
             <div>
               <dt>Active fee days</dt>
               <dd className="mono">
-                {hasDays
-                  ? `${summary.activeFeeDays} / ${summary.days.length}d`
+                {measuredDays > 0
+                  ? `${summary.activeFeeDays} / ${measuredDays}d`
                   : "—"}
               </dd>
             </div>
@@ -1236,7 +1248,7 @@ function FeesRewardsTab({
               >
                 {summary.avgBurnPerActiveDay > 0
                   ? "−" + money(summary.avgBurnPerActiveDay)
-                  : hasDays
+                  : measuredDays > 0 && !summary.groupedPeriods
                     ? "$0"
                     : "—"}
               </dd>
@@ -1265,16 +1277,11 @@ function FeesRewardsTab({
             </div>
             <div>
               <dt>30d incentives</dt>
-              <dd
-                className={
-                  "mono " + (summary.incentives30d > 0 ? "up" : "muted")
-                }
-              >
-                {summary.incentives30d > 0
-                  ? "+" + money(summary.incentives30d)
-                  : hasDays
-                    ? "$0"
-                    : "—"}
+              <dd className={"mono " + amountTone(summary.incentives30d ?? 0)}>
+                {summary.incentives30d === null
+                  ? "—"
+                  : (summary.incentives30d > 0 ? "+" : "") +
+                    money(summary.incentives30d)}
               </dd>
             </div>
             <div>
@@ -1295,7 +1302,9 @@ function FeesRewardsTab({
             <span className="mono">
               {summary.days.length
                 ? summary.days.length +
-                  " UTC days · " +
+                  (summary.groupedPeriods
+                    ? " UTC intervals · "
+                    : " UTC days · ") +
                   dollars(summary.reconciledDiffUsd) +
                   " diff vs all-time"
                 : "No daily data"}
@@ -1369,6 +1378,7 @@ function FeesRewardsTab({
         ) : (
           <div
             className="scroll"
+            key="daily"
             tabIndex={0}
             role="region"
             aria-label="Daily fees and rewards ledger"
@@ -1391,6 +1401,7 @@ function FeesRewardsTab({
                 {dailyPage.rows.map((d) => (
                   <tr key={d.dayTs}>
                     <td className="mono">
+                      {d.startTs < d.dayTs && <>{date(d.startTs, true)} – </>}
                       {date(d.dayTs, true)}
                       {d.isPartialDay && (
                         <span className="live-day-tag">
@@ -1467,6 +1478,7 @@ function FeesRewardsTab({
       ) : (
         <div
           className="scroll"
+          key={payoutFilter}
           tabIndex={0}
           role="region"
           aria-label="On-chain payout history"
@@ -1665,6 +1677,7 @@ function DepositsTab({
       ) : (
         <div
           className="scroll"
+          key={filter}
           tabIndex={0}
           role="region"
           aria-label="Deposit and withdrawal history"
@@ -1853,11 +1866,13 @@ function PositionsTable({
 
 export function WalletModal({
   wallet,
+  profile,
   label,
   onViewed,
   close,
 }: {
   wallet: string;
+  profile: ReturnType<typeof useWalletProfile>;
   label?: string;
   onViewed?: (wallet: string, name: string) => void;
   close: () => void;
@@ -1866,14 +1881,22 @@ export function WalletModal({
   const [tab, setTab] = useState<
     "overview" | "fees" | "deposits" | "positions" | "closed"
   >("overview");
-  const profile = useWalletProfile(wallet);
-  const hasFullProfile = Boolean(profile.data?.attribution);
+  const result = profile.data;
+  const data =
+    result?.wallet?.toLowerCase() === wallet.toLowerCase() &&
+    result.attribution &&
+    result.cashflowSummary &&
+    Array.isArray(result.openPositions) &&
+    Array.isArray(result.closedPositions) &&
+    Array.isArray(result.cashflows) &&
+    Array.isArray(result.equityCurve)
+      ? result
+      : undefined;
   // Fallback to lightweight positions endpoint if full profile fails.
   const fallbackPos = useWalletPositions(
-    profile.isError || (profile.isSuccess && !hasFullProfile) ? wallet : null,
+    !data && !profile.isPending ? wallet : null,
   );
 
-  const data = hasFullProfile ? profile.data : undefined;
   const openPositions = useMemo(
     () => data?.openPositions ?? fallbackPos.data ?? [],
     [data?.openPositions, fallbackPos.data],
@@ -1889,9 +1912,12 @@ export function WalletModal({
   }, [data]);
 
   const feeSummary = useMemo(() => {
-    if (!data) return null;
-    return buildDailyFeeStats(data.equityCurve, data.attribution);
-  }, [data]);
+    if (!data || tab !== "fees") return null;
+    return buildDailyFeeStats(
+      data.historyUnavailable ? [] : data.equityCurve,
+      data.attribution,
+    );
+  }, [data, tab]);
 
   const fallbackSummary = useMemo(() => {
     const totalValue = openPositions.reduce((acc, r) => acc + r.value, 0);
@@ -1920,13 +1946,13 @@ export function WalletModal({
       : label || data?.name || shortWallet(wallet);
 
   useEffect(() => {
-    if (data?.wallet?.toLowerCase() === wallet.toLowerCase()) {
-      onViewed?.(wallet, displayName);
-    }
+    if (data?.wallet) onViewed?.(wallet, displayName);
   }, [data?.wallet, wallet, displayName, onViewed]);
 
   const attr = data?.attribution;
   const cf = data?.cashflowSummary;
+  const canChartDeposits =
+    !cf?.truncated && !cf?.unavailable && (data?.cashflows.length ?? 0) >= 2;
   const loading = profile.isPending || fallbackPos.isLoading;
   const hasOpenValue =
     data?.openValue != null || (!data?.openTruncated && !data?.openUnavailable);
@@ -2166,8 +2192,9 @@ export function WalletModal({
               {tab === "overview" && (
                 <div className="dossier-overview">
                   <EquityChart
-                    points={data.equityCurve}
-                    cashflows={cf!.truncated ? [] : data.cashflows}
+                    key={canChartDeposits ? "both" : "pnl"}
+                    points={data.historyUnavailable ? [] : data.equityCurve}
+                    cashflows={canChartDeposits ? data.cashflows : []}
                   />
 
                   <div className="dossier-grid">
@@ -2219,7 +2246,7 @@ export function WalletModal({
                         <div>
                           <dt>Peak PnL</dt>
                           <dd className="mono up">
-                            {data.equityCurve.length
+                            {!data.historyUnavailable && data.equityCurve.length
                               ? money(analytics.peakEquity)
                               : "—"}
                           </dd>
@@ -2227,7 +2254,7 @@ export function WalletModal({
                         <div>
                           <dt>Max drawdown</dt>
                           <dd className="mono down">
-                            {data.equityCurve.length
+                            {!data.historyUnavailable && data.equityCurve.length
                               ? money(-analytics.maxDrawdownUsd)
                               : "—"}
                           </dd>
@@ -2314,7 +2341,7 @@ export function WalletModal({
                   wallet={wallet}
                   summary={feeSummary}
                   attribution={attr!}
-                  payouts={data.payouts ?? []}
+                  payouts={data.payoutsUnavailable ? [] : (data.payouts ?? [])}
                   payoutsTruncated={Boolean(data.payoutsTruncated)}
                   payoutsUnavailable={data.payoutsUnavailable}
                   historyUnavailable={data.historyUnavailable}

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import httpx
 import pytest
@@ -649,3 +650,136 @@ def test_malformed_open_positions_do_not_reduce_account_equity():
         assert len(profile["openPositions"]) == 1
         assert profile["openValue"] == 7
         assert profile["openTruncated"]
+
+
+def test_market_refresh_and_repeated_search_do_not_restore_an_expired_quote(monkeypatch):
+    first = polymarket.summarize(ROW)
+    fresh = {**first, "probability": 0.93}
+    with httpx.Client() as client:
+        feed = Feed(client)
+        monkeypatch.setattr(polymarket, "load_rankings", lambda _: ([first], False))
+        monkeypatch.setattr(polymarket, "fetch_market", lambda *_: fresh)
+        monkeypatch.setattr(polymarket, "search_markets", lambda *_: [first])
+        feed.overview()
+        feed.refresh_at = 0
+        assert feed.market("42") == fresh
+        feed.latest = None
+        feed.search("cup")
+        assert feed.market("42") == fresh
+
+
+def test_cache_hits_do_not_queue_behind_unrelated_fetches_with_the_same_hash():
+    class Key(str):
+        def __hash__(self):
+            return 0
+
+    busy = Event()
+    release = Event()
+
+    def slow(*_):
+        busy.set()
+        release.wait(5)
+        return "slow"
+
+    with httpx.Client() as client, ThreadPoolExecutor(2) as pool:
+        feed = Feed(client)
+        feed.cached("history", Key("11"), lambda *_: "fast")
+        pending = pool.submit(feed.cached, "history", Key("12"), slow)
+        try:
+            assert busy.wait(2)
+            result = pool.submit(feed.cached, "history", Key("11"), slow)
+            assert result.result(timeout=2) == "fast"
+        finally:
+            release.set()
+        assert pending.result() == "slow"
+
+
+def test_slow_profile_feeds_do_not_delay_portfolio_fallback():
+    started = Event()
+    observed = []
+
+    def handle(request):
+        if request.url.path == "/v2/user-stats":
+            return httpx.Response(
+                200, json={"data": {"all_time_pnl": {"economic_pnl": 1, "fees_paid": -2}}}
+            )
+        if request.url.path == "/v2/positions":
+            return httpx.Response(200, json={"data": [], "pagination": {"has_more": True}})
+        if request.url.path == "/v2/value":
+            started.set()
+            return httpx.Response(200, json={"data": {"value": 580}})
+        if request.url.path == "/public-profile":
+            observed.append(started.wait(2))
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        profile = polymarket.fetch_wallet_profile(client, "0x" + "c" * 40)
+        assert profile["openValue"] == 580
+        assert observed == [True]
+
+
+def test_failed_activity_page_keeps_confirmed_transfers_and_retries():
+    attempts = 0
+
+    def handle(request):
+        nonlocal attempts
+        if request.url.path == "/v2/user-stats":
+            return httpx.Response(
+                200, json={"data": {"all_time_pnl": {"economic_pnl": 8, "fees_paid": -2}}}
+            )
+        if request.url.path == "/v2/user-pnl":
+            return httpx.Response(200, json={"data": {"points": []}})
+        if request.url.path == "/v2/activity" and "DEPOSIT" in request.url.params["type"]:
+            first = "cursor" not in request.url.params
+            if not first:
+                attempts += 1
+                if attempts == 1:
+                    return httpx.Response(503)
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"type": "DEPOSIT", "usdc_size": 100, "timestamp": 300 if first else 200}
+                    ],
+                    "pagination": {"has_more": first, "next_cursor": "two"},
+                },
+            )
+        if request.method == "POST":
+            return httpx.Response(200, json=[{"id": i, "result": "0x0"} for i in [1, 2, 3]])
+        return httpx.Response(200, json={"data": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        feed = Feed(client)
+        address = "0x" + "e" * 40
+        profile = feed.cached("profile", address, polymarket.fetch_wallet_profile)
+        assert profile["cashflowSummary"]["totalDeposited"] == 100
+        assert profile["cashflowSummary"]["truncated"]
+        assert profile["partial"]
+        assert (
+            feed.cached("profile", address, polymarket.fetch_wallet_profile)["cashflowSummary"][
+                "totalDeposited"
+            ]
+            == 200
+        )
+
+
+def test_activity_pages_share_one_timeout_budget(monkeypatch):
+    now = 0
+    timeouts = []
+    monkeypatch.setattr(polymarket, "monotonic", lambda: now)
+
+    def handle(request):
+        nonlocal now
+        timeouts.append(request.extensions["timeout"]["read"])
+        now += 9
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"type": "DEPOSIT", "usdc_size": 75, "timestamp": 123}],
+                "pagination": {"has_more": True, "next_cursor": str(now)},
+            },
+        )
+
+    with httpx.Client(timeout=12, transport=httpx.MockTransport(handle)) as client:
+        polymarket._fetch_activity(client, "0x" + "f" * 40, transfers=True)
+    assert timeouts == [12, 3]

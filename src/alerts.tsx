@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Bell, BellPlus, Trash2 } from "lucide-react";
 import { Close, Modal, Thumbnail } from "./ui";
 import { clock, date, pct, type Market } from "./market";
@@ -14,41 +14,52 @@ type Rule = {
 };
 const key = "bckfv.rules.v1";
 
+function readRules(): Rule[] {
+  try {
+    const rows = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(rows)
+      ? rows
+          .filter(
+            (r) =>
+              r &&
+              typeof r.id === "string" &&
+              /^\d{1,20}$/.test(r.id) &&
+              typeof r.question === "string" &&
+              typeof r.outcome === "string" &&
+              (r.hit === undefined ||
+                (Number.isFinite(r.hit) &&
+                  Number.isFinite(new Date(r.hit).getTime()))) &&
+              Number.isFinite(r.threshold) &&
+              r.threshold >= 0 &&
+              r.threshold <= 1 &&
+              typeof r.above === "boolean",
+          )
+          .slice(0, 25)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export function useRules() {
-  const [rules, setRules] = useState<Rule[]>(() => {
-    try {
-      const rows = JSON.parse(localStorage.getItem(key) ?? "[]");
-      return Array.isArray(rows)
-        ? rows
-            .filter(
-              (r) =>
-                r &&
-                typeof r.id === "string" &&
-                /^\d{1,20}$/.test(r.id) &&
-                typeof r.question === "string" &&
-                typeof r.outcome === "string" &&
-                (r.hit === undefined ||
-                  (Number.isFinite(r.hit) &&
-                    Number.isFinite(new Date(r.hit).getTime()))) &&
-                Number.isFinite(r.threshold) &&
-                r.threshold >= 0 &&
-                r.threshold <= 1 &&
-                typeof r.above === "boolean",
-            )
-            .slice(0, 25)
-        : [];
-    } catch {
-      return [];
-    }
-  });
+  const [rules, update] = useState(readRules);
   const [error, setError] = useState(false);
-  useEffect(() => {
+  const setRules = useCallback((next: Rule[]) => {
+    update(next);
     try {
-      localStorage.setItem(key, JSON.stringify(rules));
+      localStorage.setItem(key, JSON.stringify(next));
+      setError(false);
     } catch {
       setError(true);
     }
-  }, [rules]);
+  }, []);
+  useEffect(() => {
+    function sync(e: StorageEvent) {
+      if (e.key === key || e.key === null) update(readRules());
+    }
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
   return { rules, setRules, error };
 }
 
@@ -86,10 +97,10 @@ export function Alerts({
       )
         return r;
       changed = true;
-      return { ...r, hit: Date.now() };
+      return { ...r, hit: Date.now(), seen: show };
     });
     if (changed) setRules(next);
-  }, [enabled, markets, rules, setRules]);
+  }, [enabled, markets, rules, setRules, show]);
   return (
     <>
       <button
@@ -199,15 +210,27 @@ export function AlarmButton({
             <span>
               {m.question}
               <small>
-                {m.outcomes[0]} · {pct(m.probability, 2)}
+                {m.outcomes[0]} · Snapshot {pct(m.probability, 2)}
               </small>
             </span>
           </div>
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const threshold =
-                Number(new FormData(e.currentTarget).get("target")) / 100;
+              const target = e.currentTarget.elements.namedItem("target");
+              if (!(target instanceof HTMLInputElement)) return;
+              const threshold = target.valueAsNumber / 100;
+              if (rule && threshold === rule.threshold) {
+                set(false);
+                return;
+              }
+              if (Math.abs(threshold - m.probability) < Number.EPSILON) {
+                target.setCustomValidity(
+                  "Choose a target above or below the current probability.",
+                );
+                target.reportValidity();
+                return;
+              }
               setRules([
                 {
                   id: m.id,
@@ -230,6 +253,7 @@ export function AlarmButton({
                 step="any"
                 name="target"
                 required
+                onInput={(e) => e.currentTarget.setCustomValidity("")}
                 defaultValue={
                   rule
                     ? Number((rule.threshold * 100).toFixed(4))

@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { request } from "./transport";
 import type { Market, Point } from "./market";
 
 export interface FlowTrade {
@@ -213,12 +215,11 @@ export type LeaderboardCategory =
   | "WEATHER";
 export type LeaderboardSort = "PNL" | "VOLUME";
 
+export class MissingMarketError extends Error {}
+
 export async function get<T>(path: string, signal: AbortSignal): Promise<T> {
-  const endpoint = "/api/markets" + path;
-  const res =
-    import.meta.env.MODE === "static"
-      ? await (await import("./direct")).request(endpoint, signal)
-      : await fetch(endpoint, { signal });
+  const res = await request("/api/markets" + path, signal);
+  if (res.status === 404) throw new MissingMarketError("Market unavailable");
   if (!res.ok) throw new Error("Data unavailable");
   return res.json();
 }
@@ -311,15 +312,26 @@ export function useBiggestWinners(
 
 export function useProfileSearch(term: string, enabled: boolean) {
   const cleaned = term.trim();
+  const key = cleaned.toLowerCase();
+  const searchable =
+    enabled &&
+    key.length >= 2 &&
+    key.length <= 60 &&
+    !/^0x[0-9a-f]{40}$/.test(key);
+  const [settled, setSettled] = useState("");
+  useEffect(() => {
+    if (!searchable) return;
+    const timer = window.setTimeout(() => setSettled(key), 200);
+    return () => window.clearTimeout(timer);
+  }, [key, searchable]);
   return useQuery({
-    queryKey: ["profile-search", cleaned.toLowerCase()],
+    queryKey: ["profile-search", key],
     queryFn: ({ signal }) =>
       get<ProfileSearchHit[]>(
         "/profiles/search?q=" + encodeURIComponent(cleaned),
         signal,
       ),
-    enabled:
-      enabled && cleaned.length >= 2 && !/^0x[0-9a-fA-F]{40}$/.test(cleaned),
+    enabled: searchable && key === settled,
     staleTime: 60000,
   });
 }

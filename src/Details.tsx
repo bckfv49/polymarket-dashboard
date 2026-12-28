@@ -140,10 +140,8 @@ function DepthChart({
   const hover =
     pointerX === null
       ? null
-      : chart.levels.reduce((best, level) =>
-          Math.abs(level.x - pointerX) < Math.abs(best.x - pointerX)
-            ? level
-            : best,
+      : chart.levels.findLast((level) =>
+          level.side === "bid" ? pointerX <= level.x : pointerX >= level.x,
         );
 
   return (
@@ -197,10 +195,10 @@ function DepthChart({
             />
           </>
         )}
-        {hover && (
+        {hover && pointerX !== null && (
           <line
-            x1={hover.x}
-            x2={hover.x}
+            x1={pointerX}
+            x2={pointerX}
             y1="4"
             y2={chart.plotH}
             stroke="var(--text)"
@@ -210,11 +208,13 @@ function DepthChart({
         <text x="4" y={chart.H - 4} textAnchor="start">
           {cents(chart.lo)}
         </text>
-        {chart.mid !== null && (
-          <text x={chart.x(chart.mid)} y={chart.H - 4} textAnchor="middle">
-            Mid {cents(chart.mid)}
-          </text>
-        )}
+        {chart.mid !== null &&
+          chart.x(chart.mid) > 84 &&
+          chart.x(chart.mid) < W - 84 && (
+            <text x={chart.x(chart.mid)} y={chart.H - 4} textAnchor="middle">
+              Mid {cents(chart.mid)}
+            </text>
+          )}
         <text x={chart.W - 4} y={chart.H - 4} textAnchor="end">
           {cents(chart.hi)}
         </text>
@@ -305,9 +305,11 @@ function Depth({
       <div className="book-header">
         <p>
           {label} ·{" "}
-          {bidRows.length && askRows.length
-            ? "Spread " + cents(askRows[0][0] - bidRows[0][0])
-            : "One or both sides empty"}{" "}
+          {!bidRows.length || !askRows.length
+            ? "One or both sides empty"
+            : askRows[0][0] < bidRows[0][0]
+              ? "Crossed book"
+              : "Spread " + cents(askRows[0][0] - bidRows[0][0])}{" "}
           {stamp > 0 && "· " + clock(stamp) + " UTC"}
           {live?.updatedAt && (
             <span className="ws-pill" title="Live CLOB WebSocket feed">
@@ -315,6 +317,14 @@ function Depth({
             </span>
           )}
         </p>
+        {isError && !live?.bids && (
+          <p role="status">
+            Last available order book.{" "}
+            <button className="inline-link" onClick={() => refetch()}>
+              Retry order book
+            </button>
+          </p>
+        )}
         <div className="imbalance" aria-label="Order book liquidity balance">
           <span className="up mono">
             Bids {money(totals.bidUsd)} ({totals.bidPct.toFixed(0)}%)
@@ -326,7 +336,7 @@ function Depth({
             />
           </div>
           <span className="down mono">
-            Asks {money(totals.askUsd)} ({(100 - totals.bidPct).toFixed(0)}%)
+            Asks {money(totals.askUsd)} ({100 - Math.round(totals.bidPct)}%)
           </span>
         </div>
       </div>
@@ -384,7 +394,8 @@ function Depth({
                   (sim.impactPp >= 2 ? "down" : sim.impactPp > 0 ? "" : "up")
                 }
               >
-                +{sim.impactPp}¢ ({sim.levelsConsumed} lvls)
+                {sim.impactPp > 0 && (simSide === "buy" ? "+" : "−")}
+                {sim.impactPp}¢ ({sim.levelsConsumed} lvls)
               </dd>
             </div>
             <div>
@@ -470,7 +481,7 @@ function Trades({ id }: { id: string }) {
     const total = buyUsd + sellUsd;
     return {
       total,
-      buyPct: total > 0 ? (buyUsd / total) * 100 : 50,
+      buyPct: total > 0 ? (buyUsd / total) * 100 : null,
     };
   }, [data]);
 
@@ -492,12 +503,20 @@ function Trades({ id }: { id: string }) {
   return (
     <>
       <div className="imbalance">
-        <span className="up mono">{stats.buyPct.toFixed(0)}% Buy vol</span>
-        <div className="split-bar">
-          <span className="split-buy" style={{ width: stats.buyPct + "%" }} />
-        </div>
+        {stats.buyPct !== null && (
+          <>
+            <span className="up mono">{stats.buyPct.toFixed(0)}% Buy vol</span>
+            <div className="split-bar">
+              <span
+                className="split-buy"
+                style={{ width: stats.buyPct + "%" }}
+              />
+            </div>
+          </>
+        )}
         <span className="muted mono">
-          {data.length} fills · {money(stats.total)}
+          {data.length} {data.length === 1 ? "fill" : "fills"} ·{" "}
+          {money(stats.total)}
         </span>
       </div>
       <div
@@ -730,15 +749,13 @@ function Calculator({
   market: Market;
   oddsFormat: OddsFormat;
 }) {
-  const defaultFair = Math.min(
-    99,
-    Math.max(
-      1,
-      Math.round(market.probability * 100) +
-        (market.probability > 0.85 ? -8 : 8),
-    ),
-  );
-  const [fairPct, setFairPct] = useState(defaultFair);
+  const [estimate, setEstimate] = useState<number>();
+  const fairPct =
+    estimate ??
+    Math.min(
+      99.9,
+      Math.max(0.1, Number((market.probability * 100).toFixed(2))),
+    );
   const [amount, setAmount] = useState("1000");
   const bankroll = Number(amount);
   const validAmount = bankroll >= 10 && bankroll <= 10000000;
@@ -753,6 +770,9 @@ function Calculator({
       : calc.side === "No"
         ? market.outcomes[1]
         : "No edge";
+  const winProb = calc.side === "Yes" ? fairPct / 100 : 1 - fairPct / 100;
+  const expectedReturn =
+    calc.side === "Pass" ? 0 : winProb / calc.entryPrice - 1;
 
   return (
     <div className="calc">
@@ -764,10 +784,12 @@ function Calculator({
           </span>
           <input
             type="range"
-            min={1}
-            max={99}
+            min={0.1}
+            max={99.9}
+            step={0.01}
+            aria-valuetext={fairPct + "%"}
             value={fairPct}
-            onChange={(e) => setFairPct(Number(e.target.value))}
+            onChange={(e) => setEstimate(Number(e.target.value))}
           />
           <div className="calc-hints mono muted">
             <span>Market: {pct(market.probability, 1)}</span>
@@ -852,7 +874,7 @@ function Calculator({
                   stake: calc.stakeFull,
                 },
               ].map((tier) => {
-                const evDollar = (tier.stake * calc.evPct) / 100;
+                const evDollar = tier.stake * expectedReturn;
                 const maxWin =
                   calc.entryPrice > 0
                     ? tier.stake * ((1 - calc.entryPrice) / calc.entryPrice)
@@ -947,6 +969,9 @@ export function Details({
 }) {
   const rows = windowPoints(points, range, points.at(-1)?.[0] ?? 0);
   const prices = rows.map((p) => p[1]);
+  function periodQuote(price: number) {
+    return oddsFormat === "pct" ? pct(price, 2) : formatOdds(price, oddsFormat);
+  }
   const tabs = sample
     ? ["Prices", "Calculator", "Rules"]
     : ["Order book", "Trades", "Holders", "Calculator", "Prices", "Rules"];
@@ -960,8 +985,14 @@ export function Details({
           ["1h change", <Change n={m.change1h ?? null} />],
           ["24h change", <Change n={m.change24h} />],
           ["7d change", <Change n={m.change7d} />],
-          ["Period low", prices.length ? pct(Math.min(...prices), 2) : "—"],
-          ["Period high", prices.length ? pct(Math.max(...prices), 2) : "—"],
+          [
+            "Period low",
+            prices.length ? periodQuote(Math.min(...prices)) : "—",
+          ],
+          [
+            "Period high",
+            prices.length ? periodQuote(Math.max(...prices)) : "—",
+          ],
           ["Liquidity", dollars(m.liquidity)],
           ["24h volume", dollars(m.volume24h)],
         ].map(([label, value]) => (
@@ -971,11 +1002,42 @@ export function Details({
           </div>
         ))}
       </dl>
-      <div className="tabs">
+      <div
+        className="tabs"
+        role="group"
+        aria-label="Market sections"
+        onKeyDown={(e) => {
+          if (
+            !(e.target instanceof HTMLButtonElement) ||
+            e.altKey ||
+            e.ctrlKey ||
+            e.metaKey
+          )
+            return;
+          const buttons = e.currentTarget.querySelectorAll("button");
+          const i = Array.from(buttons).indexOf(e.target);
+          let next;
+          if (e.key === "ArrowLeft")
+            next = (i + buttons.length - 1) % buttons.length;
+          else if (e.key === "ArrowRight") next = (i + 1) % buttons.length;
+          else if (e.key === "Home") next = 0;
+          else if (e.key === "End") next = buttons.length - 1;
+          else return;
+          e.preventDefault();
+          buttons[next].focus({ preventScroll: true });
+          buttons[next].click();
+        }}
+      >
         {tabs.map((name) => (
           <button
             key={name}
-            onClick={() => setActive(name)}
+            onClick={(e) => {
+              setActive(name);
+              e.currentTarget.scrollIntoView({
+                block: "nearest",
+                inline: "nearest",
+              });
+            }}
             aria-pressed={name === tab}
           >
             {name}
