@@ -119,15 +119,16 @@ export function FlowView({
     }
   }
 
-  const buyPct = flow.isSuccess ? metrics.buyPct : null;
+  const hasFlow = Boolean(flow.data);
+  const buyPct = hasFlow ? metrics.buyPct : null;
   return (
     <div className="view-stack">
       <dl className="stats ledger" aria-label="Whale tape summary">
         <div>
           <dt>Tape volume</dt>
-          <dd>{flow.isSuccess ? money(metrics.totalUsd) : "—"}</dd>
+          <dd>{hasFlow ? money(metrics.totalUsd) : "—"}</dd>
           <dd className="stat-note">
-            {flow.isSuccess
+            {hasFlow
               ? `${filtered.length} ${filtered.length === 1 ? "fill" : "fills"} shown`
               : flow.isError
                 ? "Feed unavailable"
@@ -147,14 +148,12 @@ export function FlowView({
         </div>
         <div>
           <dt>Largest fill</dt>
-          <dd>
-            {flow.isSuccess && filtered.length ? money(metrics.maxFill) : "—"}
-          </dd>
+          <dd>{hasFlow && filtered.length ? money(metrics.maxFill) : "—"}</dd>
           <dd className="stat-note">Minimum {money(minAmount)}</dd>
         </div>
         <div>
           <dt>Active wallets</dt>
-          <dd>{flow.isSuccess ? metrics.wallets : "—"}</dd>
+          <dd>{hasFlow ? metrics.wallets : "—"}</dd>
           <dd className="stat-note">Unique addresses</dd>
         </div>
       </dl>
@@ -214,11 +213,24 @@ export function FlowView({
         </div>
       </div>
 
+      {flow.isError && hasFlow && (
+        <div className="notice" role="status">
+          Showing last available trades.{" "}
+          <button disabled={flow.isFetching} onClick={() => flow.refetch()}>
+            Retry flow
+          </button>
+        </div>
+      )}
+
       <section className="table-section" aria-label="Large trade tape">
-        {flow.isError ? (
+        {flow.isError && !hasFlow ? (
           <div className="empty big">
             <h2>Unable to load trade flow</h2>
-            <button className="control" onClick={() => flow.refetch()}>
+            <button
+              className="control"
+              disabled={flow.isFetching}
+              onClick={() => flow.refetch()}
+            >
               Try again
             </button>
           </div>

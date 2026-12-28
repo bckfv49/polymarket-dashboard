@@ -1,5 +1,6 @@
 import { AlarmButton, type useRules } from "./alerts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
   CirclePlus,
@@ -30,16 +31,20 @@ import {
   type Range,
 } from "./market";
 import { useHistory } from "./api";
-import { Details } from "./Details";
 import { useLiveQuote, type LiveQuote } from "./ws";
+
+const loadDetails = () => import("./Details");
 
 function Share() {
   const [copied, set] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   async function copy() {
     try {
       await navigator.clipboard.writeText(location.href);
       set(true);
-      setTimeout(() => set(false), 2200);
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => set(false), 2200);
     } catch {
       window.prompt("Copy market URL", location.href);
     }
@@ -69,15 +74,23 @@ function QuoteStrip({
   oddsFormat: OddsFormat;
   live?: LiveQuote;
 }) {
-  const prices = windowPoints(series, range, series.at(-1)?.[0] ?? 0).map(
-    (p) => p[1],
-  );
-  const high = prices.length ? Math.max(...prices) : 0;
-  const low = prices.length ? Math.min(...prices) : 0;
-  const position =
-    !prices.length || high === low
-      ? 50
-      : ((prices.at(-1)! - low) / (high - low)) * 100;
+  const { hasPoints, high, low, position } = useMemo(() => {
+    const pts = windowPoints(series, range, series.at(-1)?.[0] ?? 0);
+    if (!pts.length) return { hasPoints: false, high: 0, low: 0, position: 50 };
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const [, p] of pts) {
+      if (p < lo) lo = p;
+      if (p > hi) hi = p;
+    }
+    const last = pts.at(-1)![1];
+    return {
+      hasPoints: true,
+      high: hi,
+      low: lo,
+      position: hi === lo ? 50 : ((last - lo) / (hi - lo)) * 100,
+    };
+  }, [series, range]);
   const cents = (p: number | null | undefined) =>
     p == null ? "—" : Number((p * 100).toFixed(2)) + "¢";
   const rawBid = live?.bids ? live.bid : m.bid;
@@ -114,7 +127,7 @@ function QuoteStrip({
       <div className="day-range">
         <dt>{range === 1 ? "24h" : range + "d"} range</dt>
         <dd>
-          {prices.length ? (
+          {hasPoints ? (
             <>
               {formatOdds(low, oddsFormat)}
               <span className="ruler">
@@ -160,6 +173,7 @@ export function MarketPanel({
   close,
   onInspectWallet,
 }: PanelProps) {
+  const queryClient = useQueryClient();
   const [range, setRange] = useState<Range>(7);
   const [picker, setPicker] = useState<"main" | "compare">();
   const [compareId, setCompareId] = useState("");
@@ -167,8 +181,22 @@ export function MarketPanel({
   const history = useHistory(m, sample, range === 1, !paused);
   const secondary = useHistory(other, sample, range === 1, !paused);
   const live = useLiveQuote(m.token, !sample && !paused);
+  const detailsMod = useQuery({
+    queryKey: ["chunk", "details"],
+    queryFn: loadDetails,
+    enabled: Boolean(close),
+    staleTime: "static",
+  });
+  const DetailsView = detailsMod.data?.Details;
   const label = m.outcomes[0];
   const title = useRef<HTMLHeadingElement>(null);
+  function prefetchDetails() {
+    void queryClient.prefetchQuery({
+      queryKey: ["chunk", "details"],
+      queryFn: loadDetails,
+      staleTime: "static",
+    });
+  }
 
   useEffect(() => {
     if (compareId && !other) setCompareId("");
@@ -248,6 +276,8 @@ export function MarketPanel({
               className="icon"
               aria-label="Market details"
               title="Market details"
+              onPointerEnter={prefetchDetails}
+              onFocus={prefetchDetails}
               onClick={open}
             >
               <Maximize2 />
@@ -386,25 +416,39 @@ export function MarketPanel({
           live={live}
         />
       )}
-      {close && (
-        <Details
-          market={
-            displayProb === m.probability
-              ? m
-              : { ...m, probability: displayProb }
-          }
-          sample={sample}
-          range={range}
-          oddsFormat={oddsFormat}
-          live={live}
-          onInspectWallet={onInspectWallet}
-          related={rows.filter(
-            (row) => row.id !== m.id && m.event && row.event === m.event,
-          )}
-          choose={choose}
-          points={history.data ?? []}
-        />
-      )}
+      {close &&
+        (DetailsView ? (
+          <DetailsView
+            market={
+              displayProb === m.probability
+                ? m
+                : { ...m, probability: displayProb }
+            }
+            sample={sample}
+            paused={paused}
+            range={range}
+            oddsFormat={oddsFormat}
+            live={live}
+            onInspectWallet={onInspectWallet}
+            related={rows.filter(
+              (row) => row.id !== m.id && m.event && row.event === m.event,
+            )}
+            choose={choose}
+            points={history.data ?? []}
+          />
+        ) : detailsMod.isError ? (
+          <div className="empty">
+            <p>Unable to load market details</p>
+            <button className="control" onClick={() => location.reload()}>
+              Reload terminal
+            </button>
+          </div>
+        ) : (
+          <div className="skeleton-stack pad" aria-busy="true">
+            <div className="skeleton-row" />
+            <div className="skeleton-row" />
+          </div>
+        ))}
       {picker && (
         <Picker
           title={picker === "main" ? "Switch market" : "Compare markets"}

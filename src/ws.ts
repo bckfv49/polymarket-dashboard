@@ -60,9 +60,11 @@ export function useLiveQuote(
 
     let closed = false;
     let attempts = 0;
+    let resyncing = false;
     let ws: WebSocket | null = null;
     let pingTimer: number | undefined;
     let retryTimer: number | undefined;
+    let flushFrame: number | undefined;
     // Keep all levels so deleting the best quote promotes the next level into the top 20.
     let book: {
       bids: [number, number][];
@@ -83,7 +85,8 @@ export function useLiveQuote(
     }
 
     function publishBook() {
-      if (!book) return;
+      flushFrame = undefined;
+      if (closed || !book) return;
       const bids = book.bids.slice(0, 20);
       const asks = book.asks.slice(0, 20);
       const bid = bids[0]?.[0] ?? null;
@@ -102,7 +105,23 @@ export function useLiveQuote(
       }));
     }
 
-    function applyEvent(msg: Record<string, unknown>) {
+    function schedulePublishBook() {
+      if (flushFrame !== undefined) return;
+      if (typeof window.requestAnimationFrame === "function") {
+        flushFrame = window.requestAnimationFrame(publishBook);
+      } else {
+        publishBook();
+      }
+    }
+
+    function cancelPendingPublish() {
+      if (flushFrame !== undefined) {
+        window.cancelAnimationFrame(flushFrame);
+        flushFrame = undefined;
+      }
+    }
+
+    function applyEvent(msg: Record<string, unknown>, socket: WebSocket) {
       const asset = msg.asset_id ?? msg.assetId;
       if (asset && String(asset) !== tokenId) return;
 
@@ -120,6 +139,7 @@ export function useLiveQuote(
           epoch: msg.epoch,
           seq: typeof msg.seq === "number" ? msg.seq : null,
         };
+        cancelPendingPublish();
         publishBook();
         return;
       }
@@ -138,8 +158,10 @@ export function useLiveQuote(
               if (item.epoch === book.epoch && item.seq <= book.seq) continue;
               if (item.epoch !== book.epoch || item.seq !== book.seq + 1) {
                 book = null;
+                cancelPendingPublish();
+                resyncing = true;
                 setState(emptyState);
-                ws?.close();
+                socket.close();
                 return;
               }
             }
@@ -164,7 +186,7 @@ export function useLiveQuote(
           }
           if (index < 20) changed = true;
         }
-        if (changed) publishBook();
+        if (changed) schedulePublishBook();
         return;
       }
 
@@ -182,67 +204,118 @@ export function useLiveQuote(
       }
     }
 
+    function teardownSocket() {
+      window.clearInterval(pingTimer);
+      window.clearTimeout(retryTimer);
+      cancelPendingPublish();
+      const socket = ws;
+      ws = null;
+      book = null;
+      lastPriceRef.current = null;
+      if (
+        socket &&
+        (socket.readyState === WebSocket.OPEN ||
+          socket.readyState === WebSocket.CONNECTING)
+      ) {
+        socket.close();
+      }
+    }
+
     function connect() {
-      if (closed) return;
+      if (closed || document.hidden) return;
+      window.clearTimeout(retryTimer);
+      let socket: WebSocket;
       try {
-        ws = new WebSocket(CLOB_WS);
+        socket = new WebSocket(CLOB_WS);
       } catch {
         return;
       }
-      ws.addEventListener("open", () => {
-        if (closed || !ws) return;
+      ws = socket;
+      socket.addEventListener("open", () => {
+        if (closed || ws !== socket) return;
         attempts = 0;
-        ws.send(JSON.stringify({ assets_ids: [tokenId], type: "market" }));
+        resyncing = false;
+        socket.send(JSON.stringify({ assets_ids: [tokenId], type: "market" }));
         pingTimer = window.setInterval(() => {
-          if (ws?.readyState === WebSocket.OPEN) ws.send("PING");
+          if (ws === socket && socket.readyState === WebSocket.OPEN)
+            socket.send("PING");
         }, 10000);
       });
-      ws.addEventListener("message", (event) => {
-        if (closed || typeof event.data !== "string" || event.data === "PONG")
+      socket.addEventListener("message", (event) => {
+        if (
+          closed ||
+          ws !== socket ||
+          typeof event.data !== "string" ||
+          event.data === "PONG"
+        )
           return;
         try {
           const parsed = JSON.parse(event.data);
           if (Array.isArray(parsed)) {
             for (const item of parsed) {
+              if (ws !== socket) break;
               if (item && typeof item === "object")
-                applyEvent(item as Record<string, unknown>);
+                applyEvent(item as Record<string, unknown>, socket);
             }
           } else if (parsed && typeof parsed === "object") {
-            applyEvent(parsed as Record<string, unknown>);
+            applyEvent(parsed as Record<string, unknown>, socket);
           }
         } catch {
           /* Ignore non-JSON frames */
         }
       });
-      ws.addEventListener("close", () => {
+      socket.addEventListener("close", () => {
+        if (ws !== socket) return;
+        ws = null;
         window.clearInterval(pingTimer);
+        cancelPendingPublish();
         if (closed) return;
         book = null;
         lastPriceRef.current = null;
         setState(emptyState);
-        if (attempts < 3) {
+        if (document.hidden) return;
+        if (resyncing) {
+          resyncing = false;
+          retryTimer = window.setTimeout(connect, 150);
+          return;
+        }
+        if (attempts < 8) {
+          const delay = Math.min(30000, 1000 * 2 ** Math.min(attempts, 5));
           attempts += 1;
-          retryTimer = window.setTimeout(connect, 1500 * attempts);
+          retryTimer = window.setTimeout(connect, delay);
         }
       });
-      ws.addEventListener("error", () => {
-        ws?.close();
+      socket.addEventListener("error", () => {
+        if (ws === socket) socket.close();
       });
     }
 
+    function onVisibility() {
+      if (closed) return;
+      if (document.hidden) {
+        teardownSocket();
+        setState(emptyState);
+      } else if (!ws) {
+        attempts = 0;
+        connect();
+      }
+    }
+
+    function onOnline() {
+      if (closed || document.hidden || ws) return;
+      attempts = 0;
+      connect();
+    }
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
     connect();
     return () => {
       closed = true;
-      window.clearInterval(pingTimer);
-      window.clearTimeout(retryTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
       window.clearTimeout(flashTimerRef.current);
-      if (
-        ws &&
-        (ws.readyState === WebSocket.OPEN ||
-          ws.readyState === WebSocket.CONNECTING)
-      ) {
-        ws.close();
-      }
+      teardownSocket();
     };
   }, [tokenId, enabled]);
 

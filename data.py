@@ -18,6 +18,7 @@ class Feed:
         self.client = client
         self.sample = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
         self.latest = None
+        self.latest_by_id: dict[str, dict] = {}
         self.refresh_at = 0
         self.refresh_lock = Lock()
         self.caches = {
@@ -50,6 +51,7 @@ class Feed:
                         "markets": rows,
                         "partial": partial,
                     }
+                    self.latest_by_id = {m["id"]: m for m in rows}
                     self.refresh_at = monotonic() + 120
                 except (httpx.HTTPError, ValueError) as exc:
                     logging.getLogger(__name__).warning("Gamma refresh failed: %s", exc)
@@ -57,6 +59,7 @@ class Feed:
                         self.latest = {**self.latest, "source": "cached"}
                     else:
                         self.latest = self.example()
+                        self.latest_by_id = {}
                     self.refresh_at = monotonic() + 30
             return self.latest
 
@@ -95,20 +98,20 @@ class Feed:
                 del self.pending[request]
 
     def search(self, query):
-        def fetch(client, term):
-            rows = api.search_markets(client, term)
+        def fetch(client, _key):
+            rows = api.search_markets(client, query)
             with self.lock:
                 for row in rows:
                     self.caches["market"].setdefault(row["id"], row)
             return rows
 
-        return self.cached("search", query, fetch)
+        return self.cached("search", query.lower(), fetch)
 
     def market(self, market_id):
         # A saved market may have dropped out of both volume rankings.
         latest = self.latest
         if latest and latest["source"] == "live" and monotonic() < self.refresh_at:
-            for market in latest["markets"]:
-                if market["id"] == market_id:
-                    return market
+            hit = self.latest_by_id.get(market_id)
+            if hit is not None:
+                return hit
         return self.cached("market", market_id, api.fetch_market)

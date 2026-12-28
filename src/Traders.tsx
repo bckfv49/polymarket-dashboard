@@ -346,7 +346,11 @@ export function TradersView({
           </div>
           <div>
             <dt>Combined PnL</dt>
-            <dd className={summary.totalPnl >= 0 ? "up" : "down"}>
+            <dd
+              className={
+                !hasRankings ? "" : summary.totalPnl >= 0 ? "up" : "down"
+              }
+            >
               {!hasRankings
                 ? "—"
                 : (summary.totalPnl > 0 ? "+" : "") + money(summary.totalPnl)}
@@ -360,7 +364,11 @@ export function TradersView({
           </div>
           <div>
             <dt>Median PnL</dt>
-            <dd className={summary.medianPnl >= 0 ? "up" : "down"}>
+            <dd
+              className={
+                !hasRankings ? "" : summary.medianPnl >= 0 ? "up" : "down"
+              }
+            >
               {!hasRankings
                 ? "—"
                 : (summary.medianPnl > 0 ? "+" : "") + money(summary.medianPnl)}
@@ -379,21 +387,21 @@ export function TradersView({
           </div>
           <div>
             <dt>Largest single win</dt>
-            <dd className="up">
+            <dd className={hasWins ? "up" : ""}>
               {hasWins ? "+" + money(winnerSummary.topWin) : "—"}
             </dd>
             <dd className="stat-note">Profit on one contract</dd>
           </div>
           <div>
             <dt>Combined profits</dt>
-            <dd className="up">
+            <dd className={hasWins ? "up" : ""}>
               {hasWins ? "+" + money(winnerSummary.totalPnl) : "—"}
             </dd>
             <dd className="stat-note">Displayed wins</dd>
           </div>
           <div>
             <dt>Peak return multiple</dt>
-            <dd className="up">
+            <dd className={hasWins && winnerSummary.topMult > 0 ? "up" : ""}>
               {!hasWins
                 ? "—"
                 : winnerSummary.topMult > 0
@@ -464,7 +472,11 @@ export function TradersView({
           {board.isError ? (
             <div className="empty big">
               <h2>Unable to load leaderboard</h2>
-              <button className="control" onClick={() => board.refetch()}>
+              <button
+                className="control"
+                disabled={board.isFetching}
+                onClick={() => board.refetch()}
+              >
                 Try again
               </button>
             </div>
@@ -488,7 +500,9 @@ export function TradersView({
                   <th>PnL</th>
                   <th>Volume</th>
                   <th className="hide-sm">PnL / vol</th>
-                  <th aria-label="Inspect" />
+                  <th className="action-col">
+                    <span className="sr-only">Inspect</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -555,7 +569,11 @@ export function TradersView({
           {winners.isError ? (
             <div className="empty big">
               <h2>Unable to load biggest winners</h2>
-              <button className="control" onClick={() => winners.refetch()}>
+              <button
+                className="control"
+                disabled={winners.isFetching}
+                onClick={() => winners.refetch()}
+              >
                 Try again
               </button>
             </div>

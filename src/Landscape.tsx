@@ -32,12 +32,35 @@ const categoryPalette: Record<string, string> = {
 };
 
 function axis(values: number[]) {
-  const min = Math.log10(Math.min(...values)),
-    max = Math.log10(Math.max(...values));
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of values) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  const min = Math.log10(lo),
+    max = Math.log10(hi);
   return {
     scale: (value: number) =>
       max === min ? 0.5 : (Math.log10(value) - min) / (max - min),
     label: (t: number) => money(10 ** (min + t * (max - min))),
+  };
+}
+
+// Orthographic projection. Keep the labels horizontal as the plane rotates.
+function projectPoint(
+  [a, b, c]: Position,
+  r: number,
+  tilt: number,
+  zoom: number,
+) {
+  const u = (a - 0.5) * 410,
+    v = (b - 0.5) * 410;
+  const depth = u * Math.sin(r) + v * Math.cos(r);
+  return {
+    x: 370 + zoom * (u * Math.cos(r) - v * Math.sin(r)),
+    y: 210 + zoom * ((0.5 - c) * 200 * Math.cos(tilt) + depth * Math.sin(tilt)),
+    depth,
   };
 }
 
@@ -84,7 +107,14 @@ export function Landscape({
     [rows, timestamp],
   );
   const days = (m: Market) => Math.ceil((m.end! - timestamp) / day);
-  const maxDays = Math.max(1, ...cloud.map(days));
+  const maxDays = useMemo(() => {
+    let best = 1;
+    for (const m of cloud) {
+      const d = Math.ceil((m.end! - timestamp) / day);
+      if (d > best) best = d;
+    }
+    return best;
+  }, [cloud, timestamp]);
   const x = useMemo(
     () => (cloud.length ? axis(cloud.map((m) => m.volume)) : null),
     [cloud],
@@ -95,35 +125,23 @@ export function Landscape({
   );
 
   const { rotation: r, tilt, zoom } = view;
-  // Orthographic projection. Keep the labels horizontal as the plane rotates.
-  function project([a, b, c]: Position) {
-    const u = (a - 0.5) * 410,
-      v = (b - 0.5) * 410;
-    const depth = u * Math.sin(r) + v * Math.cos(r);
-    return {
-      x: 370 + zoom * (u * Math.cos(r) - v * Math.sin(r)),
-      y:
-        210 +
-        zoom * ((0.5 - c) * 200 * Math.cos(tilt) + depth * Math.sin(tilt)),
-      depth,
-    };
-  }
+  const project = (pos: Position) => projectPoint(pos, r, tilt, zoom);
 
-  const points =
-    x && y
-      ? cloud
-          .map((m) => {
-            const nx = x.scale(m.volume);
-            const ny = y.scale(m.liquidity);
-            const nz = days(m) / maxDays;
-            return {
-              m,
-              ...project([nx, ny, nz]),
-              floor: project([nx, ny, 0]),
-            };
-          })
-          .sort((a, b) => a.depth - b.depth)
-      : [];
+  const points = useMemo(() => {
+    if (!x || !y) return [];
+    return cloud
+      .map((m) => {
+        const nx = x.scale(m.volume);
+        const ny = y.scale(m.liquidity);
+        const nz = Math.ceil((m.end! - timestamp) / day) / maxDays;
+        return {
+          m,
+          ...projectPoint([nx, ny, nz], r, tilt, zoom),
+          floor: projectPoint([nx, ny, 0], r, tilt, zoom),
+        };
+      })
+      .sort((a, b) => a.depth - b.depth);
+  }, [cloud, x, y, r, tilt, zoom, maxDays, timestamp]);
 
   const activePt =
     points.find((p) => p.m.id === selected) ?? points.at(-1) ?? null;
@@ -366,7 +384,8 @@ export function Landscape({
         </p>
         {leaders.map((m) => {
           const vel = velocity(m) ?? 0;
-          const topVel = velocity(leaders[0]) ?? 1;
+          const topVol = leaders[0].volume;
+          const topVel = velocity(leaders[0]) ?? 0;
           return (
             <button key={m.id} title={m.question} onClick={() => open(m)}>
               <span>{m.question}</span>
@@ -385,10 +404,16 @@ export function Landscape({
                 <div
                   style={
                     metric === "volume"
-                      ? { width: (m.volume / leaders[0].volume) * 100 + "%" }
+                      ? {
+                          width:
+                            topVol > 0 ? (m.volume / topVol) * 100 + "%" : "0%",
+                        }
                       : metric === "velocity"
                         ? {
-                            width: Math.min(100, (vel / topVel) * 100) + "%",
+                            width:
+                              topVel > 0
+                                ? Math.min(100, (vel / topVel) * 100) + "%"
+                                : "0%",
                           }
                         : {
                             marginLeft: Math.min(50, m.probability * 100) + "%",

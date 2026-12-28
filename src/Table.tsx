@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -68,7 +68,13 @@ function FilterForm({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (draft.min === "" || draft.max === "") return;
+          if (
+            draft.min === "" ||
+            draft.max === "" ||
+            !Number.isFinite(draft.min) ||
+            !Number.isFinite(draft.max)
+          )
+            return;
           if (persist || savedOnOpen) {
             try {
               if (persist)
@@ -319,18 +325,18 @@ interface TableProps {
   scope: string;
   rows: Market[];
   sample: boolean;
-  watch: string[];
+  watchIds: ReadonlySet<string>;
   oddsFormat?: OddsFormat;
   toggle: (id: string) => void;
   open: (m: Market) => void;
   timestamp: number;
 }
 
-export function MarketTable({
+export const MarketTable = memo(function MarketTable({
   scope,
   rows,
   sample,
-  watch,
+  watchIds,
   oddsFormat = "pct",
   toggle,
   open,
@@ -415,7 +421,9 @@ export function MarketTable({
       <table className="markets">
         <thead>
           <tr>
-            <th aria-label="Watchlist" />
+            <th>
+              <span className="sr-only">Watchlist</span>
+            </th>
             {col("question", "Market")}
             {col("probability", "Probability")}
             {col("change24h", "24h change")}
@@ -435,7 +443,7 @@ export function MarketTable({
                 <td>
                   <StarButton
                     m={m}
-                    saved={watch.includes(m.id)}
+                    saved={watchIds.has(m.id)}
                     toggle={() => toggle(m.id)}
                   />
                 </td>
@@ -543,4 +551,4 @@ export function MarketTable({
       </div>
     </section>
   );
-}
+});

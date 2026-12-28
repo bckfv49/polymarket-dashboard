@@ -689,3 +689,35 @@ test("chart selection handles irregular gaps, ties and edges without a linear sc
   }
   assert.equal(closestPoint([], 1, Number), -1);
 });
+
+test("analyzeTrader sorts out-of-order equity points before computing peak and drawdown", () => {
+  const res = analyzeTrader({
+    joinDate: null,
+    takerTierName: "",
+    attribution: {
+      economicPnl: 80,
+      feesPaid: 0,
+      makerRebate: 0,
+      walletIncome: 0,
+      volumeUsdc: 1000,
+      tradeCount: 10,
+    },
+    balances: null,
+    cashflowSummary: {
+      totalDeposited: 100,
+      totalWithdrawn: 0,
+      netDeposited: 100,
+      houseMoney: false,
+    },
+    equityCurve: [
+      { timestamp: day * 3, economicPnl: 80 },
+      { timestamp: day * 1, economicPnl: 150 },
+      { timestamp: day * 2, economicPnl: 50 },
+    ],
+    openPositions: [],
+    closedPositions: [],
+  });
+  assert.equal(res.peakEquity, 150);
+  assert.equal(res.maxDrawdownUsd, 100);
+  assert.equal(res.currentDrawdownUsd, 70);
+});

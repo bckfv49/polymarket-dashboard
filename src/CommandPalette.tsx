@@ -41,7 +41,7 @@ interface PaletteProps {
   onToggleTheme: () => void;
   onCycleOdds: () => void;
   onExportCsv: () => void;
-  onInspectWallet: (wallet: string) => void;
+  onInspectWallet: (wallet: string, label?: string) => void;
   close: () => void;
 }
 
@@ -110,7 +110,7 @@ export function CommandPalette({
           icon: <UserSearch size={16} />,
           run: () => {
             close();
-            onInspectWallet(hit.wallet);
+            onInspectWallet(hit.wallet, hit.name);
           },
         });
       }

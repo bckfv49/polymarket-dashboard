@@ -783,3 +783,76 @@ def test_activity_pages_share_one_timeout_budget(monkeypatch):
     with httpx.Client(timeout=12, transport=httpx.MockTransport(handle)) as client:
         polymarket._fetch_activity(client, "0x" + "f" * 40, transfers=True)
     assert timeouts == [12, 3]
+
+
+def test_response_security_and_cache_headers(monkeypatch):
+    def handle(request):
+        if request.url.path == "/v2/leaderboard":
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(200, json=[ROW])
+
+    monkeypatch.setattr(
+        polymarket, "make_client", lambda: httpx.Client(transport=httpx.MockTransport(handle))
+    )
+    with TestClient(app) as client:
+        markets_res = client.get("/api/markets?sample=true")
+        assert markets_res.headers["x-content-type-options"] == "nosniff"
+        assert markets_res.headers["referrer-policy"] == "no-referrer"
+        assert markets_res.headers["cache-control"] == "no-store"
+
+        board_res = client.get("/api/markets/leaderboard?period=WEEK")
+        assert board_res.headers["cache-control"] == "public, max-age=60"
+
+
+def test_search_cache_is_case_insensitive(monkeypatch):
+    calls = []
+
+    def handle(request):
+        calls.append(request.url.params["q"])
+        return httpx.Response(200, json={"events": [{"slug": "cup", "markets": [ROW]}]})
+
+    monkeypatch.setattr(
+        polymarket, "make_client", lambda: httpx.Client(transport=httpx.MockTransport(handle))
+    )
+    with TestClient(app) as client:
+        assert len(client.get("/api/markets/search?q=Arsenal").json()) == 1
+        assert len(client.get("/api/markets/search?q=arsenal").json()) == 1
+        assert calls == ["Arsenal"]
+
+
+def test_holders_fetches_open_interest_in_parallel():
+    holders_started = Event()
+    oi_started = Event()
+
+    def handle(request):
+        if request.url.path == "/v2/holders":
+            holders_started.set()
+            assert oi_started.wait(2)
+            return httpx.Response(200, json={"data": []})
+        oi_started.set()
+        assert holders_started.wait(2)
+        return httpx.Response(200, json={"data": [{"value": 1234}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result = polymarket.fetch_holders(client, "c1")
+        assert result["openInterest"] == 1234
+
+
+def test_wallet_profile_fails_fast_when_mandatory_stats_missing():
+    release = Event()
+
+    def handle(request):
+        if request.url.path == "/v2/user-stats":
+            return httpx.Response(200, json={"data": None})
+        release.wait(2)
+        return httpx.Response(200, json={"data": []})
+
+    try:
+        with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+            start = polymarket.monotonic()
+            with pytest.raises(ValueError, match="Missing all-time wallet stats"):
+                polymarket.fetch_wallet_profile(client, "0x" + "d" * 40)
+            elapsed = polymarket.monotonic() - start
+            assert elapsed < 1.0
+    finally:
+        release.set()

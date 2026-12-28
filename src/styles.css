@@ -493,6 +493,12 @@ footer a {
   color: var(--accent);
 }
 
+.notice a,
+footer a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* Summary ledger & sector share */
 
 .ledger-wrap {
@@ -840,8 +846,7 @@ dialog {
 }
 
 .vel-badge,
-.vel-pill,
-.vel-tag {
+.vel-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -850,10 +855,6 @@ dialog {
   border-radius: 4px;
   background: var(--wash);
   color: var(--accent);
-}
-
-.vel-tag {
-  margin-left: 8px;
 }
 
 .chart-options {

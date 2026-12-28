@@ -1,5 +1,12 @@
 import { Alerts, useRules } from "./alerts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import {
@@ -29,12 +36,8 @@ import {
   X,
 } from "lucide-react";
 import { get, marketQuery, MissingMarketError, useWalletProfile } from "./api";
-import { CommandPalette } from "./CommandPalette";
-import { FlowView } from "./Flow";
-import { Landscape } from "./Landscape";
 import { MarketPanel, Movers } from "./MarketPanel";
 import { Controls, exportMarketsCsv, MarketTable, PresetBar } from "./Table";
-import { TradersView } from "./Traders";
 import { Close, liveFeedUrl, Modal, Thumbnail } from "./ui";
 import { useRecentTraders } from "./recentTraders";
 import {
@@ -62,6 +65,32 @@ import "./styles.css";
 const client = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
 });
+const loadFlow = () => import("./Flow");
+const loadTraders = () => import("./Traders");
+const loadLandscape = () => import("./Landscape");
+const loadPalette = () => import("./CommandPalette");
+
+function prefetchChunk(key: string, loader: () => Promise<unknown>) {
+  void client.prefetchQuery({
+    queryKey: ["chunk", key],
+    queryFn: loader,
+    staleTime: "static",
+  });
+}
+
+function useStableArray<T>(items: T[]): T[] {
+  const ref = useRef<T[]>(items);
+  const prev = ref.current;
+  if (
+    prev.length === items.length &&
+    prev.every((item, i) => item === items[i])
+  ) {
+    return prev;
+  }
+  ref.current = items;
+  return items;
+}
+
 const sampleMode = new URLSearchParams(location.search).get("sample") === "1";
 const repo = "https://github.com/bckfv49/polymarket-dashboard";
 const pages = ["Markets", "Flow", "Traders", "Landscape", "Watchlist"] as const;
@@ -351,6 +380,117 @@ type WalletSelection = {
   fromSearch?: boolean;
 };
 
+function LazyFallback({ isError, label }: { isError: boolean; label: string }) {
+  if (isError)
+    return (
+      <section className="panel empty big" role="status">
+        <h2>Unable to load {label}</h2>
+        <button className="control" onClick={() => location.reload()}>
+          Reload terminal
+        </button>
+      </section>
+    );
+  return (
+    <div className="empty big" role="status">
+      <div className="skeleton-stack pad" aria-busy="true">
+        <div className="skeleton-row tall" />
+        <div className="skeleton-row" />
+        <div className="skeleton-row" />
+      </div>
+    </div>
+  );
+}
+
+function FlowTab({
+  onMounted,
+  ...props
+}: ComponentProps<typeof import("./Flow").FlowView> & {
+  onMounted?: () => void;
+}) {
+  const mod = useQuery({
+    queryKey: ["chunk", "flow"],
+    queryFn: loadFlow,
+    staleTime: "static",
+  });
+  const View = mod.data?.FlowView;
+  useEffect(() => {
+    if (View) onMounted?.();
+  }, [View, onMounted]);
+  return View ? (
+    <View {...props} />
+  ) : (
+    <LazyFallback isError={mod.isError} label="trade flow" />
+  );
+}
+
+function TradersTab({
+  onMounted,
+  ...props
+}: ComponentProps<typeof import("./Traders").TradersView> & {
+  onMounted?: () => void;
+}) {
+  const mod = useQuery({
+    queryKey: ["chunk", "traders"],
+    queryFn: loadTraders,
+    staleTime: "static",
+  });
+  const View = mod.data?.TradersView;
+  useEffect(() => {
+    if (View) onMounted?.();
+  }, [View, onMounted]);
+  return View ? (
+    <View {...props} />
+  ) : (
+    <LazyFallback isError={mod.isError} label="traders view" />
+  );
+}
+
+function LandscapeTab(
+  props: ComponentProps<typeof import("./Landscape").Landscape>,
+) {
+  const mod = useQuery({
+    queryKey: ["chunk", "landscape"],
+    queryFn: loadLandscape,
+    staleTime: "static",
+  });
+  const View = mod.data?.Landscape;
+  return View ? (
+    <View {...props} />
+  ) : (
+    <LazyFallback isError={mod.isError} label="market landscape" />
+  );
+}
+
+function PaletteDialog(
+  props: ComponentProps<typeof import("./CommandPalette").CommandPalette>,
+) {
+  const mod = useQuery({
+    queryKey: ["chunk", "palette"],
+    queryFn: loadPalette,
+    staleTime: "static",
+  });
+  const View = mod.data?.CommandPalette;
+  if (!View)
+    return (
+      <Modal label="Command palette" close={props.close}>
+        <div className="dialog-heading">
+          <h2>
+            {mod.isError
+              ? "Unable to load command palette"
+              : "Loading commands…"}
+          </h2>
+          <Close close={props.close} />
+        </div>
+        {mod.isError && (
+          <button className="control" onClick={() => location.reload()}>
+            Reload terminal
+          </button>
+        )}
+      </Modal>
+    );
+  return <View {...props} />;
+}
+
 function WalletDialog({
   selection,
   remember,
@@ -428,6 +568,13 @@ function App() {
   const [detail, setDetail] = useState(location.hash.slice(1));
   const search = useRef<HTMLInputElement>(null);
   const nav = useRef<HTMLElement>(null);
+  const pendingSearchFocus = useRef(false);
+  const flushPendingSearchFocus = useCallback(() => {
+    if (!pendingSearchFocus.current) return;
+    pendingSearchFocus.current = false;
+    if (document.querySelector("dialog[open]")) return;
+    document.querySelector<HTMLInputElement>("main .search input")?.focus();
+  }, []);
   useEffect(() => {
     const strip = nav.current;
     const active = strip?.querySelector("button[aria-current]");
@@ -454,28 +601,34 @@ function App() {
   const all = useMemo(() => data?.markets ?? [], [data?.markets]);
   const detailId = /^\d{1,20}$/.test(detail) ? detail : "";
   const marketIds = useMemo(() => new Set(all.map((m) => m.id)), [all]);
-  const missing = [
-    ...new Set([
-      ...(isWatch ? watch : []),
-      ...alerts.rules.filter((r) => !r.hit).map((r) => r.id),
-      detailId,
-    ]),
-  ].filter((id) => id && data && !sample && !marketIds.has(id));
+  const missing = useMemo(
+    () =>
+      [
+        ...new Set([
+          ...(isWatch ? watch : []),
+          ...alerts.rules.filter((r) => !r.hit).map((r) => r.id),
+          detailId,
+        ]),
+      ].filter((id) => id && data && !sample && !marketIds.has(id)),
+    [isWatch, watch, alerts.rules, detailId, data, sample, marketIds],
+  );
   const extra = useQueries({ queries: missing.map(marketQuery) });
-  const available = extra.length
-    ? all.concat(
-        extra.flatMap((q) =>
-          q.data && !(q.error instanceof MissingMarketError) ? [q.data] : [],
-        ),
-      )
-    : all;
-  const quotes = extra.length
-    ? all.concat(
-        extra.flatMap((q) =>
-          q.data && !q.isError && !q.isStale ? [q.data] : [],
-        ),
-      )
-    : all;
+  const extraAvailable = useStableArray(
+    extra.flatMap((q) =>
+      q.data && !(q.error instanceof MissingMarketError) ? [q.data] : [],
+    ),
+  );
+  const extraQuotes = useStableArray(
+    extra.flatMap((q) => (q.data && !q.isError && !q.isStale ? [q.data] : [])),
+  );
+  const available = useMemo(
+    () => (extraAvailable.length ? all.concat(extraAvailable) : all),
+    [all, extraAvailable],
+  );
+  const quotes = useMemo(
+    () => (extraQuotes.length ? all.concat(extraQuotes) : all),
+    [all, extraQuotes],
+  );
   const watchIds = useMemo(() => new Set(watch), [watch]);
   const source = useMemo(
     () => (isWatch ? available.filter((m) => watchIds.has(m.id)) : all),
@@ -563,14 +716,18 @@ function App() {
     };
   }, []);
 
-  useEffect(() => {
-    function sync() {
+  const handlers = useRef({
+    sync: () => {},
+    shortcut: (_e: KeyboardEvent) => {},
+  });
+  handlers.current = {
+    sync() {
       const next = pageFromUrl();
       if (next !== page) selectPage(next);
       if (location.hash.slice(1) !== detail) setWalletInspect(null);
       setDetail(location.hash.slice(1));
-    }
-    function shortcut(e: KeyboardEvent) {
+    },
+    shortcut(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -603,6 +760,9 @@ function App() {
           if (field) {
             e.preventDefault();
             field.focus();
+          } else if (page === "Flow" || page === "Traders") {
+            e.preventDefault();
+            pendingSearchFocus.current = true;
           }
           return;
         }
@@ -612,30 +772,43 @@ function App() {
           navigate(pages[idx]);
         }
       }
-    }
-    window.addEventListener("hashchange", sync);
-    window.addEventListener("popstate", sync);
-    window.addEventListener("keydown", shortcut);
-    return () => {
-      window.removeEventListener("hashchange", sync);
-      window.removeEventListener("popstate", sync);
-      window.removeEventListener("keydown", shortcut);
-    };
-  });
+    },
+  };
 
-  function toggle(id: string) {
-    saveWatch(
-      watchIds.has(id) ? watch.filter((v) => v !== id) : [...watch, id],
-    );
-  }
-  function saveWatch(next: string[]) {
+  useEffect(() => {
+    const onSync = () => handlers.current.sync();
+    const onKey = (e: KeyboardEvent) => handlers.current.shortcut(e);
+    window.addEventListener("hashchange", onSync);
+    window.addEventListener("popstate", onSync);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("hashchange", onSync);
+      window.removeEventListener("popstate", onSync);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  const saveWatch = useCallback((next: string[]) => {
     setWatch(next);
     try {
       localStorage.setItem("watchlist", JSON.stringify(next));
     } catch {
       setStorageError(true);
     }
-  }
+  }, []);
+  const toggle = useCallback((id: string) => {
+    setWatch((prev) => {
+      const next = prev.includes(id)
+        ? prev.filter((v) => v !== id)
+        : [...prev, id];
+      try {
+        localStorage.setItem("watchlist", JSON.stringify(next));
+      } catch {
+        setStorageError(true);
+      }
+      return next;
+    });
+  }, []);
   function reset() {
     setText("");
     setCategory("");
@@ -653,6 +826,7 @@ function App() {
       setFilters(screener.current?.filters ?? loadFilters());
       screener.current = null;
     }
+    pendingSearchFocus.current = false;
     setWalletInspect(null);
     setCatalog(false);
     setPalette(false);
@@ -670,23 +844,27 @@ function App() {
     }
     window.scrollTo(0, 0);
   }
-  function openMarket(id: string) {
+  const openMarket = useCallback((id: string) => {
     const url = new URL(location.href);
+    const hasDetail = /^\d{1,20}$/.test(location.hash.slice(1));
     url.hash = id;
-    if (detailId) history.replaceState(history.state, "", url);
+    if (hasDetail) history.replaceState(history.state, "", url);
     else history.pushState({ marketDialog: true }, "", url);
     setDetail(id);
-  }
-  function open(m: Market) {
-    openMarket(m.id);
-  }
-  function choose(m: Market) {
+  }, []);
+  const open = useCallback(
+    (m: Market) => {
+      openMarket(m.id);
+    },
+    [openMarket],
+  );
+  const choose = useCallback((m: Market) => {
     setChosen(m.id);
     if (window.innerWidth <= 940)
       document
         .querySelector(".market-panel")
         ?.scrollIntoView({ block: "start" });
-  }
+  }, []);
   function close() {
     if (history.state?.marketDialog && history.length > 1) {
       history.back();
@@ -764,9 +942,19 @@ function App() {
           <nav ref={nav}>
             {pages.map((name, i) => {
               const Icon = navIcons[i];
+              const prefetch =
+                name === "Flow"
+                  ? () => prefetchChunk("flow", loadFlow)
+                  : name === "Traders"
+                    ? () => prefetchChunk("traders", loadTraders)
+                    : name === "Landscape"
+                      ? () => prefetchChunk("landscape", loadLandscape)
+                      : undefined;
               return (
                 <button
                   key={name}
+                  onPointerEnter={prefetch}
+                  onFocus={prefetch}
                   onClick={() => navigate(name)}
                   aria-current={page === name ? "page" : undefined}
                 >
@@ -833,6 +1021,8 @@ function App() {
               title="Command palette (Ctrl+K / ⌘K)"
               aria-label="Open command palette"
               disabled={!data}
+              onPointerEnter={() => prefetchChunk("palette", loadPalette)}
+              onFocus={() => prefetchChunk("palette", loadPalette)}
               onClick={() => setPalette(true)}
             >
               <Command size={14} />
@@ -945,7 +1135,8 @@ function App() {
 
             <div key={page} className="page-stage">
               {page === "Flow" && (
-                <FlowView
+                <FlowTab
+                  onMounted={flushPendingSearchFocus}
                   sample={sampleMode}
                   markets={sample ? [] : available}
                   oddsFormat={oddsFormat}
@@ -957,7 +1148,8 @@ function App() {
               )}
 
               {page === "Traders" && (
-                <TradersView
+                <TradersTab
+                  onMounted={flushPendingSearchFocus}
                   sample={sampleMode}
                   recent={recentTraders.recent}
                   clearRecent={recentTraders.clear}
@@ -982,7 +1174,7 @@ function App() {
                   )}
                   {market &&
                     (page === "Landscape" ? (
-                      <Landscape
+                      <LandscapeTab
                         rows={rows}
                         timestamp={data.timestamp}
                         oddsFormat={oddsFormat}
@@ -1089,7 +1281,7 @@ function App() {
                       timestamp={data.timestamp}
                       rows={rows}
                       sample={sample}
-                      watch={watch}
+                      watchIds={watchIds}
                       oddsFormat={oddsFormat}
                       toggle={toggle}
                       open={open}
@@ -1152,7 +1344,7 @@ function App() {
             )}
 
             {palette && data && (
-              <CommandPalette
+              <PaletteDialog
                 markets={available}
                 oddsFormat={oddsFormat}
                 light={light}
@@ -1163,7 +1355,9 @@ function App() {
                 onToggleTheme={() => toggleTheme()}
                 onCycleOdds={cycleOdds}
                 onExportCsv={() => exportMarketsCsv(rows, data.timestamp)}
-                onInspectWallet={(wallet) => setWalletInspect({ wallet })}
+                onInspectWallet={(wallet, label) =>
+                  setWalletInspect({ wallet, label })
+                }
                 close={() => setPalette(false)}
               />
             )}

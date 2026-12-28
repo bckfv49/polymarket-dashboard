@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as Param
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +24,31 @@ async def lifespan(app):
 
 app = FastAPI(title="bckfv Terminal", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+@app.middleware("http")
+async def response_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    path = request.url.path
+    if "Cache-Control" not in response.headers and response.status_code == 200:
+        if path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif path in ("/", "/index.html"):
+            response.headers["Cache-Control"] = "no-cache"
+        elif path.startswith("/api/markets"):
+            if path in ("/api/markets/leaderboard", "/api/markets/winners") or (
+                path.endswith("/history")
+                and request.query_params.get("intraday") != "true"
+                and request.query_params.get("sample") != "true"
+            ):
+                response.headers["Cache-Control"] = "public, max-age=60"
+            else:
+                response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 MarketID = Annotated[str, Param(pattern=r"^[0-9]{1,20}$")]
 WalletAddress = Annotated[str, Param(pattern=r"^0x[0-9a-fA-F]{40}$")]
 

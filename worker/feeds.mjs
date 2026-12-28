@@ -10,7 +10,8 @@ const cashTokens = [
   "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",
   "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
 ];
-const imageHost = "https://polymarket-upload.s3.us-east-2.amazonaws.com/";
+const imageOrigin = "https://polymarket-upload.s3.us-east-2.amazonaws.com";
+const imageHost = imageOrigin + "/";
 const walletRe = /^0x[0-9a-fA-F]{40}$/;
 const leaderboardPeriods = new Set(["DAY", "WEEK", "MONTH", "ALL"]);
 const leaderboardCategories = new Set([
@@ -51,7 +52,12 @@ function list(v) {
 
 function safeIcon(v) {
   const s = String(v || "");
-  return s.startsWith(imageHost) ? s : "";
+  if (!s.startsWith(imageHost)) return "";
+  try {
+    return new URL(s).origin === imageOrigin ? s : "";
+  } catch {
+    return "";
+  }
 }
 function cleanWallet(v) {
   const s = String(v || "").trim();
@@ -140,17 +146,31 @@ async function remote(path, params, signal, timeoutMs = requestTimeout) {
 
 const memory = new Map();
 const pending = new Map();
+let lastOverview = null;
 
 function put(key, value, ttl) {
   memory.delete(key);
-  if (memory.size >= 850) memory.delete(memory.keys().next().value);
+  if (memory.size >= 850) {
+    const now = Date.now();
+    for (const [k, entry] of memory) {
+      if (now >= entry.until) memory.delete(k);
+    }
+    if (memory.size >= 850) memory.delete(memory.keys().next().value);
+  }
   memory.set(key, { value, until: Date.now() + 1000 * ttl });
   return value;
 }
 
 function fresh(key) {
   const hit = memory.get(key);
-  if (hit && Date.now() < hit.until) return hit.value;
+  if (!hit) return undefined;
+  if (Date.now() < hit.until) {
+    memory.delete(key);
+    memory.set(key, hit);
+    return hit.value;
+  }
+  memory.delete(key);
+  return undefined;
 }
 
 async function cached(key, ttl, signal, load) {
@@ -239,7 +259,7 @@ async function overview(sample, signal) {
       );
       if (!markets.length) throw Error("No live markets");
       for (const market of markets) put("id:" + market.id, market, 120);
-      return {
+      const result = {
         source: "live",
         timestamp: Math.floor(Date.now() / 1000),
         markets,
@@ -247,11 +267,14 @@ async function overview(sample, signal) {
           (r) => r.status === "rejected" || !Array.isArray(r.value),
         ),
       };
+      lastOverview = result;
+      return result;
     });
   } catch {
     signal?.throwIfAborted();
-    const stale = memory.get("overview")?.value;
-    return stale ? { ...stale, source: "cached" } : sampleView(await sample());
+    return lastOverview
+      ? { ...lastOverview, source: "cached" }
+      : sampleView(await sample());
   }
 }
 function lookup(id, signal) {
@@ -638,6 +661,7 @@ async function fetchPolygonCash(address, signal) {
         totalCash: Number((vals[0] + vals[1] + vals[2]).toFixed(2)),
       };
     } catch {
+      signal?.throwIfAborted();
       continue;
     }
   }
@@ -963,7 +987,9 @@ export async function api(url, source, signal) {
     if (path === "/search") {
       const q = url.searchParams.get("q")?.trim();
       if (!q || q.length < 2 || q.length > 80) return fail(422);
-      return json(await cached("q:" + q, 90, signal, (s) => search(q, s)));
+      return json(
+        await cached("q:" + q.toLowerCase(), 90, signal, (s) => search(q, s)),
+      );
     }
     if (path === "/profiles/search") {
       const q = url.searchParams.get("q")?.trim();

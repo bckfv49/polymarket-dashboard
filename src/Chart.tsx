@@ -17,6 +17,32 @@ import {
   type Range,
 } from "./market";
 
+const sparkCallbacks = new WeakMap<Element, () => void>();
+let sparkObserver: IntersectionObserver | null = null;
+
+function observeSpark(el: Element, onVisible: () => void) {
+  if (!sparkObserver) {
+    sparkObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const cb = sparkCallbacks.get(entry.target);
+          sparkObserver?.unobserve(entry.target);
+          sparkCallbacks.delete(entry.target);
+          cb?.();
+        }
+      },
+      { rootMargin: "160px" },
+    );
+  }
+  sparkCallbacks.set(el, onVisible);
+  sparkObserver.observe(el);
+  return () => {
+    sparkObserver?.unobserve(el);
+    sparkCallbacks.delete(el);
+  };
+}
+
 export const Spark = memo(function Spark({
   m,
   sample,
@@ -29,26 +55,19 @@ export const Spark = memo(function Spark({
   useEffect(() => {
     const el = host.current;
     if (!el) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.at(-1)?.isIntersecting) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "160px" },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
+    return observeSpark(el, () => setVisible(true));
   }, []);
   const { data } = useHistory(visible ? m : undefined, sample, false, false);
   const spark = useMemo(() => {
     if (!data?.length) return null;
     const points = windowPoints(data, 7, data.at(-1)![0]);
     if (points.length < 2) return null;
-    const prices = points.map((p) => p[1]);
-    const low = Math.min(...prices);
-    const high = Math.max(...prices);
+    let low = Infinity;
+    let high = -Infinity;
+    for (const [, p] of points) {
+      if (p < low) low = p;
+      if (p > high) high = p;
+    }
     const first = points[0];
     const last = points.at(-1)!;
     const span = Math.max(1, last[0] - first[0]);
@@ -62,9 +81,9 @@ export const Spark = memo(function Spark({
       .join(" ");
     return {
       path,
-      firstPrice: prices[0],
+      firstPrice: first[1],
       lastPrice: last[1],
-      tone: last[1] === prices[0] ? "" : last[1] > prices[0] ? "up" : "down",
+      tone: last[1] === first[1] ? "" : last[1] > first[1] ? "up" : "down",
     };
   }, [data]);
 
@@ -171,10 +190,13 @@ export const Chart = memo(function Chart({
     }
 
     const intraday = end - start <= day * 1.1;
-    const labelCount = Math.min(
-      width < 500 ? 4 : range === 7 ? 8 : 7,
-      intraday ? 7 : Math.round((end - start) / day) + 1,
-    );
+    const labelCount =
+      end === start
+        ? 1
+        : Math.min(
+            width < 500 ? 4 : range === 7 ? 8 : 7,
+            intraday ? 7 : Math.round((end - start) / day) + 1,
+          );
     const xLabels = Array.from({ length: labelCount }, (_, i) => {
       const t = start + (i * (end - start)) / Math.max(1, labelCount - 1);
       return {

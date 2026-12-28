@@ -905,3 +905,36 @@ test("Transfer pages share one timeout budget", async (t) => {
   assert.deepEqual(budgets, [12000, 3000]);
   assert.ok(profile.cashflowSummary.truncated);
 });
+
+test("Worker caches market searches case-insensitively and validates icon origin", async (t) => {
+  const queries = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    queries.push(url.searchParams.get("q"));
+    return Response.json({
+      events: [{ slug: "cup", markets: [{ ...market, id: "7701" }] }],
+    });
+  });
+  await api(
+    new URL("https://example.org/api/markets/search?q=ElectionCase"),
+    {},
+  );
+  await api(
+    new URL("https://example.org/api/markets/search?q=electioncase"),
+    {},
+  );
+  assert.deepEqual(queries, ["ElectionCase"]);
+  assert.equal(
+    summarize({
+      ...market,
+      icon: "https://polymarket-upload.s3.us-east-2.amazonaws.com/ok.png",
+    }).image,
+    "https://polymarket-upload.s3.us-east-2.amazonaws.com/ok.png",
+  );
+  assert.equal(
+    summarize({
+      ...market,
+      icon: "https://evil.example/ok.png",
+    }).image,
+    "",
+  );
+});

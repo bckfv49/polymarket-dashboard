@@ -264,3 +264,66 @@ test("long outcomes and large holder positions fit the narrow market dialog", as
     ).toBeLessThanOrEqual(1);
   }
 });
+
+test("background refresh failures preserve loaded flow and trades and neutral states stay uncolored", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  await page.route("**/api/markets/leaderboard**", (route) =>
+    route.fulfill({ json: [] }),
+  );
+  await page.goto("/?tab=traders");
+  const kpi = page
+    .getByLabel("Leaderboard summary")
+    .locator("dd")
+    .filter({ hasText: "—" });
+  for (const el of await kpi.all()) {
+    expect(await el.getAttribute("class")).not.toContain("up");
+    expect(await el.getAttribute("class")).not.toContain("down");
+  }
+
+  await page.locator("nav").getByRole("button", { name: "Flow" }).click();
+  await expect(page.getByText("SharpFlow")).toBeVisible();
+  await page.route("**/api/markets/flow**", (route) =>
+    route.fulfill({ status: 502 }),
+  );
+  await page.getByRole("button", { name: "Refresh flow" }).click();
+  await expect(page.getByText("Showing last available trades.")).toBeVisible();
+  await expect(page.getByText("SharpFlow")).toBeVisible();
+
+  await page.locator("nav").getByRole("button", { name: "Markets" }).click();
+  await page.getByRole("button", { name: "Market details" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Calculator", exact: true }).click();
+  const evCell = dialog
+    .locator(".compact-table tbody tr")
+    .first()
+    .locator("td")
+    .nth(3);
+  await expect(evCell).toHaveText("$0.00");
+  await expect(evCell).not.toHaveClass(/\bup\b/);
+});
+
+test("wallet dossier tabs support arrow-key navigation", async ({ page }) => {
+  await mockLiveFeeds(page);
+  await page.goto("/?tab=traders");
+  await page.getByRole("button", { name: "Inspect SharpFlow" }).click();
+  const dialog = page.getByRole("dialog", { name: "Wallet positions" });
+  const overview = dialog.getByRole("button", {
+    name: "Overview",
+    exact: true,
+  });
+  await expect(overview).toHaveAttribute("aria-pressed", "true");
+  await overview.focus();
+  await overview.press("ArrowRight");
+  await expect(
+    dialog.getByRole("button", { name: "Fees & Rewards", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await dialog
+    .getByRole("button", { name: "Fees & Rewards", exact: true })
+    .press("End");
+  await expect(dialog.getByRole("button", { name: /^Closed/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});

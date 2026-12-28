@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -20,24 +20,26 @@ import {
   type WalletPosition,
 } from "./api";
 import {
-  analyzeTrader,
-  buildDailyFeeStats,
-  dailyFeeExport,
-  feeLedger,
   clock,
   closestPoint,
   date,
   day,
   dollars,
   download,
-  formatHoldTime,
   money,
   pct,
-  percentageParts,
   shortWallet,
+} from "./market";
+import {
+  analyzeTrader,
+  buildDailyFeeStats,
+  dailyFeeExport,
+  feeLedger,
+  formatHoldTime,
+  percentageParts,
   type DailyFeeRow,
   type FeeRewardsSummary,
-} from "./market";
+} from "./traderAnalytics";
 import { chartPointer, useChartWidth } from "./chartPointer";
 import { Close, Modal, Segments } from "./ui";
 
@@ -102,9 +104,12 @@ function EquityChart({
     const padB = 22;
     const plotW = W - padR;
     const plotH = H - padB - 10;
-    const vals = series.map((s) => s.value);
-    let minV = Math.min(0, ...vals);
-    let maxV = Math.max(0, ...vals);
+    let minV = 0;
+    let maxV = 0;
+    for (const s of series) {
+      if (s.value < minV) minV = s.value;
+      if (s.value > maxV) maxV = s.value;
+    }
     if (maxV === minV) {
       maxV += 1;
       minV -= 1;
@@ -353,21 +358,20 @@ const DailyFeesChart = memo(function DailyFeesChart({
     const barW = Math.min(28, step * (n > 60 ? 0.78 : 0.66));
     const cx = (i: number) => i * step + step / 2;
 
-    const hasCredits = visible.some((d) => d.feesBurned < 0);
-    const maxBurn = Math.max(
-      0.01,
-      ...visible.map((d) => Math.abs(d.feesBurned)),
-    );
-    const maxSide = Math.max(
-      0.01,
-      ...visible.map((d) =>
-        Math.max(Math.abs(d.feesBurned), Math.abs(d.totalIncentives)),
-      ),
-    );
-    const maxCum = Math.max(
-      1,
-      ...visible.map((d) => Math.max(d.cumFeesBurned, d.cumIncentives)),
-    );
+    let hasCredits = false;
+    let maxBurn = 0.01;
+    let maxSide = 0.01;
+    let maxCum = 1;
+    for (const d of visible) {
+      if (d.feesBurned < 0) hasCredits = true;
+      const absBurn = Math.abs(d.feesBurned);
+      const absInc = Math.abs(d.totalIncentives);
+      if (absBurn > maxBurn) maxBurn = absBurn;
+      if (absBurn > maxSide) maxSide = absBurn;
+      if (absInc > maxSide) maxSide = absInc;
+      if (d.cumFeesBurned > maxCum) maxCum = d.cumFeesBurned;
+      if (d.cumIncentives > maxCum) maxCum = d.cumIncentives;
+    }
 
     const zeroY = padT + plotH / 2;
     const baseY = padT + plotH;
@@ -892,11 +896,11 @@ function FeesRewardsTab({
   const payoutPage = useLedgerRows(filteredPayouts);
 
   const maxDailyBurn = useMemo(
-    () => Math.max(1, ...activeDaysDesc.map((d) => d.feesBurned)),
+    () => activeDaysDesc.reduce((m, d) => Math.max(m, d.feesBurned), 1),
     [activeDaysDesc],
   );
   const maxPayout = useMemo(
-    () => Math.max(1, ...filteredPayouts.map((p) => p.amount)),
+    () => filteredPayouts.reduce((m, p) => Math.max(m, p.amount), 1),
     [filteredPayouts],
   );
 
@@ -1524,7 +1528,10 @@ function FeesRewardsTab({
                       {ev.txHash ? (
                         <a
                           className="inline-link mono"
-                          href={"https://polygonscan.com/tx/" + ev.txHash}
+                          href={
+                            "https://polygonscan.com/tx/" +
+                            encodeURIComponent(ev.txHash)
+                          }
                           target="_blank"
                           rel="noreferrer"
                         >
@@ -1735,7 +1742,10 @@ function DepositsTab({
                     {ev.txHash ? (
                       <a
                         className="inline-link mono"
-                        href={"https://polygonscan.com/tx/" + ev.txHash}
+                        href={
+                          "https://polygonscan.com/tx/" +
+                          encodeURIComponent(ev.txHash)
+                        }
                         target="_blank"
                         rel="noreferrer"
                       >
@@ -1878,6 +1888,8 @@ export function WalletModal({
   close: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const [tab, setTab] = useState<
     "overview" | "fees" | "deposits" | "positions" | "closed"
   >("overview");
@@ -1934,7 +1946,8 @@ export function WalletModal({
     try {
       await navigator.clipboard.writeText(wallet);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1800);
     } catch {
       window.prompt("Wallet address", wallet);
     }
@@ -2153,7 +2166,33 @@ export function WalletModal({
                 </button>
               </div>
             )}
-            <div className="tabs dossier-tabs">
+            <div
+              className="tabs dossier-tabs"
+              role="group"
+              aria-label="Wallet sections"
+              onKeyDown={(e) => {
+                if (
+                  !(e.target instanceof HTMLButtonElement) ||
+                  e.altKey ||
+                  e.ctrlKey ||
+                  e.metaKey
+                )
+                  return;
+                const buttons = e.currentTarget.querySelectorAll("button");
+                const i = Array.from(buttons).indexOf(e.target);
+                let next;
+                if (e.key === "ArrowLeft")
+                  next = (i + buttons.length - 1) % buttons.length;
+                else if (e.key === "ArrowRight")
+                  next = (i + 1) % buttons.length;
+                else if (e.key === "Home") next = 0;
+                else if (e.key === "End") next = buttons.length - 1;
+                else return;
+                e.preventDefault();
+                buttons[next].focus({ preventScroll: true });
+                buttons[next].click();
+              }}
+            >
               {(
                 [
                   ["overview", "Overview"],
@@ -2400,7 +2439,12 @@ export function WalletModal({
           <>
             <div className="notice">
               Full profile unavailable. Showing up to 50 open positions.{" "}
-              <button onClick={() => profile.refetch()}>Retry</button>
+              <button
+                disabled={profile.isFetching}
+                onClick={() => profile.refetch()}
+              >
+                Retry
+              </button>
             </div>
             <dl className="wallet-stats">
               <div>
@@ -2432,7 +2476,11 @@ export function WalletModal({
         ) : (
           <div className="empty">
             <p>Unable to load wallet dossier</p>
-            <button className="control" onClick={() => profile.refetch()}>
+            <button
+              className="control"
+              disabled={profile.isFetching}
+              onClick={() => profile.refetch()}
+            >
               Retry
             </button>
           </div>

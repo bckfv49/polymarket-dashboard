@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Bell, BellPlus, Trash2 } from "lucide-react";
 import { Close, Modal, Thumbnail } from "./ui";
 import { clock, date, pct, type Market } from "./market";
@@ -83,11 +83,15 @@ export function Alerts({
       setRules(rules.map((r) => (r.hit ? { ...r, seen: true } : r)));
     set(true);
   }
+  const marketById = useMemo(
+    () => new Map(markets.map((m) => [m.id, m])),
+    [markets],
+  );
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !rules.length) return;
     let changed = false;
     const next = rules.map((r) => {
-      const market = markets.find((m) => m.id === r.id);
+      const market = marketById.get(r.id);
       if (
         r.hit ||
         !market ||
@@ -100,7 +104,7 @@ export function Alerts({
       return { ...r, hit: Date.now(), seen: show };
     });
     if (changed) setRules(next);
-  }, [enabled, markets, rules, setRules, show]);
+  }, [enabled, marketById, rules, setRules, show]);
   return (
     <>
       <button
@@ -141,7 +145,7 @@ export function Alerts({
             </p>
           )}
           {rules.map((r) => {
-            const m = markets.find((row) => row.id === r.id);
+            const m = marketById.get(r.id);
             return (
               <div key={r.id} className="rule">
                 <button
@@ -220,6 +224,8 @@ export function AlarmButton({
               const target = e.currentTarget.elements.namedItem("target");
               if (!(target instanceof HTMLInputElement)) return;
               const threshold = target.valueAsNumber / 100;
+              if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1)
+                return;
               if (rule && threshold === rule.threshold) {
                 set(false);
                 return;

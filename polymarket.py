@@ -53,7 +53,12 @@ CATEGORIES = {
 
 
 def make_client() -> httpx.Client:
-    return httpx.Client(timeout=12, verify=ssl.create_default_context())
+    return httpx.Client(
+        timeout=12,
+        verify=ssl.create_default_context(),
+        headers={"Accept": "application/json"},
+        limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
+    )
 
 
 def number(value: Any) -> float | None:
@@ -357,14 +362,35 @@ def fetch_flow(client: httpx.Client, min_amount: int = 1000) -> list[dict]:
 
 def fetch_holders(client: httpx.Client, condition: str) -> dict:
     """Top holders split by outcome with cost basis, PnL and open interest."""
-    holders_res = client.get(
-        f"{DATA_API}/holders",
-        params={"conditionId": condition, "limit": 10, "include_pnl": "true"},
-    )
-    holders_res.raise_for_status()
-    payload = holders_res.json()
-    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-        raise ValueError("Unexpected holders response")
+
+    def get_holders():
+        res = client.get(
+            f"{DATA_API}/holders",
+            params={"conditionId": condition, "limit": 10, "include_pnl": "true"},
+        )
+        res.raise_for_status()
+        return res.json()
+
+    def get_oi() -> float | None:
+        try:
+            res = client.get(f"{DATA_API}/oi", params={"conditionId": condition})
+            res.raise_for_status()
+            oi_payload = res.json()
+            if isinstance(oi_payload, dict) and isinstance(oi_payload.get("data"), list):
+                for entry in oi_payload["data"]:
+                    if isinstance(entry, dict) and (val := number(entry.get("value"))) is not None:
+                        return val
+        except (httpx.HTTPError, ValueError):
+            pass
+        return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_holders = pool.submit(get_holders)
+        f_oi = pool.submit(get_oi)
+        payload = f_holders.result()
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise ValueError("Unexpected holders response")
+        open_interest = f_oi.result()
 
     yes: list[dict] = []
     no: list[dict] = []
@@ -394,19 +420,6 @@ def fetch_holders(client: httpx.Client, condition: str) -> dict:
                 no.append(entry)
             elif index == 0:
                 yes.append(entry)
-
-    open_interest: float | None = None
-    try:
-        oi_res = client.get(f"{DATA_API}/oi", params={"conditionId": condition})
-        oi_res.raise_for_status()
-        oi_payload = oi_res.json()
-        if isinstance(oi_payload, dict) and isinstance(oi_payload.get("data"), list):
-            for entry in oi_payload["data"]:
-                if isinstance(entry, dict) and (val := number(entry.get("value"))) is not None:
-                    open_interest = val
-                    break
-    except (httpx.HTTPError, ValueError):
-        open_interest = None
 
     yes.sort(key=lambda item: item["amount"], reverse=True)
     no.sort(key=lambda item: item["amount"], reverse=True)
@@ -736,7 +749,9 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
                 pass
         return open_positions, open_value, open_unavailable, open_truncated
 
-    with ThreadPoolExecutor(max_workers=9) as pool:
+    pool = ThreadPoolExecutor(max_workers=9)
+    aborted = False
+    try:
         f_pub = pool.submit(get_json, f"{GAMMA_ROOT}/public-profile", {"address": address})
         f_stats = pool.submit(get_json, f"{DATA_API}/user-stats", {"user": address})
         f_pnl = pool.submit(
@@ -775,8 +790,17 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             except (httpx.HTTPError, ValueError):
                 return None
 
-        pub = safe(f_pub)
         stats_raw = f_stats.result()
+        st = stats_raw.get("data") if isinstance(stats_raw, dict) else None
+        all_pnl = st.get("all_time_pnl") if isinstance(st, dict) else None
+        if (
+            not isinstance(all_pnl, dict)
+            or number(all_pnl.get("economic_pnl")) is None
+            or number(all_pnl.get("fees_paid")) is None
+        ):
+            raise ValueError("Missing all-time wallet stats")
+
+        pub = safe(f_pub)
         pnl_raw = safe(f_pnl)
         open_positions, open_value, open_unavailable, open_truncated = f_open.result()
         closed_raw = safe(f_closed)
@@ -784,18 +808,15 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         cf = safe(f_cf)
         pay = safe(f_pay)
         balances = safe(f_cash)
+    except BaseException:
+        aborted = True
+        raise
+    finally:
+        pool.shutdown(wait=not aborted, cancel_futures=aborted)
 
     cashflows, cf_truncated, cf_interrupted = cf or ([], False, True)
     payouts, payouts_truncated, payouts_interrupted = pay or ([], False, True)
     pub_dict = pub if isinstance(pub, dict) else {}
-    st = stats_raw.get("data") if isinstance(stats_raw, dict) else None
-    all_pnl = st.get("all_time_pnl") if isinstance(st, dict) else None
-    if (
-        not isinstance(all_pnl, dict)
-        or number(all_pnl.get("economic_pnl")) is None
-        or number(all_pnl.get("fees_paid")) is None
-    ):
-        raise ValueError("Missing all-time wallet stats")
 
     points = []
     history = pnl_raw.get("data") if isinstance(pnl_raw, dict) else None

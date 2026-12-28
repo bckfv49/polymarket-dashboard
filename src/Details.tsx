@@ -36,11 +36,11 @@ type Trade = {
   outcome: string;
 };
 
-function useTape<T>(id: string, kind: "book" | "trades") {
+function useTape<T>(id: string, kind: "book" | "trades", poll = true) {
   return useQuery({
     queryKey: [kind, id],
     queryFn: ({ signal }) => get<T>("/" + id + "/" + kind, signal),
-    refetchInterval: 15000,
+    refetchInterval: poll ? 15000 : false,
   });
 }
 
@@ -242,12 +242,19 @@ function Depth({
   id,
   label,
   live,
+  paused = false,
 }: {
   id: string;
   label: string;
   live?: LiveQuote;
+  paused?: boolean;
 }) {
-  const { data, isError, refetch } = useTape<Book>(id, "book");
+  const streamingBook = Boolean(live?.connected && live?.bids && live?.asks);
+  const { data, isError, isFetching, refetch } = useTape<Book>(
+    id,
+    "book",
+    !paused && !streamingBook,
+  );
   const [simSide, setSimSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState("2500");
   const simUsd = Number(amount);
@@ -277,7 +284,11 @@ function Depth({
 
   if (isError && !bids && !asks)
     return (
-      <button className="control" onClick={() => refetch()}>
+      <button
+        className="control"
+        disabled={isFetching}
+        onClick={() => refetch()}
+      >
         Retry order book
       </button>
     );
@@ -468,8 +479,12 @@ function Depth({
   );
 }
 
-function Trades({ id }: { id: string }) {
-  const { data, isError, refetch } = useTape<Trade[]>(id, "trades");
+function Trades({ id, paused = false }: { id: string; paused?: boolean }) {
+  const { data, isError, isFetching, refetch } = useTape<Trade[]>(
+    id,
+    "trades",
+    !paused,
+  );
   const stats = useMemo(() => {
     const rows = data ?? [];
     const buyUsd = rows
@@ -485,9 +500,13 @@ function Trades({ id }: { id: string }) {
     };
   }, [data]);
 
-  if (isError)
+  if (isError && !data)
     return (
-      <button className="control" onClick={() => refetch()}>
+      <button
+        className="control"
+        disabled={isFetching}
+        onClick={() => refetch()}
+      >
         Retry trades
       </button>
     );
@@ -502,6 +521,18 @@ function Trades({ id }: { id: string }) {
   if (!data.length) return <p>No recent trades</p>;
   return (
     <>
+      {isError && (
+        <p role="status">
+          Last available trades.{" "}
+          <button
+            className="inline-link"
+            disabled={isFetching}
+            onClick={() => refetch()}
+          >
+            Retry trades
+          </button>
+        </p>
+      )}
       <div className="imbalance">
         {stats.buyPct !== null && (
           <>
@@ -884,7 +915,10 @@ function Calculator({
                     <td>{tier.name}</td>
                     <td className="mono">{tier.pctVal}%</td>
                     <td className="mono">{dollars(tier.stake)}</td>
-                    <td className="mono up">+{dollars(evDollar)}</td>
+                    <td className={"mono " + (evDollar > 0 ? "up" : "muted")}>
+                      {evDollar > 0 ? "+" : ""}
+                      {dollars(evDollar)}
+                    </td>
                     <td className="mono">{dollars(maxWin)}</td>
                   </tr>
                 );
@@ -953,6 +987,7 @@ export function Details({
   choose,
   range,
   sample,
+  paused = false,
   oddsFormat = "pct",
   live,
   onInspectWallet,
@@ -963,12 +998,25 @@ export function Details({
   choose: (market: Market) => void;
   range: Range;
   sample: boolean;
+  paused?: boolean;
   oddsFormat?: OddsFormat;
   live?: LiveQuote;
   onInspectWallet?: (wallet: string, label?: string) => void;
 }) {
-  const rows = windowPoints(points, range, points.at(-1)?.[0] ?? 0);
-  const prices = rows.map((p) => p[1]);
+  const rows = useMemo(
+    () => windowPoints(points, range, points.at(-1)?.[0] ?? 0),
+    [points, range],
+  );
+  const { low, high } = useMemo(() => {
+    if (!rows.length) return { low: null, high: null };
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const [, p] of rows) {
+      if (p < lo) lo = p;
+      if (p > hi) hi = p;
+    }
+    return { low: lo, high: hi };
+  }, [rows]);
   function periodQuote(price: number) {
     return oddsFormat === "pct" ? pct(price, 2) : formatOdds(price, oddsFormat);
   }
@@ -985,14 +1033,8 @@ export function Details({
           ["1h change", <Change n={m.change1h ?? null} />],
           ["24h change", <Change n={m.change24h} />],
           ["7d change", <Change n={m.change7d} />],
-          [
-            "Period low",
-            prices.length ? periodQuote(Math.min(...prices)) : "—",
-          ],
-          [
-            "Period high",
-            prices.length ? periodQuote(Math.max(...prices)) : "—",
-          ],
+          ["Period low", low !== null ? periodQuote(low) : "—"],
+          ["Period high", high !== null ? periodQuote(high) : "—"],
           ["Liquidity", dollars(m.liquidity)],
           ["24h volume", dollars(m.volume24h)],
         ].map(([label, value]) => (
@@ -1057,9 +1099,9 @@ export function Details({
       </div>
       <div key={tab} className="tab-content tab-stage">
         {tab === "Order book" && (
-          <Depth id={m.id} label={m.outcomes[0]} live={live} />
+          <Depth id={m.id} label={m.outcomes[0]} live={live} paused={paused} />
         )}
-        {tab === "Trades" && <Trades id={m.id} />}
+        {tab === "Trades" && <Trades id={m.id} paused={paused} />}
         {tab === "Holders" && (
           <Holders market={m} onInspectWallet={onInspectWallet} />
         )}
