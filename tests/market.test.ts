@@ -1,16 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyPreset,
   csv,
   day,
   defaults,
   delta,
+  eventClusters,
   filterMarkets,
+  formatOdds,
+  kellyMetrics,
   median,
   movers,
   pct,
   rank,
+  simulateExecution,
+  spreadCents,
+  surgeMovers,
   ticks,
+  velocity,
   windowPoints,
   type Market,
 } from "../src/market.ts";
@@ -122,4 +130,99 @@ test("closing windows exclude expired and undated contracts", () => {
     ),
     [ending],
   );
+});
+
+test("odds formats convert probabilities to cents, decimal and American odds", () => {
+  assert.equal(formatOdds(0.5, "pct"), "50%");
+  assert.equal(formatOdds(0.316, "cents"), "31.6¢");
+  assert.equal(formatOdds(0.25, "dec"), "4.00x");
+  assert.equal(formatOdds(0.25, "us"), "+300");
+  assert.equal(formatOdds(0.75, "us"), "−300");
+  assert.equal(formatOdds(0.0001, "us"), "—");
+});
+
+test("velocity detects volume surges while skipping brand-new contracts", () => {
+  const surging: Market = {
+    ...row,
+    id: "10",
+    volume: 500000,
+    volume24h: 140000,
+    volume7d: 350000,
+  };
+  const brandNew: Market = {
+    ...row,
+    id: "11",
+    volume: 140000,
+    volume24h: 140000,
+    volume7d: 140000,
+  };
+  assert.equal(velocity(surging), 2.8);
+  assert.equal(velocity(brandNew), null);
+  assert.deepEqual(
+    surgeMovers([surging, brandNew]).map((item) => item.m.id),
+    ["10"],
+  );
+});
+
+test("event clusters aggregate multi-outcome probability sums and overround", () => {
+  const clusters = eventClusters([
+    { ...row, id: "a", event: "election", probability: 0.55, volume24h: 30000 },
+    { ...row, id: "b", event: "election", probability: 0.48, volume24h: 20000 },
+    { ...row, id: "c", event: "solo", probability: 0.6, volume24h: 50000 },
+  ]);
+  assert.equal(clusters.length, 1);
+  assert.equal(clusters[0].count, 2);
+  assert.equal(Number(clusters[0].probSum.toFixed(2)), 1.03);
+  assert.equal(Number(clusters[0].overround.toFixed(2)), 0.03);
+});
+
+test("order book execution simulator computes VWAP, slippage and partial fills", () => {
+  const asks: [number, number][] = [
+    [0.4, 1000], // $400
+    [0.42, 2000], // $840
+  ];
+  const fill = simulateExecution(asks, 820, "buy");
+  assert.ok(fill);
+  assert.equal(fill.filledUsd, 820);
+  assert.equal(fill.unfilledUsd, 0);
+  assert.equal(fill.filledShares, 2000);
+  assert.equal(Number(fill.avgPrice.toFixed(2)), 0.41);
+  assert.equal(fill.impactPp, 1);
+  assert.equal(fill.levelsConsumed, 2);
+
+  const oversized = simulateExecution(asks, 5000, "buy");
+  assert.ok(oversized);
+  assert.equal(oversized.filledUsd, 1240);
+  assert.equal(oversized.unfilledUsd, 3760);
+});
+
+test("Kelly calculator identifies Buy Yes, Buy No and Pass sides", () => {
+  const yes = kellyMetrics(0.4, 0.55, 1000);
+  assert.equal(yes.side, "Yes");
+  assert.equal(yes.edgePp, 15);
+  assert.equal(yes.fullKellyPct, 25);
+  assert.equal(yes.stakeHalf, 125);
+
+  const no = kellyMetrics(0.7, 0.5, 1000);
+  assert.equal(no.side, "No");
+  assert.equal(no.edgePp, 20);
+
+  const pass = kellyMetrics(0.5, 0.5, 1000);
+  assert.equal(pass.side, "Pass");
+  assert.equal(pass.stakeHalf, 0);
+});
+
+test("presets and spread helper filter markets accurately", () => {
+  const tight: Market = {
+    ...row,
+    id: "20",
+    probability: 0.5,
+    bid: 0.495,
+    ask: 0.502,
+    end: day * 3,
+  };
+  assert.equal(spreadCents(tight), 0.7);
+  assert.equal(applyPreset([row, tight], "contested").length, 1);
+  assert.equal(applyPreset([row, tight], "tight").length, 1);
+  assert.equal(applyPreset([row, tight], "closing", 10).length, 1);
 });

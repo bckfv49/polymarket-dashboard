@@ -11,28 +11,44 @@ export interface Market {
   ask?: number | null;
   volume: number;
   volume24h: number;
+  volume7d?: number;
   liquidity: number;
+  change1h?: number | null;
   change24h: number | null;
   change7d: number | null;
+  negRisk?: boolean;
+  token?: string | null;
+  condition?: string;
   end: number | null;
 }
+
 export type Point = [seconds: number, price: number];
+
 export interface Overview {
   timestamp: number;
   partial?: boolean;
   markets: Market[];
   source: "live" | "sample" | "cached";
 }
+
 export type Sort =
   | "question"
   | "probability"
+  | "change1h"
   | "change24h"
   | "volume"
   | "volume24h"
+  | "velocity"
+  | "spread"
   | "liquidity"
   | "end"
   | "conviction";
+
 export type Range = 1 | 7 | 30;
+export type OddsFormat = "pct" | "cents" | "dec" | "us";
+export type ScreenerPreset =
+  "" | "surge" | "contested" | "tight" | "closing" | "multi";
+
 export const day = 86400;
 export const defaults = {
   volume: 100000,
@@ -43,29 +59,59 @@ export const defaults = {
 };
 export const unlimited = { volume: 0, min: 0, max: 100, liquidity: 0, days: 0 };
 export type Filters = typeof defaults;
+
 const currency = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
   maximumFractionDigits: 2,
 });
+const wholeCurrency = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 0,
+});
 const compact = new Intl.NumberFormat("en-US", {
   notation: "compact",
   maximumFractionDigits: 2,
 });
-export const money = (value: number) => "$" + compact.format(value);
+
+export const money = (value: number) =>
+  (value < 0 ? "−$" : "$") + compact.format(Math.abs(value));
 export const dollars = (value: number) => currency.format(value);
+export const wholeDollars = (value: number) => wholeCurrency.format(value);
+
 export const pct = (p: number, digits = 1) => {
   const num = p * 100;
   if (digits === 1 && num > 0 && num < 0.1) return "<0.1%";
   if (digits === 1 && num > 99.9 && num < 100) return ">99.9%";
   return num.toLocaleString("en-US", { maximumFractionDigits: digits }) + "%";
 };
+
+export const formatOdds = (p: number, format: OddsFormat = "pct") => {
+  if (format === "pct") return pct(p);
+  if (format === "cents") {
+    const c = p * 100;
+    return Number(c.toFixed(1)) + "¢";
+  }
+  if (format === "dec") {
+    if (p <= 0.001) return ">999x";
+    if (p >= 0.999) return "1.00x";
+    return (1 / p).toFixed(p < 0.1 ? 1 : 2) + "x";
+  }
+  if (p <= 0.001 || p >= 0.999) return "—";
+  if (p >= 0.5) {
+    return "−" + Math.round((p / (1 - p)) * 100);
+  }
+  return "+" + Math.round(((1 - p) / p) * 100);
+};
+
 export function delta(n: number | null) {
   if (n === null) return "—";
   const value = Number((Math.abs(n) * 100).toFixed(2));
   if (value === 0) return "0 pp";
   return (n > 0 ? "+" : n < 0 ? "−" : "") + value + " pp";
 }
+
 export const date = (seconds: number | null, year = false) =>
   seconds === null
     ? "—"
@@ -75,8 +121,23 @@ export const date = (seconds: number | null, year = false) =>
         year: year ? "numeric" : undefined,
         timeZone: "UTC",
       });
+
 export const clock = (seconds: number) =>
   new Date(seconds * 1000).toISOString().slice(11, 19);
+
+export function relativeTime(seconds: number, now = Date.now() / 1000) {
+  const diff = Math.max(0, Math.floor(now - seconds));
+  if (diff < 60) return diff + "s";
+  if (diff < 3600) return Math.floor(diff / 60) + "m";
+  if (diff < day) return Math.floor(diff / 3600) + "h";
+  return Math.floor(diff / day) + "d";
+}
+
+export function shortWallet(address: string) {
+  if (!address || address.length < 12) return address;
+  return address.slice(0, 6) + "…" + address.slice(-4);
+}
+
 export const median = (rows: Market[]) => {
   const sorted = rows.map((r) => r.probability).sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
@@ -84,12 +145,70 @@ export const median = (rows: Market[]) => {
     ? sorted[middle]
     : (sorted[middle - 1] + sorted[middle]) / 2;
 };
+
+export function spreadCents(m: Market): number | null {
+  if (
+    m.bid == null ||
+    m.ask == null ||
+    m.bid <= 0 ||
+    m.ask >= 1 ||
+    m.ask < m.bid
+  )
+    return null;
+  return Number(((m.ask - m.bid) * 100).toFixed(2));
+}
+
+export function velocity(m: Market): number | null {
+  const vol7d = m.volume7d ?? 0;
+  if (vol7d <= 0 || m.volume24h <= 0) return null;
+  // Exclude markets whose entire history is basically the last 24 hours.
+  if (m.volume <= m.volume24h * 1.15) return null;
+  const dailyAvg = vol7d / 7;
+  if (dailyAvg <= 0) return null;
+  return Number((m.volume24h / dailyAvg).toFixed(2));
+}
+
 export function matches(m: Market, search: string) {
-  return [m.question, m.category, ...m.outcomes]
+  return [m.question, m.category, m.event, ...m.outcomes]
     .join(" ")
     .toLowerCase()
     .includes(search.trim().toLowerCase());
 }
+
+export function applyPreset(
+  rows: Market[],
+  preset: ScreenerPreset,
+  timestamp = Date.now() / 1000,
+) {
+  if (!preset) return rows;
+  if (preset === "surge")
+    return rows.filter(
+      (m) => (velocity(m) ?? 0) >= 1.5 && m.volume24h >= 10000,
+    );
+  if (preset === "contested")
+    return rows.filter((m) => m.probability >= 0.35 && m.probability <= 0.65);
+  if (preset === "tight")
+    return rows.filter((m) => {
+      const s = spreadCents(m);
+      return s !== null && s <= 1.0;
+    });
+  if (preset === "closing")
+    return rows.filter(
+      (m) =>
+        m.end !== null && m.end >= timestamp && m.end <= timestamp + day * 7,
+    );
+  if (preset === "multi") {
+    const counts = new Map<string, number>();
+    for (const m of rows) {
+      if (m.event) counts.set(m.event, (counts.get(m.event) ?? 0) + 1);
+    }
+    return rows.filter(
+      (m) => Boolean(m.event) && (counts.get(m.event) ?? 0) >= 2,
+    );
+  }
+  return rows;
+}
+
 export function filterMarkets(
   rows: Market[],
   f: Filters,
@@ -111,9 +230,15 @@ export function filterMarkets(
       m.probability <= f.max / 100,
   );
 }
+
 export function rank(rows: Market[], sort: Sort, desc: boolean) {
-  const value = (m: Market) =>
-    sort === "conviction" ? Math.abs(m.probability - 0.5) : m[sort];
+  const value = (m: Market) => {
+    if (sort === "conviction") return Math.abs(m.probability - 0.5);
+    if (sort === "velocity") return velocity(m);
+    if (sort === "spread") return spreadCents(m);
+    if (sort === "change1h") return m.change1h ?? null;
+    return m[sort];
+  };
   return [...rows].sort((a, b) => {
     const x = value(a),
       y = value(b);
@@ -125,6 +250,7 @@ export function rank(rows: Market[], sort: Sort, desc: boolean) {
     );
   });
 }
+
 export function movers(rows: Market[], key: "change24h" | "change7d") {
   const events = new Set<string>();
   return rows
@@ -138,6 +264,198 @@ export function movers(rows: Market[], key: "change24h" | "change7d") {
     })
     .slice(0, 5);
 }
+
+export function surgeMovers(rows: Market[]) {
+  const events = new Set<string>();
+  return rows
+    .map((m) => ({ m, v: velocity(m) }))
+    .filter(
+      (item): item is { m: Market; v: number } =>
+        item.v !== null && item.v >= 1.25 && item.m.volume24h >= 5000,
+    )
+    .sort((a, b) => b.v - a.v)
+    .filter(({ m }) => {
+      const event = m.event || m.id;
+      if (events.has(event)) return false;
+      events.add(event);
+      return true;
+    })
+    .slice(0, 5);
+}
+
+export interface EventCluster {
+  event: string;
+  label: string;
+  category: string;
+  count: number;
+  probSum: number;
+  overround: number;
+  volume24h: number;
+  topMarket: Market;
+  markets: Market[];
+}
+
+export function eventClusters(rows: Market[]): EventCluster[] {
+  const groups = new Map<string, Market[]>();
+  for (const m of rows) {
+    if (!m.event) continue;
+    const list = groups.get(m.event);
+    if (list) list.push(m);
+    else groups.set(m.event, [m]);
+  }
+  const clusters: EventCluster[] = [];
+  for (const [event, items] of groups) {
+    if (items.length < 2) continue;
+    const sorted = [...items].sort((a, b) => b.probability - a.probability);
+    const probSum = sorted.reduce((sum, m) => sum + m.probability, 0);
+    const volume24h = sorted.reduce((sum, m) => sum + m.volume24h, 0);
+    const label = event
+      .replace(/[-_]+/g, " ")
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+    clusters.push({
+      event,
+      label,
+      category: sorted[0].category,
+      count: sorted.length,
+      probSum,
+      overround: probSum - 1,
+      volume24h,
+      topMarket: sorted[0],
+      markets: sorted,
+    });
+  }
+  return clusters.sort((a, b) => b.volume24h - a.volume24h);
+}
+
+export interface ExecutionSim {
+  filledUsd: number;
+  unfilledUsd: number;
+  filledShares: number;
+  avgPrice: number;
+  bestPrice: number;
+  worstPrice: number;
+  impactPp: number;
+  maxPayout: number;
+  roiPct: number;
+  levelsConsumed: number;
+}
+
+export function simulateExecution(
+  levels: [number, number][],
+  usdBudget: number,
+  side: "buy" | "sell",
+): ExecutionSim | null {
+  if (!levels.length || !(usdBudget > 0)) return null;
+  const ordered =
+    side === "buy"
+      ? [...levels].sort((a, b) => a[0] - b[0])
+      : [...levels].sort((a, b) => b[0] - a[0]);
+  let remaining = usdBudget;
+  let filledUsd = 0;
+  let filledShares = 0;
+  let worstPrice = ordered[0][0];
+  let levelsConsumed = 0;
+
+  for (const [price, size] of ordered) {
+    if (remaining <= 1e-6 || price <= 0 || size <= 0) break;
+    const levelUsd = price * size;
+    const spend = Math.min(remaining, levelUsd);
+    const shares = spend / price;
+    filledUsd += spend;
+    filledShares += shares;
+    remaining -= spend;
+    worstPrice = price;
+    levelsConsumed += 1;
+  }
+
+  if (filledShares <= 0 || filledUsd <= 0) return null;
+  const avgPrice = filledUsd / filledShares;
+  const bestPrice = ordered[0][0];
+  const impactPp = Number((Math.abs(avgPrice - bestPrice) * 100).toFixed(2));
+  const maxPayout = side === "buy" ? filledShares : filledUsd;
+  const roiPct =
+    side === "buy"
+      ? Number((((filledShares - filledUsd) / filledUsd) * 100).toFixed(1))
+      : 0;
+  return {
+    filledUsd: Number(filledUsd.toFixed(2)),
+    unfilledUsd: Number(Math.max(0, remaining).toFixed(2)),
+    filledShares: Number(filledShares.toFixed(2)),
+    avgPrice,
+    bestPrice,
+    worstPrice,
+    impactPp,
+    maxPayout: Number(maxPayout.toFixed(2)),
+    roiPct,
+    levelsConsumed,
+  };
+}
+
+export interface KellyResult {
+  side: "Yes" | "No" | "Pass";
+  entryPrice: number;
+  edgePp: number;
+  evPct: number;
+  fullKellyPct: number;
+  halfKellyPct: number;
+  quarterKellyPct: number;
+  stakeFull: number;
+  stakeHalf: number;
+  stakeQuarter: number;
+  expectedProfitHalf: number;
+  maxProfitHalf: number;
+}
+
+export function kellyMetrics(
+  marketProb: number,
+  fairProb: number,
+  bankroll: number,
+): KellyResult {
+  const m = Math.min(0.999, Math.max(0.001, marketProb));
+  const f = Math.min(0.999, Math.max(0.001, fairProb));
+  const bank = Math.max(0, bankroll);
+  const diff = f - m;
+  if (Math.abs(diff) < 0.002) {
+    return {
+      side: "Pass",
+      entryPrice: m,
+      edgePp: 0,
+      evPct: 0,
+      fullKellyPct: 0,
+      halfKellyPct: 0,
+      quarterKellyPct: 0,
+      stakeFull: 0,
+      stakeHalf: 0,
+      stakeQuarter: 0,
+      expectedProfitHalf: 0,
+      maxProfitHalf: 0,
+    };
+  }
+  const buyYes = diff > 0;
+  const winProb = buyYes ? f : 1 - f;
+  const price = buyYes ? m : 1 - m;
+  const netOdds = (1 - price) / price;
+  const evPct = (winProb / price - 1) * 100;
+  const fullKelly = Math.max(0, (winProb - price) / (1 - price));
+  const halfKelly = fullKelly / 2;
+  const quarterKelly = fullKelly / 4;
+  const stakeHalf = bank * halfKelly;
+  return {
+    side: buyYes ? "Yes" : "No",
+    entryPrice: price,
+    edgePp: Number((Math.abs(diff) * 100).toFixed(2)),
+    evPct: Number(evPct.toFixed(1)),
+    fullKellyPct: Number((fullKelly * 100).toFixed(1)),
+    halfKellyPct: Number((halfKelly * 100).toFixed(1)),
+    quarterKellyPct: Number((quarterKelly * 100).toFixed(1)),
+    stakeFull: Number((bank * fullKelly).toFixed(2)),
+    stakeHalf: Number(stakeHalf.toFixed(2)),
+    stakeQuarter: Number((bank * quarterKelly).toFixed(2)),
+    expectedProfitHalf: Number(((stakeHalf * evPct) / 100).toFixed(2)),
+    maxProfitHalf: Number((stakeHalf * netOdds).toFixed(2)),
+  };
+}
+
 export function focusMarket(rows: Market[]) {
   // Start with an actively moving, contested contract with meaningful turnover.
   const score = (m: Market) => Math.abs(m.change24h ?? 0) * m.volume;
@@ -147,9 +465,11 @@ export function focusMarket(rows: Market[]) {
       .sort((a, b) => score(b) - score(a))[0] ?? rows[0]
   );
 }
+
 export function windowPoints(points: Point[], range: Range, end: number) {
   return points.filter(([t]) => t >= end - day * range && t <= end);
 }
+
 export function csv(rows: (string | number | null)[][]) {
   return rows
     .map((row) =>
@@ -164,6 +484,7 @@ export function csv(rows: (string | number | null)[][]) {
     )
     .join("\r\n");
 }
+
 export function download(name: string, rows: (string | number | null)[][]) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(

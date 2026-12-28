@@ -2,21 +2,22 @@
 
 **[Open the live terminal](https://bckfv49.github.io/polymarket-dashboard/)** · [Explore sample data](https://bckfv49.github.io/polymarket-dashboard/?sample=1) · Built by [bckfv](https://github.com/bckfv49)
 
-A read-only workspace for following prediction markets. Find the contracts moving today, compare their probability histories, and check how much liquidity sits behind a quote.
+A read-only workspace for following prediction markets. Track probability moves, inspect real-time order book depth and slippage, monitor whale trade flow, and profile top Polymarket wallets.
 
-![bckfv Terminal showing a Bitcoin market, daily movers and the market screener](docs/overview.png)
+![bckfv Terminal showing a market chart, signal rail and market screener](docs/overview.png)
 
 ## Try it in a minute
 
-1. Choose a contract in **Top movers**. Check the best bid, best ask and spread below the chart.
-2. Switch to **24H** for five-minute observations. Use **Compare** to plot a second contract on the same timeline.
-3. Click the bell next to the title to set a probability alert. Targets are checked when the active tab refreshes live quotes. Alerts stay on this device and do not run in the background.
+1. Choose a contract in **Top movers**, switch the right rail to **Surge** for unusual 24-hour volume spikes, or open **Events** to inspect multi-outcome probability sums.
+2. Switch between **24H**, **7D**, and **30D** history, toggle odds between **%**, **¢**, **Decimal**, and **American**, or press **⌘K / Ctrl+K** for instant navigation and wallet lookup.
+3. Open any contract to inspect the live cumulative depth chart, run the **Slippage simulator**, review top **Holders & Open Interest**, or size a view with the **Kelly / EV Calculator**.
+4. Switch to **Flow** for the live whale tape or **Traders** to browse the leaderboard and inspect any `0x…` Polymarket wallet's open positions.
 
 ## Run locally
 
 With Docker Compose, run `docker compose up --build` from the repository root. Open [localhost:3000](http://localhost:3000). Public data requires no API key or wallet.
 
-For a repeatable demo, open [the dated sample](http://localhost:3000/?sample=1). This mode reads recorded prices from the repository and hides the live book, trades and catalog search. Market thumbnails still load from Polymarket when available.
+For a repeatable demo, open [the dated sample](http://localhost:3000/?sample=1). This mode reads recorded prices from the repository and hides live order books, whale flow, leaderboards and catalog search. Market thumbnails still load from Polymarket when available.
 
 ### From source
 
@@ -37,17 +38,17 @@ On Windows, activate the environment with `.venv\Scripts\Activate.ps1`. For fron
 
 ## Explore the terminal
 
-- Press `/` to filter by question, category or outcome. Press **Enter** to search the wider Polymarket catalog. **Esc** clears the local search or closes the active dialog.
-- Limit the selection by traded volume, available liquidity, probability and closing horizon. Check **Use these filters on startup** to save those limits in this browser.
-- Select a mover or use the chart title to switch contracts. Use the arrow keys to inspect observations on the chart.
-- Open a table row to inspect the order book, recent trades, price observations and resolution rules. **Related** links to other loaded contracts for that event. Copy the market URL to share a direct link.
-- Star a contract to keep it on this browser's watchlist. Export the entire filtered selection or one contract's price history as CSV.
+- Press **⌘K / Ctrl+K** to open the command palette, jump to any market, apply screener presets, or paste any `0x…` wallet address to inspect live positions.
+- Press `/` to filter by question, category, event or outcome. Press **Enter** to search the wider Polymarket catalog. Use `j`/`k`, `Enter`, and `s` to navigate, open, and star rows from the keyboard; `1`–`5` switch tabs.
+- Use quick screener views (**Volume surge**, **Contested 35–65%**, **Tight spread ≤1¢**, **Closing ≤7d**, **Multi-outcome**) or click any segment in the 24h sector volume bar to focus on one category.
+- Open a table row to inspect the live WebSocket-streamed **Order book** (cumulative depth curve + VWAP slippage simulator), **Trades**, **Holders** (with open interest and clickable wallets), **Calculator** (Edge, EV and Quarter/Half/Full Kelly sizing), **Prices**, **Rules**, and **Related** sibling contracts.
+- Set probability alerts via the bell icon, star contracts to your local **Watchlist**, and export filtered markets or price histories as CSV.
 
-![Market detail with hourly history, period statistics and both sides of the order book](docs/detail.png)
+![Market detail with depth curve, slippage simulator and order book](docs/detail.png)
 
 ### Landscape
 
-Drag the plot or use the arrow keys to rotate it. Volume and liquidity use logarithmic scales. Height represents time to close and brighter dots indicate greater first-outcome probability. Select a dot to inspect the contract. **Conviction** ranks contracts by absolute distance from 50%.
+Drag the plot or use the arrow keys to rotate it. Switch dot coloring between **Prob**, **Move**, and **Sector**. Volume and liquidity use logarithmic scales, while height represents days to close. Rank contracts by **Volume leaders**, **Conviction**, or **Velocity**.
 
 ![Market landscape with volume leaders](docs/landscape.png)
 
@@ -55,15 +56,13 @@ Drag the plot or use the arrow keys to rotate it. Volume and liquidity use logar
 
 The overview combines the top 200 markets by 24-hour volume with the top 100 by lifetime volume, deduplicated by market ID. The default screen keeps contracts between 2% and 98% with at least $100,000 in total volume. Use **Filters → Clear limits → Apply filters** to see the full selection. Summary values describe the current selection.
 
-Prices refer to the first outcome returned by Polymarket. That might be Yes, a team name or Over. A price of $0.62 implies a 62% probability. A move to $0.65 is **+3 percentage points**. A dash means no change figure was supplied. Each mover represents a different event.
-
-The initial chart favors contracts between 15% and 85%, ranked by total volume times the absolute one-day move. The large quote comes from Gamma. The endpoint label on the chart shows the latest recorded history observation, which can differ from the quote. All timestamps use UTC.
+Prices refer to the first outcome returned by Polymarket. A price of $0.62 implies a 62% probability (`3.16x` at 31.6%, `+216` in American odds). A move from 62% to 65% is **+3 percentage points**. Volume velocity compares 24-hour turnover against the 7-day daily average. All timestamps use UTC.
 
 ## Architecture
 
-React and TypeScript render the interface and SVG charts. TanStack Query manages browser requests. The same interface supports three deployment options.
+React and TypeScript render the interface and SVG visualizations. TanStack Query manages requests, while live quotes stream over Polymarket's public CLOB WebSocket (`wss://ws-subscriptions-clob.polymarket.com/ws/market`). The same interface supports three deployment options:
 
-- **GitHub Pages** · The live terminal queries Polymarket directly from the browser. Run `npm run build:static` and publish the contents of `static-dist/polymarket-dashboard/` at the root of the `gh-pages` branch with a `.nojekyll` file. Relative asset paths also support other static hosts. The sample loads on demand.
+- **GitHub Pages** · The live terminal queries Polymarket directly from the browser. Run `npm run build:static` and publish the contents of `static-dist/polymarket-dashboard/` at the root of the `gh-pages` branch with a `.nojekyll` file. Relative asset paths also support other static hosts.
 - **FastAPI** · The local server serves the production build and provides [JSON endpoints](http://localhost:3000/docs).
 - **Cloudflare Workers** · `npm run build:worker` packages assets, sample data and the HTTP adapter into `site-dist/server/index.js`.
 
@@ -71,13 +70,14 @@ The Python client is also usable on its own via `python fetch_markets.py` and `p
 
 | Feed | Public source | Cache lifetime |
 | --- | --- | --- |
-| Markets, search, daily and weekly changes | Gamma | 2 minutes |
+| Markets, search, 1h/24h/7d changes & 7d volume | Gamma | 2 minutes |
 | Intraday history at five-minute resolution | Data API v2 | 1 minute |
 | Monthly history at hourly resolution | Data API v2 | 5 minutes |
-| Top ten bid and ask levels | CLOB | 10 seconds |
-| Recent trades | Data API v2 | 15 seconds |
-
-The book and trade tabs poll every 15 seconds while visible. The table fetches sparklines near the viewport. The browser and Worker builds share a data adapter that caches responses in memory. FastAPI coalesces simultaneous requests for the same key. If Gamma fails, the overview keeps the last successful snapshot or loads the dated sample on a cold start. A notice identifies the source and timestamp. Run `python snapshot.py` to refresh the sample from public data.
+| Top twenty bid and ask levels + live ticks | CLOB REST & WS | 10 seconds / live |
+| Recent trades & global whale flow | Data API v2 | 15 seconds |
+| Market holders & open interest | Data API v2 | 1 minute |
+| Trader leaderboard | Data API v2 | 2 minutes |
+| Wallet open positions | Data API v2 | 30 seconds |
 
 ## Checks
 
@@ -94,8 +94,6 @@ npm run test:browser
 npm run build:static
 TEST_STATIC=1 npm run test:browser -- static.spec.ts
 ```
-
-The standard browser tests use the recorded sample and mocked API responses. They cover keyboard navigation, filters, alerts, CSV downloads, watchlist persistence, comparisons, catalog search and narrow screens. Static builds also test links under a project path and fallback during an outage. To refresh screenshots, set `TEST_URL` to the release URL including the trailing slash and `LIVE_SCREENSHOTS` to an output directory, then run `npm run test:browser -- screens.spec.ts`.
 
 ## License
 

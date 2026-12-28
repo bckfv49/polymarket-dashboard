@@ -1,11 +1,14 @@
 import { AlarmButton, type useRules } from "./alerts";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ChevronDown,
   CirclePlus,
+  Flame,
+  Layers,
   Maximize2,
   Link2,
   Check,
+  Radio,
   X,
   TrendingUpDown,
 } from "lucide-react";
@@ -13,16 +16,22 @@ import { Chart } from "./Chart";
 import { Change, Close, Picker, Segments, StarButton, Thumbnail } from "./ui";
 import {
   date,
+  eventClusters,
+  formatOdds,
   money,
   movers,
   pct,
+  surgeMovers,
+  velocity,
   windowPoints,
-  type Point,
   type Market,
+  type OddsFormat,
+  type Point,
   type Range,
 } from "./market";
 import { useHistory } from "./api";
 import { Details } from "./Details";
+import { useLiveQuote, type LiveQuote } from "./ws";
 
 function Share() {
   const [copied, set] = useState(false);
@@ -51,31 +60,50 @@ function QuoteStrip({
   m,
   series,
   range,
+  live,
 }: {
   m: Market;
   series: Point[];
   range: Range;
+  live?: LiveQuote;
 }) {
   const prices = windowPoints(series, range, series.at(-1)?.[0] ?? 0).map(
     (p) => p[1],
   );
-  const high = Math.max(...prices),
-    low = Math.min(...prices);
+  const high = prices.length ? Math.max(...prices) : 0;
+  const low = prices.length ? Math.min(...prices) : 0;
   const position =
-    high === low ? 50 : ((prices.at(-1)! - low) / (high - low)) * 100;
+    !prices.length || high === low
+      ? 50
+      : ((prices.at(-1)! - low) / (high - low)) * 100;
   const cents = (p: number | null | undefined) =>
     p == null ? "—" : Number((p * 100).toFixed(2)) + "¢";
-  const bid = m.bid && m.bid > 0 ? m.bid : null;
-  const ask = m.ask && m.ask < 1 ? m.ask : null;
+  const rawBid = live?.bid ?? m.bid;
+  const rawAsk = live?.ask ?? m.ask;
+  const bid = rawBid && rawBid > 0 ? rawBid : null;
+  const ask = rawAsk && rawAsk < 1 ? rawAsk : null;
+
   return (
     <dl className="quote-strip" aria-label="Quote snapshot">
       <div>
         <dt>Best bid</dt>
-        <dd className={bid ? "up" : ""}>{cents(bid)}</dd>
+        <dd
+          className={
+            (bid ? "up " : "") + (live?.flash ? "flash-" + live.flash : "")
+          }
+        >
+          {cents(bid)}
+        </dd>
       </div>
       <div>
         <dt>Best ask</dt>
-        <dd className={ask ? "down" : ""}>{cents(ask)}</dd>
+        <dd
+          className={
+            (ask ? "down " : "") + (live?.flash ? "flash-" + live.flash : "")
+          }
+        >
+          {cents(ask)}
+        </dd>
       </div>
       <div>
         <dt>Spread</dt>
@@ -107,21 +135,26 @@ type PanelProps = {
   rows: Market[];
   sample: boolean;
   saved: boolean;
+  oddsFormat?: OddsFormat;
   toggle: () => void;
   choose: (m: Market) => void;
   open?: () => void;
   close?: () => void;
+  onInspectWallet?: (wallet: string, label?: string) => void;
 };
+
 export function MarketPanel({
   alerts,
   market: m,
   rows,
   sample,
   saved,
+  oddsFormat = "pct",
   toggle,
   choose,
   open,
   close,
+  onInspectWallet,
 }: PanelProps) {
   const [range, setRange] = useState<Range>(7);
   const [picker, setPicker] = useState<"main" | "compare">();
@@ -129,7 +162,25 @@ export function MarketPanel({
   const other = rows.find((item) => item.id === compareId && item.id !== m.id);
   const history = useHistory(m, sample, range === 1);
   const secondary = useHistory(other, sample, range === 1);
+  const live = useLiveQuote(m.token, !sample);
   const label = m.outcomes[0];
+
+  const liveMid =
+    live.bid !== null && live.ask !== null
+      ? (live.bid + live.ask) / 2
+      : live.lastPrice;
+  const displayProb = liveMid ?? m.probability;
+  const vel = velocity(m);
+
+  const pickerRows = useMemo(() => {
+    const candidates = rows.filter((item) => item.id !== m.id);
+    if (picker !== "compare" || !m.event) return candidates;
+    // Bubble sibling outcomes from the same event to the top for quick multi-outcome overlays.
+    return [...candidates].sort(
+      (a, b) => Number(b.event === m.event) - Number(a.event === m.event),
+    );
+  }, [rows, m.id, m.event, picker]);
+
   return (
     <section
       className={"market-panel " + (!close ? "panel" : "")}
@@ -156,6 +207,11 @@ export function MarketPanel({
             <span>{m.category}</span>
             <span>{money(m.volume)} volume</span>
             {m.end && <span>Ends {date(m.end, true)}</span>}
+            {live.connected && (
+              <span className="ws-pill" title="Streaming live CLOB ticks">
+                <Radio size={11} /> WS
+              </span>
+            )}
           </div>
         </div>
         <div className="tools">
@@ -178,17 +234,28 @@ export function MarketPanel({
       </div>
       <div className="price-row">
         <div className="quote">
-          <strong title={"Gamma quote · " + pct(m.probability, 3)}>
-            {pct(m.probability)}
+          <strong
+            className={live.flash ? "flash-" + live.flash : ""}
+            title={"Quote · " + pct(displayProb, 3)}
+          >
+            {formatOdds(displayProb, oddsFormat)}
           </strong>
           <span className="outcome" title={label}>
             {label}
+            {oddsFormat !== "pct" && (
+              <span className="muted"> · {pct(displayProb)}</span>
+            )}
           </span>
           {m.change24h !== null && (
             <>
               <Change n={m.change24h} arrow />
               <span className="muted">24h</span>
             </>
+          )}
+          {vel !== null && vel >= 1.8 && (
+            <span className="vel-badge" title="24h volume vs 7-day average">
+              <Flame size={12} /> {vel.toFixed(1)}×
+            </span>
           )}
         </div>
         <div className="chart-options">
@@ -228,7 +295,7 @@ export function MarketPanel({
           <b>
             {secondary.isError || secondary.data?.length === 0
               ? "No history"
-              : pct(other.probability)}
+              : formatOdds(other.probability, oddsFormat)}
           </b>
           <button
             className="icon"
@@ -245,11 +312,12 @@ export function MarketPanel({
           series={history.data}
           comparison={secondary.data}
           range={range}
+          oddsFormat={oddsFormat}
         />
       ) : (
         <div className="chart empty" role="status">
           {history.isPending ? (
-            "Loading price history…"
+            <div className="chart-skeleton" aria-busy="true" />
           ) : history.isError ? (
             <button className="control" onClick={() => history.refetch()}>
               Retry price history
@@ -260,13 +328,21 @@ export function MarketPanel({
         </div>
       )}
       {!close && !sample && (
-        <QuoteStrip m={m} range={range} series={history.data ?? []} />
+        <QuoteStrip
+          m={m}
+          range={range}
+          series={history.data ?? []}
+          live={live}
+        />
       )}
       {close && (
         <Details
           market={m}
           sample={sample}
           range={range}
+          oddsFormat={oddsFormat}
+          live={live}
+          onInspectWallet={onInspectWallet}
           related={rows.filter(
             (row) => row.id !== m.id && m.event && row.event === m.event,
           )}
@@ -277,7 +353,7 @@ export function MarketPanel({
       {picker && (
         <Picker
           title={picker === "main" ? "Switch market" : "Compare markets"}
-          rows={rows.filter((item) => item.id !== m.id)}
+          rows={pickerRows}
           choose={(item) => {
             if (picker === "main") choose(item);
             else setCompareId(item.id);
@@ -294,49 +370,176 @@ export function Movers({
   rows,
   choose,
   selected,
+  oddsFormat = "pct",
 }: {
   rows: Market[];
   choose: (m: Market) => void;
   selected: string;
+  oddsFormat?: OddsFormat;
 }) {
+  const [mode, setMode] = useState<"movers" | "surge" | "events">("movers");
   const [period, setPeriod] = useState<"change24h" | "change7d">("change24h");
-  const leaders = movers(rows, period);
+  const leaders = useMemo(() => movers(rows, period), [rows, period]);
+  const surges = useMemo(() => surgeMovers(rows), [rows]);
+  const clusters = useMemo(() => eventClusters(rows).slice(0, 5), [rows]);
+
   return (
     <section className="panel movers">
       <div className="movers-head">
-        <h2 title="Largest absolute moves, one contract per event">
-          <TrendingUpDown />
-          Top movers
-        </h2>
-        <Segments<"change24h" | "change7d">
-          label="Movers period"
-          items={[
-            ["change24h", "24H"],
-            ["change7d", "7D"],
-          ]}
-          selected={period}
-          select={setPeriod}
-        />
-      </div>
-      {leaders.map((m) => (
-        <button
-          key={m.id}
-          title={m.question + " · " + m.outcomes[0]}
-          aria-pressed={selected === m.id}
-          onClick={() => choose(m)}
+        <h2
+          title={
+            mode === "movers"
+              ? "Largest absolute moves, one contract per event"
+              : mode === "surge"
+                ? "Highest 24h volume relative to 7-day daily average"
+                : "Multi-outcome events ranked by 24h volume with probability sum"
+          }
         >
-          <Thumbnail m={m} />
-          <span className="mover-title">
-            {m.outcomes[0] !== "Yes" && m.outcomes[0] + " · "}
-            {m.question}
-          </span>
-          <span className="mover-price">
-            <b>{pct(m.probability)}</b>
-            <Change n={m[period]} />
-          </span>
-        </button>
-      ))}
-      {!leaders.length && <p>No reported moves in this period</p>}
+          {mode === "movers" ? (
+            <TrendingUpDown />
+          ) : mode === "surge" ? (
+            <Flame />
+          ) : (
+            <Layers />
+          )}
+          {mode === "movers"
+            ? "Top movers"
+            : mode === "surge"
+              ? "Volume surge"
+              : "Event sums"}
+        </h2>
+        <div className="movers-controls">
+          {mode === "movers" && (
+            <Segments<"change24h" | "change7d">
+              label="Movers period"
+              items={[
+                ["change24h", "24H"],
+                ["change7d", "7D"],
+              ]}
+              selected={period}
+              select={setPeriod}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="rail-tabs" role="group" aria-label="Signal rail mode">
+        {(
+          [
+            ["movers", "Movers"],
+            ["surge", "Surge"],
+            ["events", "Events"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            aria-pressed={mode === id}
+            onClick={() => setMode(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {mode === "movers" && (
+        <>
+          {leaders.map((m) => (
+            <button
+              key={m.id}
+              className="rail-row"
+              title={m.question + " · " + m.outcomes[0]}
+              aria-pressed={selected === m.id}
+              onClick={() => choose(m)}
+            >
+              <Thumbnail m={m} />
+              <span className="mover-title">
+                {m.outcomes[0] !== "Yes" && m.outcomes[0] + " · "}
+                {m.question}
+              </span>
+              <span className="mover-price">
+                <b>{formatOdds(m.probability, oddsFormat)}</b>
+                <Change n={m[period]} />
+              </span>
+            </button>
+          ))}
+          {!leaders.length && (
+            <p className="rail-empty">No reported moves in this period</p>
+          )}
+        </>
+      )}
+
+      {mode === "surge" && (
+        <>
+          {surges.map(({ m, v }) => (
+            <button
+              key={m.id}
+              className="rail-row"
+              title={m.question}
+              aria-pressed={selected === m.id}
+              onClick={() => choose(m)}
+            >
+              <Thumbnail m={m} />
+              <span className="mover-title">
+                {m.question}
+                <small>{money(m.volume24h)} in 24h</small>
+              </span>
+              <span className="mover-price">
+                <b className="up">{v.toFixed(1)}×</b>
+                <span className="muted mono">
+                  {formatOdds(m.probability, oddsFormat)}
+                </span>
+              </span>
+            </button>
+          ))}
+          {!surges.length && (
+            <p className="rail-empty">
+              No unusual 24h volume surges in this selection
+            </p>
+          )}
+        </>
+      )}
+
+      {mode === "events" && (
+        <>
+          {clusters.map((c) => {
+            const dev = Math.abs(c.overround);
+            const tone =
+              c.probSum < 0.99 ? "up" : c.probSum > 1.03 ? "down" : "";
+            return (
+              <button
+                key={c.event}
+                className="rail-row"
+                title={c.label + " · " + c.count + " loaded contracts"}
+                aria-pressed={selected === c.topMarket.id}
+                onClick={() => choose(c.topMarket)}
+              >
+                <Thumbnail m={c.topMarket} />
+                <span className="mover-title">
+                  {c.label}
+                  <small>
+                    {c.count} markets · {money(c.volume24h)} 24h
+                  </small>
+                </span>
+                <span className="mover-price">
+                  <b className={tone}>Σ {pct(c.probSum, 1)}</b>
+                  <span className="muted mono">
+                    {dev < 0.005
+                      ? "Balanced"
+                      : (c.overround > 0 ? "+" : "−") +
+                        (dev * 100).toFixed(1) +
+                        " pp"}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+          {!clusters.length && (
+            <p className="rail-empty">
+              No multi-outcome events with 2+ loaded markets
+            </p>
+          )}
+        </>
+      )}
     </section>
   );
 }

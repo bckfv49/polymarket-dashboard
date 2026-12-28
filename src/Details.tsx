@@ -1,25 +1,32 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Download, ExternalLink } from "lucide-react";
-import { get } from "./api";
+import { Download, ExternalLink, Radio, Wallet } from "lucide-react";
+import { get, useHolders } from "./api";
 import {
   clock,
   date,
   dollars,
   download,
+  formatOdds,
+  kellyMetrics,
+  money,
   pct,
+  simulateExecution,
   windowPoints,
   type Market,
+  type OddsFormat,
   type Point,
   type Range,
 } from "./market";
-import { Change } from "./ui";
+import { Change, Segments } from "./ui";
+import type { LiveQuote } from "./ws";
 
 type Book = {
   bids: [number, number][];
   asks: [number, number][];
   timestamp: number;
 };
+
 type Trade = {
   timestamp: number;
   price: number;
@@ -27,6 +34,7 @@ type Trade = {
   side: string;
   outcome: string;
 };
+
 function useTape<T>(id: string, kind: "book" | "trades") {
   return useQuery({
     queryKey: [kind, id],
@@ -34,91 +42,763 @@ function useTape<T>(id: string, kind: "book" | "trades") {
     refetchInterval: 15000,
   });
 }
+
 const shares = (n: number) =>
   n.toLocaleString("en-US", { maximumFractionDigits: 2 });
 const cents = (n: number) => Number((n * 100).toFixed(2)) + "¢";
-function Depth({ id, label }: { id: string; label: string }) {
+
+function DepthChart({
+  bids,
+  asks,
+}: {
+  bids: [number, number][];
+  asks: [number, number][];
+}) {
+  const [hover, setHover] = useState<{
+    side: "bid" | "ask";
+    price: number;
+    cumUsd: number;
+    cumShares: number;
+    x: number;
+  } | null>(null);
+
+  const chart = useMemo(() => {
+    if (!bids.length && !asks.length) return null;
+    const bidPts: { price: number; cumUsd: number; cumShares: number }[] = [];
+    let sumUsd = 0;
+    let sumSh = 0;
+    for (const [p, s] of bids) {
+      sumUsd += p * s;
+      sumSh += s;
+      bidPts.push({ price: p, cumUsd: sumUsd, cumShares: sumSh });
+    }
+    const askPts: { price: number; cumUsd: number; cumShares: number }[] = [];
+    sumUsd = 0;
+    sumSh = 0;
+    for (const [p, s] of asks) {
+      sumUsd += p * s;
+      sumSh += s;
+      askPts.push({ price: p, cumUsd: sumUsd, cumShares: sumSh });
+    }
+
+    const allPrices = [
+      ...bidPts.map((b) => b.price),
+      ...askPts.map((a) => a.price),
+    ];
+    const minP = Math.min(...allPrices);
+    const maxP = Math.max(...allPrices);
+    const pad = Math.max(0.005, (maxP - minP) * 0.06);
+    const lo = Math.max(0, minP - pad);
+    const hi = Math.min(1, maxP + pad);
+    const maxUsd = Math.max(
+      1,
+      bidPts.at(-1)?.cumUsd ?? 0,
+      askPts.at(-1)?.cumUsd ?? 0,
+    );
+
+    const W = 680;
+    const H = 128;
+    const padB = 20;
+    const plotH = H - padB;
+    const x = (p: number) =>
+      hi === lo ? W / 2 : ((p - lo) / (hi - lo)) * (W - 8) + 4;
+    const y = (u: number) => 8 + (1 - u / maxUsd) * (plotH - 12);
+
+    const buildStep = (
+      pts: { price: number; cumUsd: number }[],
+      reverse: boolean,
+    ) => {
+      if (!pts.length) return { line: "", area: "" };
+      const ordered = reverse ? [...pts].reverse() : pts;
+      let d =
+        "M" +
+        x(ordered[0].price).toFixed(1) +
+        " " +
+        y(ordered[0].cumUsd).toFixed(1);
+      for (let i = 1; i < ordered.length; i++) {
+        d +=
+          "H" +
+          x(ordered[i].price).toFixed(1) +
+          "V" +
+          y(ordered[i].cumUsd).toFixed(1);
+      }
+      const firstX = x(ordered[0].price).toFixed(1);
+      const lastX = x(ordered.at(-1)!.price).toFixed(1);
+      const area = d + "V" + plotH + "H" + firstX + "Z";
+      return { line: d, area, firstX, lastX };
+    };
+
+    const bidPath = buildStep(bidPts, true);
+    const askPath = buildStep(askPts, false);
+    const mid =
+      bids.length && asks.length ? (bids[0][0] + asks[0][0]) / 2 : null;
+
+    return {
+      W,
+      H,
+      plotH,
+      lo,
+      hi,
+      maxUsd,
+      mid,
+      x,
+      y,
+      bidPts,
+      askPts,
+      bidPath,
+      askPath,
+    };
+  }, [bids, asks]);
+
+  if (!chart) return null;
+
+  return (
+    <div
+      className="depth-chart"
+      onPointerLeave={() => setHover(null)}
+      onPointerMove={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
+        const price = chart.lo + ratio * (chart.hi - chart.lo);
+        const candidates = [
+          ...chart.bidPts.map((pt) => ({ side: "bid" as const, ...pt })),
+          ...chart.askPts.map((pt) => ({ side: "ask" as const, ...pt })),
+        ];
+        if (!candidates.length) return;
+        let best = candidates[0];
+        let dist = Math.abs(best.price - price);
+        for (const c of candidates) {
+          const d = Math.abs(c.price - price);
+          if (d < dist) {
+            dist = d;
+            best = c;
+          }
+        }
+        setHover({ ...best, x: chart.x(best.price) });
+      }}
+    >
+      <svg
+        viewBox={`0 0 ${chart.W} ${chart.H}`}
+        aria-label="Cumulative order book depth"
+      >
+        <line
+          x1="0"
+          x2={chart.W}
+          y1={chart.plotH}
+          y2={chart.plotH}
+          className="gridline"
+        />
+        {chart.mid !== null && (
+          <line
+            x1={chart.x(chart.mid)}
+            x2={chart.x(chart.mid)}
+            y1="4"
+            y2={chart.plotH}
+            stroke="var(--muted)"
+            strokeDasharray="2 3"
+          />
+        )}
+        {chart.bidPath.area && (
+          <>
+            <path d={chart.bidPath.area} fill="var(--up)" fillOpacity="0.14" />
+            <path
+              d={chart.bidPath.line}
+              fill="none"
+              stroke="var(--up)"
+              strokeWidth="1.6"
+            />
+          </>
+        )}
+        {chart.askPath.area && (
+          <>
+            <path
+              d={chart.askPath.area}
+              fill="var(--down)"
+              fillOpacity="0.14"
+            />
+            <path
+              d={chart.askPath.line}
+              fill="none"
+              stroke="var(--down)"
+              strokeWidth="1.6"
+            />
+          </>
+        )}
+        {hover && (
+          <line
+            x1={hover.x}
+            x2={hover.x}
+            y1="4"
+            y2={chart.plotH}
+            stroke="var(--text)"
+            strokeOpacity="0.4"
+          />
+        )}
+        <text x="4" y={chart.H - 4} textAnchor="start">
+          {cents(chart.lo)}
+        </text>
+        {chart.mid !== null && (
+          <text x={chart.x(chart.mid)} y={chart.H - 4} textAnchor="middle">
+            Mid {cents(chart.mid)}
+          </text>
+        )}
+        <text x={chart.W - 4} y={chart.H - 4} textAnchor="end">
+          {cents(chart.hi)}
+        </text>
+      </svg>
+      <div className="depth-caption">
+        {hover ? (
+          <span>
+            <b className={hover.side === "bid" ? "up" : "down"}>
+              {hover.side === "bid" ? "Bid" : "Ask"} {cents(hover.price)}
+            </b>{" "}
+            · Cumulative {money(hover.cumUsd)} ({shares(hover.cumShares)}{" "}
+            shares)
+          </span>
+        ) : (
+          <span>
+            Cumulative liquidity curve · Peak depth {money(chart.maxUsd)}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Depth({
+  id,
+  label,
+  live,
+}: {
+  id: string;
+  label: string;
+  live?: LiveQuote;
+}) {
   const { data, isError, refetch } = useTape<Book>(id, "book");
-  if (isError)
+  const [simSide, setSimSide] = useState<"buy" | "sell">("buy");
+  const [simUsd, setSimUsd] = useState(2500);
+
+  const bids = live?.bids?.length ? live.bids : data?.bids;
+  const asks = live?.asks?.length ? live.asks : data?.asks;
+  const stamp = live?.updatedAt ?? data?.timestamp ?? 0;
+
+  const totals = useMemo(() => {
+    const bList = bids ?? [];
+    const aList = asks ?? [];
+    const bidUsd = bList.reduce((acc, [p, s]) => acc + p * s, 0);
+    const askUsd = aList.reduce((acc, [p, s]) => acc + p * s, 0);
+    const totalUsd = bidUsd + askUsd;
+    return {
+      bidUsd,
+      askUsd,
+      bidPct: totalUsd > 0 ? (bidUsd / totalUsd) * 100 : 50,
+    };
+  }, [bids, asks]);
+
+  const sim = useMemo(() => {
+    const levels = simSide === "buy" ? (asks ?? []) : (bids ?? []);
+    return simulateExecution(levels, simUsd, simSide);
+  }, [bids, asks, simSide, simUsd]);
+
+  if (isError && !bids && !asks)
     return (
       <button className="control" onClick={() => refetch()}>
         Retry order book
       </button>
     );
-  if (!data) return <p>Loading order book…</p>;
-  const { bids, asks } = data;
-  const max = Math.max(...bids.concat(asks).map((level) => level[1]));
+  if (!bids && !asks)
+    return (
+      <div className="skeleton-stack" aria-busy="true">
+        <div className="skeleton-row" />
+        <div className="skeleton-row" />
+        <div className="skeleton-row" />
+      </div>
+    );
+
+  const bidRows = bids ?? [];
+  const askRows = asks ?? [];
+  const maxCum = Math.max(
+    1,
+    bidRows.reduce((s, [, sz]) => s + sz, 0),
+    askRows.reduce((s, [, sz]) => s + sz, 0),
+  );
+
   return (
     <>
-      <p>
-        {label} ·{" "}
-        {bids.length && asks.length
-          ? "Spread " + cents(asks[0][0] - bids[0][0])
-          : "One or both sides empty"}{" "}
-        · {clock(data.timestamp)} UTC
-      </p>
+      <div className="book-header">
+        <p>
+          {label} ·{" "}
+          {bidRows.length && askRows.length
+            ? "Spread " + cents(askRows[0][0] - bidRows[0][0])
+            : "One or both sides empty"}{" "}
+          · {clock(stamp)} UTC
+          {live?.connected && (
+            <span className="ws-pill" title="Live CLOB WebSocket feed">
+              <Radio size={12} /> Stream
+            </span>
+          )}
+        </p>
+        <div className="imbalance" aria-label="Order book liquidity balance">
+          <span className="up mono">
+            Bids {money(totals.bidUsd)} ({totals.bidPct.toFixed(0)}%)
+          </span>
+          <div className="split-bar">
+            <span
+              className="split-buy"
+              style={{ width: totals.bidPct + "%" }}
+            />
+          </div>
+          <span className="down mono">
+            Asks {money(totals.askUsd)} ({(100 - totals.bidPct).toFixed(0)}%)
+          </span>
+        </div>
+      </div>
+
+      <DepthChart bids={bidRows} asks={askRows} />
+
+      <div className="sim-box">
+        <div className="sim-controls">
+          <span className="sim-title">Slippage simulator</span>
+          <Segments<"buy" | "sell">
+            label="Simulated side"
+            items={[
+              ["buy", "Buy " + label],
+              ["sell", "Sell " + label],
+            ]}
+            selected={simSide}
+            select={setSimSide}
+          />
+          <div className="sim-presets">
+            {[500, 2500, 10000, 25000].map((v) => (
+              <button
+                key={v}
+                aria-pressed={simUsd === v}
+                onClick={() => setSimUsd(v)}
+              >
+                {money(v)}
+              </button>
+            ))}
+          </div>
+          <label className="sim-input">
+            <span>$</span>
+            <input
+              type="number"
+              min={10}
+              max={1000000}
+              step={100}
+              aria-label="Simulated order size in USD"
+              value={simUsd}
+              onChange={(e) => setSimUsd(Math.max(0, Number(e.target.value)))}
+            />
+          </label>
+        </div>
+        {sim ? (
+          <dl className="sim-readout">
+            <div>
+              <dt>Avg fill (VWAP)</dt>
+              <dd className="mono">{cents(sim.avgPrice)}</dd>
+            </div>
+            <div>
+              <dt>Price impact</dt>
+              <dd
+                className={
+                  "mono " +
+                  (sim.impactPp >= 2 ? "down" : sim.impactPp > 0 ? "" : "up")
+                }
+              >
+                +{sim.impactPp}¢ ({sim.levelsConsumed} lvls)
+              </dd>
+            </div>
+            <div>
+              <dt>Est. shares</dt>
+              <dd className="mono">{shares(sim.filledShares)}</dd>
+            </div>
+            <div>
+              <dt>
+                {simSide === "buy" ? "Max payout / ROI" : "Est. proceeds"}
+              </dt>
+              <dd className="mono up">
+                {simSide === "buy"
+                  ? `${money(sim.maxPayout)} (+${sim.roiPct}%)`
+                  : money(sim.filledUsd)}
+              </dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="muted">
+            Not enough book depth on this side to simulate.
+          </p>
+        )}
+        {sim && sim.unfilledUsd > 1 && (
+          <p className="sim-warn">
+            Top 20 levels fill {money(sim.filledUsd)}; {money(sim.unfilledUsd)}{" "}
+            exceeds visible depth.
+          </p>
+        )}
+      </div>
+
       <div className="depth">
-        {[bids, asks].map((side, i) => (
-          <table key={i}>
-            <thead>
-              <tr>
-                <th>{i ? "Ask" : "Bid"}</th>
-                <th>Shares</th>
-              </tr>
-            </thead>
-            <tbody>
-              {side.map(([p, s]) => (
-                <tr key={p}>
-                  <td className={i ? "down" : "up"}>
-                    <div style={{ width: (s / max) * 100 + "%" }} />
-                    {cents(p)}
-                  </td>
-                  <td>{shares(s)}</td>
+        {[bidRows, askRows].map((side, i) => {
+          let running = 0;
+          return (
+            <table key={i}>
+              <thead>
+                <tr>
+                  <th>{i ? "Ask" : "Bid"}</th>
+                  <th>Shares</th>
+                  <th className="hide-sm">Total ($)</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        ))}
+              </thead>
+              <tbody>
+                {side.map(([p, s]) => {
+                  running += s;
+                  return (
+                    <tr key={p}>
+                      <td className={i ? "down" : "up"}>
+                        <div
+                          style={{
+                            width:
+                              Math.min(100, (running / maxCum) * 100) + "%",
+                          }}
+                        />
+                        {cents(p)}
+                      </td>
+                      <td>{shares(s)}</td>
+                      <td className="hide-sm muted">{money(p * s)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          );
+        })}
       </div>
     </>
   );
 }
+
 function Trades({ id }: { id: string }) {
   const { data, isError, refetch } = useTape<Trade[]>(id, "trades");
+  const stats = useMemo(() => {
+    const rows = data ?? [];
+    const buyUsd = rows
+      .filter((t) => t.side === "BUY")
+      .reduce((acc, t) => acc + t.price * t.size, 0);
+    const sellUsd = rows
+      .filter((t) => t.side === "SELL")
+      .reduce((acc, t) => acc + t.price * t.size, 0);
+    const total = buyUsd + sellUsd;
+    return {
+      total,
+      buyPct: total > 0 ? (buyUsd / total) * 100 : 50,
+    };
+  }, [data]);
+
   if (isError)
     return (
       <button className="control" onClick={() => refetch()}>
         Retry trades
       </button>
     );
-  if (!data) return <p>Loading trades…</p>;
+  if (!data)
+    return (
+      <div className="skeleton-stack" aria-busy="true">
+        <div className="skeleton-row" />
+        <div className="skeleton-row" />
+        <div className="skeleton-row" />
+      </div>
+    );
   if (!data.length) return <p>No recent trades</p>;
   return (
-    <div className="scroll">
-      <table>
+    <>
+      <div className="imbalance">
+        <span className="up mono">{stats.buyPct.toFixed(0)}% Buy vol</span>
+        <div className="split-bar">
+          <span className="split-buy" style={{ width: stats.buyPct + "%" }} />
+        </div>
+        <span className="muted mono">
+          {data.length} fills · {money(stats.total)}
+        </span>
+      </div>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Time (UTC)</th>
+              <th>Side</th>
+              <th>Outcome</th>
+              <th>Price</th>
+              <th>Notional</th>
+              <th className="hide-sm">Shares</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.map((t, i) => {
+              const notional = t.price * t.size;
+              return (
+                <tr key={i} className={notional >= 1000 ? "whale-row" : ""}>
+                  <td>
+                    {date(t.timestamp)} {clock(t.timestamp)}
+                  </td>
+                  <td className={t.side === "BUY" ? "up" : "down"}>{t.side}</td>
+                  <td>{t.outcome}</td>
+                  <td>{cents(t.price)}</td>
+                  <td title={dollars(notional)}>{money(notional)}</td>
+                  <td className="hide-sm muted">{shares(t.size)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+function Holders({
+  market,
+  onInspectWallet,
+}: {
+  market: Market;
+  onInspectWallet?: (wallet: string, label?: string) => void;
+}) {
+  const { data, isPending, isError, refetch } = useHolders(market.id, true);
+  if (isError)
+    return (
+      <button className="control" onClick={() => refetch()}>
+        Retry holders
+      </button>
+    );
+  if (isPending)
+    return (
+      <div className="skeleton-stack" aria-busy="true">
+        <div className="skeleton-row" />
+        <div className="skeleton-row" />
+        <div className="skeleton-row" />
+      </div>
+    );
+
+  const yesTotal = (data?.yes ?? []).reduce((s, h) => s + h.amount, 0);
+  const noTotal = (data?.no ?? []).reduce((s, h) => s + h.amount, 0);
+  const sum = yesTotal + noTotal;
+  const yesPct = sum > 0 ? (yesTotal / sum) * 100 : 50;
+
+  return (
+    <>
+      <div className="holders-summary">
+        {data?.openInterest != null && (
+          <div className="oi-chip">
+            <span className="muted">Open interest</span>
+            <strong className="mono">{money(data.openInterest)}</strong>
+          </div>
+        )}
+        <div className="imbalance">
+          <span className="up mono">
+            {market.outcomes[0]} top 10 ({yesPct.toFixed(0)}%)
+          </span>
+          <div className="split-bar">
+            <span className="split-buy" style={{ width: yesPct + "%" }} />
+          </div>
+          <span className="down mono">
+            {market.outcomes[1]} top 10 ({(100 - yesPct).toFixed(0)}%)
+          </span>
+        </div>
+      </div>
+      <div className="depth">
+        {[
+          { label: market.outcomes[0], rows: data?.yes ?? [], tone: "up" },
+          { label: market.outcomes[1], rows: data?.no ?? [], tone: "down" },
+        ].map((side) => {
+          const maxSh = Math.max(1, ...side.rows.map((r) => r.amount));
+          return (
+            <table key={side.label}>
+              <thead>
+                <tr>
+                  <th>{side.label} holder</th>
+                  <th>Shares</th>
+                </tr>
+              </thead>
+              <tbody>
+                {side.rows.map((h) => (
+                  <tr key={h.wallet}>
+                    <td className={side.tone}>
+                      <div
+                        style={{
+                          width: Math.min(100, (h.amount / maxSh) * 100) + "%",
+                        }}
+                      />
+                      {onInspectWallet ? (
+                        <button
+                          className="holder-btn"
+                          onClick={() => onInspectWallet(h.wallet, h.name)}
+                          title={"Inspect wallet " + h.wallet}
+                        >
+                          <Wallet size={13} />
+                          <span>{h.name}</span>
+                        </button>
+                      ) : (
+                        h.name
+                      )}
+                    </td>
+                    <td>{shares(h.amount)}</td>
+                  </tr>
+                ))}
+                {!side.rows.length && (
+                  <tr>
+                    <td colSpan={2} className="muted">
+                      No holders reported
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function Calculator({
+  market,
+  oddsFormat,
+}: {
+  market: Market;
+  oddsFormat: OddsFormat;
+}) {
+  const defaultFair = Math.min(
+    99,
+    Math.max(
+      1,
+      Math.round(market.probability * 100) +
+        (market.probability > 0.85 ? -8 : 8),
+    ),
+  );
+  const [fairPct, setFairPct] = useState(defaultFair);
+  const [bankroll, setBankroll] = useState(1000);
+
+  const calc = useMemo(
+    () => kellyMetrics(market.probability, fairPct / 100, bankroll),
+    [market.probability, fairPct, bankroll],
+  );
+  const outcomeName =
+    calc.side === "Yes"
+      ? market.outcomes[0]
+      : calc.side === "No"
+        ? market.outcomes[1]
+        : "No edge";
+
+  return (
+    <div className="calc">
+      <div className="calc-inputs">
+        <label className="calc-field">
+          <span>
+            Your fair probability for {market.outcomes[0]}:{" "}
+            <strong className="mono">{fairPct}%</strong>
+          </span>
+          <input
+            type="range"
+            min={1}
+            max={99}
+            value={fairPct}
+            onChange={(e) => setFairPct(Number(e.target.value))}
+          />
+          <div className="calc-hints mono muted">
+            <span>Market: {pct(market.probability, 1)}</span>
+            <span>Decimal: {formatOdds(market.probability, "dec")}</span>
+            <span>US: {formatOdds(market.probability, "us")}</span>
+          </div>
+        </label>
+        <label className="calc-bank">
+          <span>Bankroll (USD)</span>
+          <input
+            type="number"
+            min={10}
+            max={10000000}
+            step={100}
+            value={bankroll}
+            onChange={(e) => setBankroll(Math.max(0, Number(e.target.value)))}
+          />
+        </label>
+      </div>
+
+      <dl className="calc-summary">
+        <div>
+          <dt>Implied signal</dt>
+          <dd className={calc.side === "Pass" ? "muted" : "up"}>
+            {calc.side === "Pass"
+              ? "Pass (fairly priced)"
+              : "Buy " + outcomeName}
+          </dd>
+        </div>
+        <div>
+          <dt>Entry price</dt>
+          <dd className="mono">{formatOdds(calc.entryPrice, oddsFormat)}</dd>
+        </div>
+        <div>
+          <dt>Estimated edge</dt>
+          <dd className={"mono " + (calc.edgePp > 0 ? "up" : "muted")}>
+            +{calc.edgePp} pp
+          </dd>
+        </div>
+        <div>
+          <dt>Expected value</dt>
+          <dd className={"mono " + (calc.evPct > 0 ? "up" : "muted")}>
+            {calc.evPct > 0 ? "+" : ""}
+            {calc.evPct}%
+          </dd>
+        </div>
+      </dl>
+
+      <table className="compact-table">
         <thead>
           <tr>
-            <th>Time (UTC)</th>
-            <th>Side</th>
-            <th>Outcome</th>
-            <th>Price</th>
-            <th>Shares</th>
+            <th>Kelly tier</th>
+            <th>Allocation</th>
+            <th>Stake</th>
+            <th>Est. EV ($)</th>
+            <th>Max win</th>
           </tr>
         </thead>
         <tbody>
-          {data.map((t, i) => (
-            <tr key={i}>
-              <td>
-                {date(t.timestamp)} {clock(t.timestamp)}
-              </td>
-              <td className={t.side === "BUY" ? "up" : "down"}>{t.side}</td>
-              <td>{t.outcome}</td>
-              <td>{cents(t.price)}</td>
-              <td>{shares(t.size)}</td>
-            </tr>
-          ))}
+          {[
+            {
+              name: "Quarter Kelly",
+              pctVal: calc.quarterKellyPct,
+              stake: calc.stakeQuarter,
+            },
+            {
+              name: "Half Kelly (balanced)",
+              pctVal: calc.halfKellyPct,
+              stake: calc.stakeHalf,
+            },
+            {
+              name: "Full Kelly",
+              pctVal: calc.fullKellyPct,
+              stake: calc.stakeFull,
+            },
+          ].map((tier) => {
+            const evDollar = (tier.stake * calc.evPct) / 100;
+            const maxWin =
+              calc.entryPrice > 0
+                ? tier.stake * ((1 - calc.entryPrice) / calc.entryPrice)
+                : 0;
+            return (
+              <tr key={tier.name}>
+                <td>{tier.name}</td>
+                <td className="mono">{tier.pctVal}%</td>
+                <td className="mono">{dollars(tier.stake)}</td>
+                <td className="mono up">+{dollars(evDollar)}</td>
+                <td className="mono">{dollars(maxWin)}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
+      <p className="calc-note">
+        Analytical sizing reference only. Does not account for order-book
+        slippage or settlement fees.
+      </p>
     </div>
   );
 }
@@ -170,6 +850,9 @@ export function Details({
   choose,
   range,
   sample,
+  oddsFormat = "pct",
+  live,
+  onInspectWallet,
 }: {
   market: Market;
   points: Point[];
@@ -177,12 +860,15 @@ export function Details({
   choose: (market: Market) => void;
   range: Range;
   sample: boolean;
+  oddsFormat?: OddsFormat;
+  live?: LiveQuote;
+  onInspectWallet?: (wallet: string, label?: string) => void;
 }) {
   const rows = windowPoints(points, range, points.at(-1)?.[0] ?? 0);
   const prices = rows.map((p) => p[1]);
   const tabs = sample
-    ? ["Prices", "Rules"]
-    : ["Order book", "Trades", "Prices", "Rules"];
+    ? ["Prices", "Calculator", "Rules"]
+    : ["Order book", "Trades", "Holders", "Calculator", "Prices", "Rules"];
   if (related.length) tabs.push("Related");
   const [active, setActive] = useState(tabs[0]);
   const tab = tabs.includes(active) ? active : tabs[0];
@@ -190,6 +876,7 @@ export function Details({
     <div className="details">
       <dl>
         {[
+          ["1h change", <Change n={m.change1h ?? null} />],
           ["24h change", <Change n={m.change24h} />],
           ["7d change", <Change n={m.change7d} />],
           ["Period low", prices.length ? pct(Math.min(...prices), 2) : "—"],
@@ -226,8 +913,16 @@ export function Details({
         )}
       </div>
       <div className="tab-content">
-        {tab === "Order book" && <Depth id={m.id} label={m.outcomes[0]} />}
+        {tab === "Order book" && (
+          <Depth id={m.id} label={m.outcomes[0]} live={live} />
+        )}
         {tab === "Trades" && <Trades id={m.id} />}
+        {tab === "Holders" && (
+          <Holders market={m} onInspectWallet={onInspectWallet} />
+        )}
+        {tab === "Calculator" && (
+          <Calculator market={m} oddsFormat={oddsFormat} />
+        )}
         {tab === "Prices" && <Prices market={m} rows={rows} />}
         {tab === "Related" && (
           <div className="picker-list">
@@ -239,7 +934,7 @@ export function Details({
                     {row.outcomes[0]} · {dollars(row.volume24h)} traded in 24h
                   </small>
                 </span>
-                <b>{pct(row.probability, 2)}</b>
+                <b>{formatOdds(row.probability, oddsFormat)}</b>
               </button>
             ))}
           </div>

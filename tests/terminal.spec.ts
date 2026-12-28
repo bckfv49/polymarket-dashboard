@@ -172,3 +172,141 @@ test("sparklines load as the trend column enters the viewport", async ({
     page.locator(".markets tbody tr").last().locator("svg.spark"),
   ).toBeVisible();
 });
+
+test("command palette, odds format toggle, presets and Kelly calculator work", async ({
+  page,
+}) => {
+  await page.goto("/?sample=1");
+  await expect(page.locator(".row-title").first()).toBeVisible();
+  await page.getByRole("button", { name: /Odds format/ }).click();
+  await expect(
+    page.getByRole("button", { name: "Odds format ¢" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /Odds format/ }).click();
+  await expect(
+    page.getByRole("button", { name: "Odds format Dec" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Contested 35–65%" }).click();
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await expect(palette).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(palette).not.toBeVisible();
+  await page.locator(".row-title").first().click();
+  const detail = page.getByRole("dialog", { name: "Market details" });
+  await detail.getByRole("button", { name: "Calculator", exact: true }).click();
+  await expect(detail.getByText("Half Kelly (balanced)")).toBeVisible();
+});
+
+test("flow tape, traders leaderboard, wallet inspector and depth simulator render live feeds", async ({
+  page,
+}) => {
+  const wallet = "0x3333333333333333333333333333333333333333";
+  const demo = await (
+    await page.request.get("/api/markets?sample=true")
+  ).json();
+  await page.route("**/api/markets**", (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path === "/api/markets")
+      return route.fulfill({ json: { ...demo, source: "live" } });
+    if (path === "/api/markets/flow")
+      return route.fulfill({
+        json: [
+          {
+            timestamp: demo.timestamp,
+            price: 0.55,
+            size: 10000,
+            notional: 5500,
+            side: "BUY",
+            outcome: "Yes",
+            title: demo.markets[0].question,
+            slug: "test",
+            eventSlug: demo.markets[0].event,
+            conditionId: demo.markets[0].condition ?? "",
+            icon: "",
+            wallet,
+            trader: "SharpFlow",
+          },
+        ],
+      });
+    if (path === "/api/markets/leaderboard")
+      return route.fulfill({
+        json: [
+          {
+            rank: 1,
+            wallet,
+            name: "SharpFlow",
+            pnl: 95000,
+            volume: 320000,
+            roi: 0.2968,
+            verified: false,
+            xUsername: "sharpflow",
+          },
+        ],
+      });
+    if (path.startsWith("/api/markets/wallet/"))
+      return route.fulfill({
+        json: [
+          {
+            title: demo.markets[0].question,
+            outcome: "Yes",
+            eventSlug: demo.markets[0].event,
+            conditionId: "c1",
+            icon: "",
+            size: 4000,
+            avgPrice: 0.4,
+            currentPrice: 0.55,
+            cost: 1600,
+            value: 2200,
+            pnl: 600,
+            pnlPct: 37.5,
+            realizedPnl: 0,
+            endDate: "2026-12-31",
+          },
+        ],
+      });
+    if (path.endsWith("/book"))
+      return route.fulfill({
+        json: {
+          bids: [
+            [0.54, 5000],
+            [0.53, 8000],
+          ],
+          asks: [
+            [0.55, 4000],
+            [0.57, 10000],
+          ],
+          timestamp: demo.timestamp,
+        },
+      });
+    if (path.endsWith("/holders"))
+      return route.fulfill({
+        json: {
+          openInterest: 450000,
+          yes: [{ wallet, name: "SharpFlow", amount: 12000, verified: false }],
+          no: [],
+        },
+      });
+    if (path.endsWith("/history")) return route.fulfill({ json: [] });
+    return route.fulfill({ json: [] });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Market details" }).click();
+  await expect(page.getByText("Slippage simulator")).toBeVisible();
+  await expect(page.getByText("Avg fill (VWAP)")).toBeVisible();
+  await page.getByRole("button", { name: "Holders", exact: true }).click();
+  await expect(page.getByText("$450K")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.locator("nav").getByRole("button", { name: "Flow" }).click();
+  await expect(page.getByText("SharpFlow")).toBeVisible();
+
+  await page.locator("nav").getByRole("button", { name: "Traders" }).click();
+  await expect(page.getByText("SharpFlow", { exact: true })).toBeVisible();
+  await page.getByText("SharpFlow", { exact: true }).click();
+  const walletDialog = page.getByRole("dialog", { name: "Wallet positions" });
+  await expect(walletDialog).toBeVisible();
+  await expect(walletDialog.getByText("$2.2K").first()).toBeVisible();
+});

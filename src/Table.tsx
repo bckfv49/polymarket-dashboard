@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -13,16 +13,30 @@ import {
   day,
   dollars,
   download,
+  formatOdds,
   money,
   pct,
   rank,
+  spreadCents,
   unlimited,
+  velocity,
   type Filters,
   type Market,
+  type OddsFormat,
+  type ScreenerPreset,
   type Sort,
 } from "./market";
 import { Change, Close, Modal, StarButton, Thumbnail } from "./ui";
 import { Spark } from "./Chart";
+
+const presetDefs: [ScreenerPreset, string][] = [
+  ["", "All"],
+  ["surge", "Volume surge"],
+  ["contested", "Contested 35–65%"],
+  ["tight", "Tight spread ≤1¢"],
+  ["closing", "Closing ≤7d"],
+  ["multi", "Multi-outcome"],
+];
 
 function FilterForm({
   value,
@@ -158,6 +172,45 @@ function FilterForm({
   );
 }
 
+export function exportMarketsCsv(rows: Market[], timestamp: number) {
+  download("polymarket-" + timestamp, [
+    [
+      "id",
+      "Market",
+      "Category",
+      "Outcome",
+      "Probability",
+      "1h change (pp)",
+      "24h change (pp)",
+      "7d change (pp)",
+      "Spread (cents)",
+      "24h volume USD",
+      "Total volume USD",
+      "Volume velocity (x)",
+      "Liquidity USD",
+      "End UTC",
+      "As of UTC",
+    ],
+    ...rows.map((m) => [
+      m.id,
+      m.question,
+      m.category,
+      m.outcomes[0],
+      m.probability,
+      m.change1h == null ? null : Number((m.change1h * 100).toFixed(4)),
+      m.change24h === null ? null : Number((m.change24h * 100).toFixed(4)),
+      m.change7d === null ? null : Number((m.change7d * 100).toFixed(4)),
+      spreadCents(m),
+      m.volume24h,
+      m.volume,
+      velocity(m),
+      m.liquidity,
+      m.end ? new Date(m.end * 1000).toISOString() : null,
+      new Date(timestamp * 1000).toISOString(),
+    ]),
+  ]);
+}
+
 export function Controls({
   category,
   categories,
@@ -181,38 +234,6 @@ export function Controls({
     Number(!!filters.days) +
     Number(!!filters.liquidity) +
     Number(filters.min > 0 || filters.max < 100);
-  function exportView() {
-    download("polymarket-" + timestamp, [
-      [
-        "id",
-        "Market",
-        "Category",
-        "Outcome",
-        "Probability",
-        "24h change (pp)",
-        "7d change (pp)",
-        "24h volume USD",
-        "Total volume USD",
-        "Liquidity USD",
-        "End UTC",
-        "As of UTC",
-      ],
-      ...rows.map((m) => [
-        m.id,
-        m.question,
-        m.category,
-        m.outcomes[0],
-        m.probability,
-        m.change24h === null ? null : Number((m.change24h * 100).toFixed(4)),
-        m.change7d === null ? null : Number((m.change7d * 100).toFixed(4)),
-        m.volume24h,
-        m.volume,
-        m.liquidity,
-        m.end ? new Date(m.end * 1000).toISOString() : null,
-        new Date(timestamp * 1000).toISOString(),
-      ]),
-    ]);
-  }
   return (
     <div className="controls">
       <div className="categories" role="group" aria-label="Market category">
@@ -235,7 +256,7 @@ export function Controls({
           className="control export"
           aria-label="Export CSV"
           title="Export filtered markets as CSV"
-          onClick={exportView}
+          onClick={() => exportMarketsCsv(rows, timestamp)}
           disabled={!rows.length}
         >
           <Download />
@@ -249,20 +270,46 @@ export function Controls({
   );
 }
 
+export function PresetBar({
+  preset,
+  select,
+}: {
+  preset: ScreenerPreset;
+  select: (p: ScreenerPreset) => void;
+}) {
+  return (
+    <div className="presets" role="group" aria-label="Quick screener views">
+      <span className="presets-label">Views</span>
+      {presetDefs.map(([id, label]) => (
+        <button
+          key={id}
+          aria-pressed={preset === id}
+          onClick={() => select(preset === id ? "" : id)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface TableProps {
   scope: string;
   rows: Market[];
   sample: boolean;
   watch: string[];
+  oddsFormat?: OddsFormat;
   toggle: (id: string) => void;
   open: (m: Market) => void;
   timestamp: number;
 }
+
 export function MarketTable({
   scope,
   rows,
   sample,
   watch,
+  oddsFormat = "pct",
   toggle,
   open,
   timestamp,
@@ -270,14 +317,53 @@ export function MarketTable({
   const [sort, setSort] = useState<Sort>("volume24h");
   const [desc, setDesc] = useState(true);
   const [paging, setPaging] = useState({ scope, page: 0 });
+  const [focusIdx, setFocusIdx] = useState(-1);
   const page = paging.scope === scope ? paging.page : 0;
   function setPage(value: number) {
     setPaging({ scope, page: value });
+    setFocusIdx(-1);
   }
   const [size, setSize] = useState(15);
-  const index = Math.min(page, Math.max(0, Math.ceil(rows.length / size) - 1));
+
+  const sorted = useMemo(() => rank(rows, sort, desc), [rows, sort, desc]);
+  const index = Math.min(
+    page,
+    Math.max(0, Math.ceil(sorted.length / size) - 1),
+  );
   const offset = index * size;
-  const visible = rank(rows, sort, desc).slice(offset, offset + size);
+  const visible = useMemo(
+    () => sorted.slice(offset, offset + size),
+    [sorted, offset, size],
+  );
+
+  useEffect(() => {
+    setFocusIdx(-1);
+  }, [scope, sort, desc, index]);
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (document.querySelector("dialog[open]")) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "j") {
+        e.preventDefault();
+        setFocusIdx((i) => Math.min(visible.length - 1, i + 1));
+      } else if (e.key === "k") {
+        e.preventDefault();
+        setFocusIdx((i) => Math.max(0, i <= 0 ? 0 : i - 1));
+      } else if (e.key === "Enter" && focusIdx >= 0 && visible[focusIdx]) {
+        e.preventDefault();
+        open(visible[focusIdx]);
+      } else if (e.key === "s" && focusIdx >= 0 && visible[focusIdx]) {
+        e.preventDefault();
+        toggle(visible[focusIdx].id);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible, focusIdx, open, toggle]);
+
   function col(key: Sort, name: string, cls = "") {
     return (
       <th
@@ -287,7 +373,11 @@ export function MarketTable({
         <button
           onClick={() => {
             setSort(key);
-            setDesc(key === sort ? !desc : key !== "question" && key !== "end");
+            setDesc(
+              key === sort
+                ? !desc
+                : key !== "question" && key !== "end" && key !== "spread",
+            );
             setPage(0);
           }}
         >
@@ -314,67 +404,92 @@ export function MarketTable({
           </tr>
         </thead>
         <tbody>
-          {visible.map((m) => (
-            <tr key={m.id} onClick={() => open(m)}>
-              <td>
-                <StarButton
-                  m={m}
-                  saved={watch.includes(m.id)}
-                  toggle={() => toggle(m.id)}
-                />
-              </td>
-              <td>
-                <button className="row-title" title={m.question}>
-                  <Thumbnail m={m} />
-                  <span>
-                    {m.question}
-                    <small>
-                      {m.category}
-                      {m.outcomes[0] !== "Yes" && " · " + m.outcomes[0]}
-                    </small>
-                  </span>
-                </button>
-              </td>
-              <td>
-                <span className="probability">
-                  <span className="bar">
-                    <span style={{ width: m.probability * 100 + "%" }} />
-                  </span>
-                  <b title={pct(m.probability, 3)}>{pct(m.probability)}</b>
-                </span>
-              </td>
-              <td>
-                <Change n={m.change24h} />
-              </td>
-              <td className="trend">
-                <Spark m={m} sample={sample} />
-              </td>
-              <td className="daily" title={dollars(m.volume24h)}>
-                {money(m.volume24h)}
-              </td>
-              <td className="total" title={dollars(m.volume)}>
-                {money(m.volume)}
-              </td>
-              <td className="liquid" title={dollars(m.liquidity)}>
-                {money(m.liquidity)}
-              </td>
-              <td
-                className="ends"
-                title={
-                  m.end
-                    ? Math.ceil((m.end - timestamp) / day) + " days to close"
-                    : ""
-                }
+          {visible.map((m, idx) => {
+            const vel = velocity(m);
+            const sp = spreadCents(m);
+            return (
+              <tr
+                key={m.id}
+                className={idx === focusIdx ? "row-focused" : ""}
+                onClick={() => open(m)}
               >
-                {date(m.end, true)}
-              </td>
-            </tr>
-          ))}
+                <td>
+                  <StarButton
+                    m={m}
+                    saved={watch.includes(m.id)}
+                    toggle={() => toggle(m.id)}
+                  />
+                </td>
+                <td>
+                  <button className="row-title" title={m.question}>
+                    <Thumbnail m={m} />
+                    <span>
+                      {m.question}
+                      <small>
+                        {m.category}
+                        {m.outcomes[0] !== "Yes" && " · " + m.outcomes[0]}
+                        {sp !== null && " · " + sp + "¢ spread"}
+                      </small>
+                    </span>
+                  </button>
+                </td>
+                <td>
+                  <span className="probability">
+                    <span className="bar">
+                      <span style={{ width: m.probability * 100 + "%" }} />
+                    </span>
+                    <b title={pct(m.probability, 3)}>
+                      {formatOdds(m.probability, oddsFormat)}
+                    </b>
+                  </span>
+                </td>
+                <td>
+                  <Change n={m.change24h} />
+                </td>
+                <td className="trend">
+                  <Spark m={m} sample={sample} />
+                </td>
+                <td className="daily" title={dollars(m.volume24h)}>
+                  <span className="vol-cell">
+                    {money(m.volume24h)}
+                    {vel !== null && vel >= 1.8 && (
+                      <span
+                        className="vel-pill"
+                        title="24h volume vs 7-day average"
+                      >
+                        {vel.toFixed(1)}×
+                      </span>
+                    )}
+                  </span>
+                </td>
+                <td className="total" title={dollars(m.volume)}>
+                  {money(m.volume)}
+                </td>
+                <td className="liquid" title={dollars(m.liquidity)}>
+                  {money(m.liquidity)}
+                </td>
+                <td
+                  className="ends"
+                  title={
+                    m.end
+                      ? Math.ceil((m.end - timestamp) / day) + " days to close"
+                      : ""
+                  }
+                >
+                  {date(m.end, true)}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       <div className="pager">
         <span>
           {offset + 1}–{offset + visible.length} of {rows.length} markets
+        </span>
+        <span className="pager-hint hide-sm">
+          <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>↵</kbd> inspect · <kbd>s</kbd>{" "}
+          star
         </span>
         <label>
           Rows

@@ -25,6 +25,7 @@ async def lifespan(app):
 app = FastAPI(title="bckfv Terminal", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 MarketID = Annotated[str, Param(pattern=r"^[0-9]{1,20}$")]
+WalletAddress = Annotated[str, Param(pattern=r"^0x[0-9a-fA-F]{40}$")]
 
 
 @app.get("/api/markets")
@@ -50,6 +51,21 @@ def search(q: Annotated[str, Query(min_length=2, max_length=80)]):
         return app.state.feed.search(q.strip())
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(502, "Search unavailable") from exc
+
+
+@app.get("/api/markets/flow")
+def flow(min: Annotated[int, Query(ge=100, le=1_000_000)] = 1000):
+    return read("flow", min, api.fetch_flow)
+
+
+@app.get("/api/markets/leaderboard")
+def leaderboard(period: Annotated[str, Query(pattern=r"^(DAY|WEEK|MONTH|ALL)$")] = "WEEK"):
+    return read("leaderboard", period, api.fetch_leaderboard)
+
+
+@app.get("/api/markets/wallet/{address}")
+def wallet_positions(address: WalletAddress):
+    return read("wallet", address.lower(), api.fetch_wallet_positions)
 
 
 @app.get("/api/markets/{market_id}")
@@ -81,6 +97,11 @@ def book(market_id: MarketID):
 @app.get("/api/markets/{market_id}/trades")
 def trades(market_id: MarketID):
     return read("trades", find(market_id)["condition"], api.fetch_trades)
+
+
+@app.get("/api/markets/{market_id}/holders")
+def holders(market_id: MarketID):
+    return read("holders", find(market_id)["condition"], api.fetch_holders)
 
 
 dist = Path(__file__).with_name("dist")

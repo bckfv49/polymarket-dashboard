@@ -26,6 +26,10 @@ class Feed:
             "history": TTLCache(512, ttl=300),
             "book": TTLCache(64, ttl=10),
             "trades": TTLCache(64, ttl=15),
+            "holders": TTLCache(64, ttl=60),
+            "flow": TTLCache(16, ttl=15),
+            "leaderboard": TTLCache(8, ttl=120),
+            "wallet": TTLCache(64, ttl=30),
         }
         self.lock = Lock()
         self.stripes = [Lock() for _ in range(64)]

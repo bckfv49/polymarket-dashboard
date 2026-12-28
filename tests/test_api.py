@@ -156,3 +156,104 @@ def test_intraday_history_requests_five_minute_buckets():
 
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         assert polymarket.fetch_price_history(client, "11", intraday=True) == []
+
+
+def test_flow_leaderboard_wallet_and_holders_endpoints(monkeypatch):
+    wallet = "0x2222222222222222222222222222222222222222"
+
+    def handle(request):
+        path = request.url.path
+        if path == "/markets":
+            return httpx.Response(200, json=[ROW])
+        if path == "/v2/trades":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "timestamp": 1700,
+                            "price": 0.6,
+                            "size": 5000,
+                            "side": "BUY",
+                            "outcome": "Yes",
+                            "title": "Sample whale",
+                            "proxy_wallet": wallet,
+                            "name": "AlphaDesk",
+                        }
+                    ]
+                },
+            )
+        if path == "/v2/leaderboard":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "rank": 1,
+                            "user_id": wallet,
+                            "user_name": "AlphaDesk",
+                            "pnl": 40000,
+                            "volume": 100000,
+                        }
+                    ]
+                },
+            )
+        if path == "/v2/positions":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "title": "Sample whale",
+                            "outcome": "Yes",
+                            "current_size": 250,
+                            "avg_price": 0.4,
+                            "current_price": 0.6,
+                            "current_value": 150,
+                            "total_cost_usdc": 100,
+                            "unrealized_pnl": 50,
+                            "percent_pnl": 50,
+                        }
+                    ]
+                },
+            )
+        if path == "/v2/holders":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "holders": [
+                                {
+                                    "proxy_wallet": wallet,
+                                    "name": "AlphaDesk",
+                                    "amount": 1200,
+                                    "outcome_index": 0,
+                                }
+                            ]
+                        }
+                    ]
+                },
+            )
+        if path == "/v2/oi":
+            return httpx.Response(200, json={"data": [{"value": 88500}]})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        polymarket, "make_client", lambda: httpx.Client(transport=httpx.MockTransport(handle))
+    )
+    with TestClient(app) as client:
+        flow = client.get("/api/markets/flow?min=1000").json()
+        assert len(flow) == 1 and flow[0]["notional"] == 3000.0
+        assert client.get("/api/markets/flow?min=10").status_code == 422
+
+        board = client.get("/api/markets/leaderboard?period=WEEK").json()
+        assert len(board) == 1 and board[0]["roi"] == 0.4
+        assert client.get("/api/markets/leaderboard?period=YEAR").status_code == 422
+
+        positions = client.get(f"/api/markets/wallet/{wallet}").json()
+        assert len(positions) == 1 and positions[0]["value"] == 150
+        assert client.get("/api/markets/wallet/not-a-wallet").status_code == 422
+
+        holders = client.get("/api/markets/42/holders").json()
+        assert holders["openInterest"] == 88500 and holders["yes"][0]["amount"] == 1200

@@ -1,5 +1,5 @@
 import { Alerts, useRules } from "./alerts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   QueryClient,
@@ -8,11 +8,13 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import {
-  CornerDownLeft,
+  Activity,
   Box,
   ChartNoAxesCombined,
   ChartPie,
   ChartSpline,
+  Command,
+  CornerDownLeft,
   Layers,
   LayoutGrid,
   LucideProvider,
@@ -21,15 +23,21 @@ import {
   Search,
   Star,
   Sun,
+  Trophy,
   Waves,
   X,
 } from "lucide-react";
 import { get, marketQuery } from "./api";
+import { CommandPalette } from "./CommandPalette";
+import { FlowView } from "./Flow";
 import { Landscape } from "./Landscape";
 import { MarketPanel, Movers } from "./MarketPanel";
-import { Controls, MarketTable } from "./Table";
+import { Controls, exportMarketsCsv, MarketTable, PresetBar } from "./Table";
+import { TradersView } from "./Traders";
 import { Close, Modal, Thumbnail } from "./ui";
+import { WalletModal } from "./WalletModal";
 import {
+  applyPreset,
   clock,
   date,
   defaults,
@@ -38,9 +46,12 @@ import {
   median,
   money,
   pct,
+  spreadCents,
   unlimited,
   type Market,
+  type OddsFormat,
   type Overview,
+  type ScreenerPreset,
 } from "./market";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
@@ -51,7 +62,8 @@ const client = new QueryClient({
 });
 const sampleMode = new URLSearchParams(location.search).get("sample") === "1";
 const repo = "https://github.com/bckfv49/polymarket-dashboard";
-const pages = ["Markets", "Landscape", "Watchlist"] as const;
+const pages = ["Markets", "Flow", "Traders", "Landscape", "Watchlist"] as const;
+type Page = (typeof pages)[number];
 const categories = [
   "Politics",
   "Crypto",
@@ -61,39 +73,167 @@ const categories = [
   "Culture",
   "Other",
 ];
+const oddsOrder: OddsFormat[] = ["pct", "cents", "dec", "us"];
+const oddsLabels: Record<OddsFormat, string> = {
+  pct: "%",
+  cents: "¢",
+  dec: "Dec",
+  us: "US",
+};
+const sectorColor: Record<string, string> = {
+  Politics: "#1652f0",
+  Crypto: "#d98a2b",
+  Sports: "#2e86ab",
+  Tech: "#5c6bc0",
+  Economy: "#2e8b6e",
+  Culture: "#c95b63",
+  Other: "#8a96a8",
+};
 
-function Stats({ rows, watch }: { rows: Market[]; watch: boolean }) {
-  const sum = (key: "volume" | "volume24h" | "liquidity") =>
-    money(rows.reduce((total, row) => total + row[key], 0));
+function Stats({
+  rows,
+  watch,
+  category,
+  onSelectCategory,
+}: {
+  rows: Market[];
+  watch: boolean;
+  category: string;
+  onSelectCategory: (c: string) => void;
+}) {
+  const summary = useMemo(() => {
+    let vol24 = 0;
+    let volTotal = 0;
+    let liq = 0;
+    let up = 0;
+    let down = 0;
+    let contested = 0;
+    const spreads: number[] = [];
+    const bySector = new Map<string, number>();
+
+    for (const r of rows) {
+      vol24 += r.volume24h;
+      volTotal += r.volume;
+      liq += r.liquidity;
+      if ((r.change24h ?? 0) > 0.0005) up += 1;
+      else if ((r.change24h ?? 0) < -0.0005) down += 1;
+      if (r.probability >= 0.35 && r.probability <= 0.65) contested += 1;
+      const sp = spreadCents(r);
+      if (sp !== null) spreads.push(sp);
+      bySector.set(r.category, (bySector.get(r.category) ?? 0) + r.volume24h);
+    }
+
+    const avgSpread = spreads.length
+      ? (spreads.reduce((a, b) => a + b, 0) / spreads.length).toFixed(1) + "¢"
+      : null;
+    const sectors = [...bySector.entries()]
+      .filter(([, v]) => v > 0)
+      .sort((a, b) => b[1] - a[1]);
+    return {
+      vol24,
+      volTotal,
+      liq,
+      up,
+      down,
+      contested,
+      avgSpread,
+      med: rows.length ? pct(median(rows)) : "—",
+      sectors,
+    };
+  }, [rows]);
+
   const items = [
     {
       icon: Layers,
       name: watch ? "Watching" : "Active markets",
       value: rows.length,
+      sub: rows.length ? `${summary.up} up · ${summary.down} down` : "—",
     },
-    { icon: ChartNoAxesCombined, name: "24h volume", value: sum("volume24h") },
-    { icon: ChartSpline, name: "Total volume", value: sum("volume") },
-    { icon: Waves, name: "Liquidity", value: sum("liquidity") },
+    {
+      icon: ChartNoAxesCombined,
+      name: "24h volume",
+      value: money(summary.vol24),
+      sub: summary.sectors[0]
+        ? `${summary.sectors[0][0]} leads`
+        : "Across selection",
+    },
+    {
+      icon: ChartSpline,
+      name: "Total volume",
+      value: money(summary.volTotal),
+      sub:
+        summary.volTotal > 0
+          ? `${((summary.vol24 / summary.volTotal) * 100).toFixed(1)}% in 24h`
+          : "Lifetime turnover",
+    },
+    {
+      icon: Waves,
+      name: "Liquidity",
+      value: money(summary.liq),
+      sub: summary.avgSpread
+        ? `Avg spread ${summary.avgSpread}`
+        : "Order book depth",
+    },
     {
       icon: ChartPie,
       name: "Median probability",
-      value: rows.length ? pct(median(rows)) : "—",
+      value: summary.med,
+      sub: `${summary.contested} contested (35–65%)`,
     },
   ];
+
   return (
-    <dl className="stats" aria-label="Filtered market summary">
-      {items.map(({ name, value, icon: Icon }) => (
-        <div key={name}>
-          <dt>
-            <Icon />
-            {name}
-          </dt>
-          <dd>{value}</dd>
+    <div className="ledger-wrap">
+      <dl className="stats" aria-label="Filtered market summary">
+        {items.map(({ name, value, sub, icon: Icon }) => (
+          <div key={name}>
+            <dt>
+              <Icon />
+              {name}
+            </dt>
+            <dd>{value}</dd>
+            <small className="stat-sub">{sub}</small>
+          </div>
+        ))}
+      </dl>
+      {summary.vol24 > 0 && summary.sectors.length > 1 && (
+        <div className="sector-strip" aria-label="24h volume share by category">
+          <div className="sector-bar">
+            {summary.sectors.map(([name, vol]) => (
+              <button
+                key={name}
+                className={category === name ? "active" : ""}
+                style={{
+                  width: Math.max(2, (vol / summary.vol24) * 100) + "%",
+                  background: sectorColor[name] ?? "#64748b",
+                }}
+                title={`${name}: ${money(vol)} (${((vol / summary.vol24) * 100).toFixed(1)}%)`}
+                aria-label={`Filter by ${name}`}
+                onClick={() => onSelectCategory(category === name ? "" : name)}
+              />
+            ))}
+          </div>
+          <div className="sector-legend">
+            {summary.sectors.slice(0, 5).map(([name, vol]) => (
+              <button
+                key={name}
+                className={category === name ? "active" : ""}
+                onClick={() => onSelectCategory(category === name ? "" : name)}
+              >
+                <i style={{ background: sectorColor[name] ?? "#64748b" }} />
+                {name}{" "}
+                <span className="mono">
+                  {((vol / summary.vol24) * 100).toFixed(0)}%
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
-      ))}
-    </dl>
+      )}
+    </div>
   );
 }
+
 function loadFilters() {
   try {
     const f = JSON.parse(localStorage.getItem("bckfv.filters") ?? "null");
@@ -110,6 +250,18 @@ function loadFilters() {
   }
   return defaults;
 }
+
+function loadOdds(): OddsFormat {
+  try {
+    const saved = localStorage.getItem("bckfv.odds");
+    if (saved && oddsOrder.includes(saved as OddsFormat))
+      return saved as OddsFormat;
+  } catch {
+    /* Storage is optional */
+  }
+  return "pct";
+}
+
 function savedList(): string[] {
   try {
     const values = JSON.parse(localStorage.getItem("watchlist") ?? "[]");
@@ -174,23 +326,33 @@ function Catalog({
 function App() {
   const [light, setLight] = useState(() => {
     try {
-      return localStorage.getItem("theme") === "light";
+      return localStorage.getItem("theme") !== "dark";
     } catch {
-      return false;
+      return true;
     }
   });
+  const [oddsFormat, setOddsFormat] = useState<OddsFormat>(loadOdds);
   const alerts = useRules();
   const [watch, setWatch] = useState(savedList);
   const [storageError, setStorageError] = useState(false);
-  const [page, setPage] = useState<(typeof pages)[number]>("Markets");
+  const [page, setPage] = useState<Page>("Markets");
   const [text, setText] = useState("");
   const [catalog, setCatalog] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [walletInspect, setWalletInspect] = useState<{
+    wallet: string;
+    label?: string;
+  } | null>(null);
   const [category, setCategory] = useState("");
+  const [preset, setPreset] = useState<ScreenerPreset>("");
   const [filters, setFilters] = useState(loadFilters);
   const [chosen, setChosen] = useState("");
   const [detail, setDetail] = useState(location.hash.slice(1));
   const search = useRef<HTMLInputElement>(null);
   const isWatch = page === "Watchlist";
+  const isScreenerPage =
+    page === "Markets" || page === "Landscape" || page === "Watchlist";
+
   const overview = useQuery({
     queryKey: ["overview", sampleMode],
     queryFn: ({ signal }) =>
@@ -200,7 +362,7 @@ function App() {
   const data = overview.data;
   const sample = data?.source === "sample";
   const canSearch = !sample && text.trim().length >= 2;
-  const all = data?.markets ?? [];
+  const all = useMemo(() => data?.markets ?? [], [data?.markets]);
   const detailId = /^\d{1,20}$/.test(detail) ? detail : "";
   const missing = [
     ...new Set([
@@ -210,17 +372,41 @@ function App() {
     ]),
   ].filter((id) => id && data && !sample && !all.some((m) => m.id === id));
   const extra = useQueries({ queries: missing.map(marketQuery) });
-  const available = all.concat(
-    extra.flatMap((result) => (result.data ? [result.data] : [])),
+  const available = useMemo(
+    () =>
+      all.concat(extra.flatMap((result) => (result.data ? [result.data] : []))),
+    [all, extra],
   );
-  const quotes = all.concat(
-    extra.flatMap((result) =>
-      result.data && !result.isError && !result.isStale ? [result.data] : [],
-    ),
+  const quotes = useMemo(
+    () =>
+      all.concat(
+        extra.flatMap((result) =>
+          result.data && !result.isError && !result.isStale
+            ? [result.data]
+            : [],
+        ),
+      ),
+    [all, extra],
   );
-  const source = isWatch ? available.filter((m) => watch.includes(m.id)) : all;
-  const rows = filterMarkets(source, filters, text, category, data?.timestamp);
-  const market = rows.find((m) => m.id === chosen) ?? focusMarket(rows);
+  const source = useMemo(
+    () => (isWatch ? available.filter((m) => watch.includes(m.id)) : all),
+    [isWatch, available, watch, all],
+  );
+  const rows = useMemo(() => {
+    const base = filterMarkets(
+      source,
+      filters,
+      text,
+      category,
+      data?.timestamp,
+    );
+    return applyPreset(base, preset, data?.timestamp);
+  }, [source, filters, text, category, preset, data?.timestamp]);
+
+  const market = useMemo(
+    () => rows.find((m) => m.id === chosen) ?? focusMarket(rows),
+    [rows, chosen],
+  );
   const active = available.find((m) => m.id === detailId);
   const busy = extra.some((q) => q.isPending);
   const stale = overview.isError || data?.source === "cached";
@@ -228,21 +414,40 @@ function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = light ? "light" : "dark";
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", light ? "#ffffff" : "#0e131b");
     try {
       localStorage.setItem("theme", light ? "light" : "dark");
     } catch {
       /* Keep the theme in memory. */
     }
   }, [light]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("bckfv.odds", oddsFormat);
+    } catch {
+      /* Keep preference in memory. */
+    }
+  }, [oddsFormat]);
+
   useEffect(() => {
     function sync() {
       setDetail(location.hash.slice(1));
     }
     function shortcut(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPalette((openNow) => !openNow);
+        return;
+      }
       if (document.querySelector("dialog[open]")) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
       if (
         e.key === "/" &&
         document.activeElement !== search.current &&
+        tag !== "INPUT" &&
+        tag !== "TEXTAREA" &&
         !e.ctrlKey &&
         !e.metaKey
       ) {
@@ -253,6 +458,20 @@ function App() {
         setText("");
         search.current?.blur();
       }
+      if (
+        tag !== "INPUT" &&
+        tag !== "TEXTAREA" &&
+        tag !== "SELECT" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        const idx = Number(e.key) - 1;
+        if (idx >= 0 && idx < pages.length) {
+          e.preventDefault();
+          navigate(pages[idx]);
+        }
+      }
     }
     window.addEventListener("hashchange", sync);
     window.addEventListener("keydown", shortcut);
@@ -260,7 +479,7 @@ function App() {
       window.removeEventListener("hashchange", sync);
       window.removeEventListener("keydown", shortcut);
     };
-  }, []);
+  });
 
   function toggle(id: string) {
     const next = watch.includes(id)
@@ -276,9 +495,10 @@ function App() {
   function reset() {
     setText("");
     setCategory("");
+    setPreset("");
     setFilters(unlimited);
   }
-  function navigate(next: typeof page) {
+  function navigate(next: Page) {
     if ((next === "Watchlist") !== isWatch) {
       reset();
       if (isWatch) setFilters(loadFilters());
@@ -300,7 +520,13 @@ function App() {
     history.replaceState(null, "", location.pathname + location.search);
     setDetail("");
   }
+  function cycleOdds() {
+    const idx = oddsOrder.indexOf(oddsFormat);
+    setOddsFormat(oddsOrder[(idx + 1) % oddsOrder.length]);
+  }
   const themeLabel = light ? "Use dark theme" : "Use light theme";
+  const navIcons = [LayoutGrid, Activity, Trophy, Box, Star];
+
   return (
     <>
       <header>
@@ -313,6 +539,7 @@ function App() {
               setChosen("");
               setText("");
               setCategory("");
+              setPreset("");
               setFilters(defaults);
             }}
           >
@@ -321,7 +548,7 @@ function App() {
           </button>
           <nav>
             {pages.map((name, i) => {
-              const Icon = [LayoutGrid, Box, Star][i];
+              const Icon = navIcons[i];
               return (
                 <button
                   key={name}
@@ -376,6 +603,23 @@ function App() {
               <RefreshCw className={overview.isFetching ? "spin" : ""} />
             </button>
             <span className="divider" />
+            <button
+              className="odds-btn"
+              title="Switch odds display format (% / ¢ / Decimal / American)"
+              aria-label={"Odds format " + oddsLabels[oddsFormat]}
+              onClick={cycleOdds}
+            >
+              {oddsLabels[oddsFormat]}
+            </button>
+            <button
+              className="cmd-btn"
+              title="Command palette (Ctrl+K / ⌘K)"
+              aria-label="Open command palette"
+              onClick={() => setPalette(true)}
+            >
+              <Command size={14} />
+              <kbd>K</kbd>
+            </button>
             <Alerts
               store={alerts}
               markets={quotes}
@@ -412,7 +656,11 @@ function App() {
         {!data ? (
           <div className="empty big" role="status">
             {overview.isPending ? (
-              "Loading markets…"
+              <div className="skeleton-stack pad" aria-busy="true">
+                <div className="skeleton-row tall" />
+                <div className="skeleton-row" />
+                <div className="skeleton-row" />
+              </div>
             ) : (
               <>
                 <h2>Unable to load markets</h2>
@@ -466,129 +714,188 @@ function App() {
                 </button>
               </div>
             )}
-            {!emptyList && <Stats rows={rows} watch={isWatch} />}
-            {market &&
-              (page === "Landscape" ? (
-                <Landscape rows={rows} timestamp={data.timestamp} open={open} />
-              ) : (
-                <div className="split">
-                  <MarketPanel
-                    alerts={alerts}
-                    market={market}
-                    rows={rows}
-                    sample={sample}
-                    saved={watch.includes(market.id)}
-                    toggle={() => toggle(market.id)}
-                    choose={choose}
-                    open={() => open(market)}
-                  />
-                  <Movers rows={rows} choose={choose} selected={market.id} />
-                </div>
-              ))}
-            {!emptyList && (
-              <div className="toolbar">
-                <div className="search">
-                  <Search />
-                  <input
-                    aria-label="Search markets"
-                    placeholder="Search markets"
-                    maxLength={80}
-                    onKeyDown={(e) => {
-                      if (
-                        e.key === "Enter" &&
-                        canSearch &&
-                        !e.nativeEvent.isComposing
-                      ) {
-                        e.preventDefault();
-                        setCatalog(true);
-                      }
-                    }}
-                    value={text}
-                    ref={search}
-                    onChange={(e) => setText(e.target.value)}
-                  />
-                  {canSearch && (
-                    <button
-                      className="catalog"
-                      title="Search all of Polymarket (Enter)"
-                      aria-label="Search all of Polymarket"
-                      onClick={() => setCatalog(true)}
-                    >
-                      <CornerDownLeft />
-                    </button>
-                  )}
-                  {text ? (
-                    <button
-                      aria-label="Clear search"
-                      onClick={() => {
-                        setText("");
-                        search.current?.focus();
-                      }}
-                    >
-                      <X />
-                    </button>
-                  ) : (
-                    <kbd>/</kbd>
-                  )}
-                </div>
-                <Controls
-                  category={category}
-                  categories={categories.filter(
-                    (c) =>
-                      c === category || source.some((m) => m.category === c),
-                  )}
-                  select={setCategory}
-                  filters={filters}
-                  apply={setFilters}
-                  rows={rows}
-                  timestamp={data.timestamp}
-                />
-              </div>
-            )}
-            {rows.length ? (
-              <MarketTable
-                scope={JSON.stringify([page, category, filters, text])}
-                timestamp={data.timestamp}
-                rows={rows}
+
+            {page === "Flow" && (
+              <FlowView
                 sample={sample}
-                watch={watch}
-                toggle={toggle}
-                open={open}
+                markets={available}
+                oddsFormat={oddsFormat}
+                onOpenMarket={open}
+                onInspectWallet={(wallet, label) =>
+                  setWalletInspect({ wallet, label })
+                }
               />
-            ) : (
-              <div className="empty big" role="status">
-                {busy ? (
-                  "Loading saved markets…"
-                ) : emptyList ? (
+            )}
+
+            {page === "Traders" && (
+              <TradersView
+                sample={sample}
+                onInspectWallet={(wallet, label) =>
+                  setWalletInspect({ wallet, label })
+                }
+              />
+            )}
+
+            {isScreenerPage && (
+              <>
+                {!emptyList && (
+                  <Stats
+                    rows={rows}
+                    watch={isWatch}
+                    category={category}
+                    onSelectCategory={setCategory}
+                  />
+                )}
+                {market &&
+                  (page === "Landscape" ? (
+                    <Landscape
+                      rows={rows}
+                      timestamp={data.timestamp}
+                      oddsFormat={oddsFormat}
+                      open={open}
+                    />
+                  ) : (
+                    <div className="split">
+                      <MarketPanel
+                        alerts={alerts}
+                        market={market}
+                        rows={rows}
+                        sample={sample}
+                        saved={watch.includes(market.id)}
+                        oddsFormat={oddsFormat}
+                        toggle={() => toggle(market.id)}
+                        choose={choose}
+                        open={() => open(market)}
+                        onInspectWallet={(wallet, label) =>
+                          setWalletInspect({ wallet, label })
+                        }
+                      />
+                      <Movers
+                        rows={rows}
+                        choose={choose}
+                        selected={market.id}
+                        oddsFormat={oddsFormat}
+                      />
+                    </div>
+                  ))}
+                {!emptyList && (
                   <>
-                    <Star />
-                    <h2>Your watchlist is empty</h2>
-                    <p>Star a market to follow it here on this device.</p>
-                    <button
-                      className="control"
-                      onClick={() => navigate("Markets")}
-                    >
-                      Browse markets
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <h2>No matches</h2>
-                    {canSearch && (
-                      <button
-                        className="control primary"
-                        onClick={() => setCatalog(true)}
-                      >
-                        Search all of Polymarket
-                      </button>
-                    )}
-                    <button className="control" onClick={reset}>
-                      Clear search and filters
-                    </button>
+                    <div className="toolbar">
+                      <div className="search">
+                        <Search />
+                        <input
+                          aria-label="Search markets"
+                          placeholder="Search markets"
+                          maxLength={80}
+                          onKeyDown={(e) => {
+                            if (
+                              e.key === "Enter" &&
+                              canSearch &&
+                              !e.nativeEvent.isComposing
+                            ) {
+                              e.preventDefault();
+                              setCatalog(true);
+                            }
+                          }}
+                          value={text}
+                          ref={search}
+                          onChange={(e) => setText(e.target.value)}
+                        />
+                        {canSearch && (
+                          <button
+                            className="catalog"
+                            title="Search all of Polymarket (Enter)"
+                            aria-label="Search all of Polymarket"
+                            onClick={() => setCatalog(true)}
+                          >
+                            <CornerDownLeft />
+                          </button>
+                        )}
+                        {text ? (
+                          <button
+                            aria-label="Clear search"
+                            onClick={() => {
+                              setText("");
+                              search.current?.focus();
+                            }}
+                          >
+                            <X />
+                          </button>
+                        ) : (
+                          <kbd>/</kbd>
+                        )}
+                      </div>
+                      <Controls
+                        category={category}
+                        categories={categories.filter(
+                          (c) =>
+                            c === category ||
+                            source.some((m) => m.category === c),
+                        )}
+                        select={setCategory}
+                        filters={filters}
+                        apply={setFilters}
+                        rows={rows}
+                        timestamp={data.timestamp}
+                      />
+                    </div>
+                    <PresetBar preset={preset} select={setPreset} />
                   </>
                 )}
-              </div>
+                {rows.length ? (
+                  <MarketTable
+                    scope={JSON.stringify([
+                      page,
+                      category,
+                      preset,
+                      filters,
+                      text,
+                    ])}
+                    timestamp={data.timestamp}
+                    rows={rows}
+                    sample={sample}
+                    watch={watch}
+                    oddsFormat={oddsFormat}
+                    toggle={toggle}
+                    open={open}
+                  />
+                ) : (
+                  <div className="empty big" role="status">
+                    {busy ? (
+                      "Loading saved markets…"
+                    ) : emptyList ? (
+                      <>
+                        <Star />
+                        <h2>Your watchlist is empty</h2>
+                        <p>Star a market to follow it here on this device.</p>
+                        <button
+                          className="control"
+                          onClick={() => navigate("Markets")}
+                        >
+                          Browse markets
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <h2>No matches</h2>
+                        {canSearch && (
+                          <button
+                            className="control primary"
+                            onClick={() => setCatalog(true)}
+                          >
+                            Search all of Polymarket
+                          </button>
+                        )}
+                        <button className="control" onClick={reset}>
+                          Clear search and filters
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </>
             )}
+
             {catalog && (
               <Catalog
                 term={text.trim()}
@@ -600,6 +907,32 @@ function App() {
                 }}
               />
             )}
+
+            {palette && (
+              <CommandPalette
+                markets={available}
+                oddsFormat={oddsFormat}
+                light={light}
+                sample={sample}
+                onNavigate={navigate}
+                onOpenMarket={open}
+                onSelectPreset={setPreset}
+                onToggleTheme={() => setLight((v) => !v)}
+                onCycleOdds={cycleOdds}
+                onExportCsv={() => exportMarketsCsv(rows, data.timestamp)}
+                onInspectWallet={(wallet) => setWalletInspect({ wallet })}
+                close={() => setPalette(false)}
+              />
+            )}
+
+            {walletInspect && (
+              <WalletModal
+                wallet={walletInspect.wallet}
+                label={walletInspect.label}
+                close={() => setWalletInspect(null)}
+              />
+            )}
+
             {detailId && (
               <Modal wide label="Market details" close={close}>
                 {active ? (
@@ -610,9 +943,13 @@ function App() {
                     rows={available}
                     sample={sample}
                     saved={watch.includes(active.id)}
+                    oddsFormat={oddsFormat}
                     toggle={() => toggle(active.id)}
                     choose={open}
                     close={close}
+                    onInspectWallet={(wallet, label) =>
+                      setWalletInspect({ wallet, label })
+                    }
                   />
                 ) : (
                   <div className="dialog-heading">
@@ -636,10 +973,13 @@ function App() {
                 >
                   bckfv
                 </a>{" "}
-                · Polymarket Gamma, Data API &amp; CLOB
+                · Polymarket Gamma, Data API v2 &amp; CLOB
               </span>
               <span>
-                {rows.length} of {source.length} markets · All times UTC
+                {isScreenerPage
+                  ? `${rows.length} of ${source.length} markets · `
+                  : ""}
+                All times UTC · <kbd>⌘K</kbd> commands
               </span>
             </footer>
           </>
@@ -650,7 +990,7 @@ function App() {
 }
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={client}>
-    <LucideProvider size={18} strokeWidth={1.6}>
+    <LucideProvider size={17} strokeWidth={1.5}>
       <App />
     </LucideProvider>
   </QueryClientProvider>,

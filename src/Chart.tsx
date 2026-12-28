@@ -1,64 +1,88 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useHistory } from "./api";
 import {
   clock,
   date,
   day,
+  delta,
+  formatOdds,
   pct,
   ticks,
   windowPoints,
   type Market,
+  type OddsFormat,
   type Point,
   type Range,
 } from "./market";
 
-export function Spark({ m, sample }: { m: Market; sample: boolean }) {
+export const Spark = memo(function Spark({
+  m,
+  sample,
+}: {
+  m: Market;
+  sample: boolean;
+}) {
   const host = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
+    const el = host.current;
+    if (!el) return;
     const observer = new IntersectionObserver(
-      (entries) => setVisible(entries.at(-1)!.isIntersecting),
+      (entries) => {
+        if (entries.at(-1)?.isIntersecting) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
       { rootMargin: "160px" },
     );
-    observer.observe(host.current!);
+    observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const { data } = useHistory(visible ? m : undefined, sample);
-  if (!data?.length)
+  const { data } = useHistory(visible ? m : undefined, sample, false, false);
+  const spark = useMemo(() => {
+    if (!data?.length) return null;
+    const points = windowPoints(data, 7, data.at(-1)![0]);
+    if (points.length < 2) return null;
+    const prices = points.map((p) => p[1]);
+    const low = Math.min(...prices);
+    const high = Math.max(...prices);
+    const first = points[0];
+    const last = points.at(-1)!;
+    const span = Math.max(1, last[0] - first[0]);
+    const path = points
+      .map(([t, p]) =>
+        [
+          (((t - first[0]) / span) * 96).toFixed(1),
+          (high === low ? 14 : 25 - (22 * (p - low)) / (high - low)).toFixed(1),
+        ].join(","),
+      )
+      .join(" ");
+    return {
+      path,
+      firstPrice: prices[0],
+      lastPrice: last[1],
+      tone: last[1] === prices[0] ? "" : last[1] > prices[0] ? "up" : "down",
+    };
+  }, [data]);
+
+  if (!spark)
     return (
-      <span ref={host} className="spark">
+      <span ref={host} className="spark muted">
         —
       </span>
     );
-  const points = windowPoints(data, 7, data.at(-1)![0]);
-  if (points.length < 2)
-    return (
-      <span ref={host} className="spark">
-        —
-      </span>
-    );
-  const prices = points.map((p) => p[1]),
-    low = Math.min(...prices),
-    high = Math.max(...prices);
-  const last = points.at(-1)!;
-  const path = points
-    .map(([t, p]) =>
-      [
-        ((t - points[0][0]) / (last[0] - points[0][0])) * 96,
-        high === low ? 14 : 25 - (22 * (p - low)) / (high - low),
-      ].join(","),
-    )
-    .join(" ");
+
   return (
     <span ref={host} className="spark">
       <svg
-        className={
-          "spark " +
-          (last[1] === prices[0] ? "" : last[1] > prices[0] ? "up" : "down")
-        }
+        className={"spark " + spark.tone}
         viewBox="0 0 96 28"
         aria-label={
-          "7 day trend from " + pct(prices[0], 2) + " to " + pct(last[1], 2)
+          "7 day trend from " +
+          pct(spark.firstPrice, 2) +
+          " to " +
+          pct(spark.lastPrice, 2)
         }
         role="img"
       >
@@ -68,75 +92,173 @@ export function Spark({ m, sample }: { m: Market; sample: boolean }) {
           strokeWidth="1.5"
           strokeLinejoin="round"
           strokeLinecap="round"
-          points={path}
+          points={spark.path}
         />
       </svg>
     </span>
   );
-}
+});
 
 export function Chart({
   series,
   comparison,
   range,
+  oddsFormat = "pct",
 }: {
   series: Point[];
   comparison?: Point[];
   range: Range;
+  oddsFormat?: OddsFormat;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
   const [width, setWidth] = useState(680);
   const [cursor, setCursor] = useState<number>();
+
   useEffect(() => {
+    const el = box.current;
+    if (!el) return;
     const observer = new ResizeObserver(([entry]) =>
-      setWidth(Math.max(200, entry.contentRect.width)),
+      setWidth(Math.max(200, Math.round(entry.contentRect.width))),
     );
-    observer.observe(box.current!);
+    observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const end = Math.max(series.at(-1)?.[0] ?? 0, comparison?.at(-1)?.[0] ?? 0);
-  const points = windowPoints(series, range, end);
-  const other = windowPoints(comparison ?? [], range, end);
-  if (points.length < 2)
+
+  const geometry = useMemo(() => {
+    const end = Math.max(series.at(-1)?.[0] ?? 0, comparison?.at(-1)?.[0] ?? 0);
+    const points = windowPoints(series, range, end);
+    const other = windowPoints(comparison ?? [], range, end);
+    if (points.length < 2) return null;
+
+    const last = points.at(-1)!;
+    const first = points[0];
+    const start = Math.min(first[0], other[0]?.[0] ?? end);
+    const labels = ticks([...points, ...other].map((p) => p[1]));
+    const height = width < 500 ? 216 : 256;
+    const w = width - 64;
+    const h = height - 44;
+    const timeSpan = Math.max(1, end - start);
+    const valSpan = Math.max(1e-6, labels.at(-1)! - labels[0]);
+    const x = (t: number) => 2 + ((t - start) / timeSpan) * (w - 2);
+    const y = (p: number) => 12 + (1 - (p - labels[0]) / valSpan) * h;
+    const buildLine = (data: Point[]) =>
+      data
+        .map(
+          ([t, p], i) =>
+            (i ? "L" : "M") + x(t).toFixed(2) + " " + y(p).toFixed(2),
+        )
+        .join("");
+    const line1 = buildLine(points);
+    const line2 = other.length > 1 ? buildLine(other) : "";
+    const area1 =
+      line1 +
+      "L" +
+      x(last[0]).toFixed(2) +
+      " " +
+      (h + 14) +
+      "H" +
+      x(first[0]).toFixed(2) +
+      "Z";
+
+    let hi = points[0];
+    let lo = points[0];
+    for (const pt of points) {
+      if (pt[1] > hi[1]) hi = pt;
+      if (pt[1] < lo[1]) lo = pt;
+    }
+
+    const intraday = end - start <= day * 1.1;
+    const labelCount = Math.min(
+      width < 500 ? 4 : range === 7 ? 8 : 7,
+      intraday ? 7 : Math.round((end - start) / day) + 1,
+    );
+    const xLabels = Array.from({ length: labelCount }, (_, i) => {
+      const t = start + (i * (end - start)) / Math.max(1, labelCount - 1);
+      return {
+        x: x(t),
+        text: intraday ? clock(t).slice(0, 5) : date(t),
+        anchor: (!i ? "start" : i === labelCount - 1 ? "end" : "middle") as
+          "start" | "middle" | "end",
+      };
+    });
+
+    return {
+      points,
+      other,
+      first,
+      last,
+      start,
+      end,
+      labels,
+      height,
+      w,
+      h,
+      x,
+      y,
+      line1,
+      line2,
+      area1,
+      hi,
+      lo,
+      xLabels,
+    };
+  }, [series, comparison, range, width]);
+
+  if (!geometry)
     return (
       <div ref={box} className="chart empty">
         Too few observations in this period
       </div>
     );
-  const last = points.at(-1)!;
-  const start = Math.min(points[0][0], other[0]?.[0] ?? end);
-  const labels = ticks([...points, ...other].map((p) => p[1]));
-  const height = width < 500 ? 208 : 240;
-  const w = width - 64,
-    h = height - 44;
-  const x = (t: number) => 2 + ((t - start) / (end - start)) * (w - 2);
-  const y = (p: number) =>
-    12 + (1 - (p - labels[0]) / (labels.at(-1)! - labels[0])) * h;
-  const line = (data: Point[]) =>
-    data
-      .map(
-        ([t, p], i) =>
-          (i ? "L" : "M") + x(t).toFixed(2) + " " + y(p).toFixed(2),
-      )
-      .join("");
-  const line1 = line(points);
+
+  const {
+    points,
+    other,
+    first,
+    last,
+    start,
+    end,
+    labels,
+    height,
+    w,
+    h,
+    x,
+    y,
+    line1,
+    line2,
+    area1,
+    hi,
+    lo,
+    xLabels,
+  } = geometry;
+
   const hovering = cursor !== undefined && points[cursor];
   const current = hovering || last;
-  const cx = x(current[0]),
-    cy = y(current[1]);
-  const closest = (rows: Point[], t: number) =>
-    rows.reduce((best, row) =>
-      Math.abs(row[0] - t) < Math.abs(best[0] - t) ? row : best,
-    );
-  const nearest = other.length ? closest(other, current[0]) : null;
+  const cx = x(current[0]);
+  const cy = y(current[1]);
+
+  const closest = (rows: Point[], t: number) => {
+    let bestIdx = 0;
+    let bestDist = Math.abs(rows[0][0] - t);
+    for (let i = 1; i < rows.length; i++) {
+      const dist = Math.abs(rows[i][0] - t);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  const nearestIdx = other.length ? closest(other, current[0]) : -1;
   const second =
-    nearest && Math.abs(nearest[0] - current[0]) <= 3600 ? nearest : null;
-  const intraday = end - start <= day * 1.1;
-  const labelCount = Math.min(
-    width < 500 ? 4 : range === 7 ? 8 : 7,
-    intraday ? 7 : Math.round((end - start) / day) + 1,
-  );
+    nearestIdx >= 0 && Math.abs(other[nearestIdx][0] - current[0]) <= 3600
+      ? other[nearestIdx]
+      : null;
+  const periodDiff = current[1] - first[1];
+  const showExtrema = !hovering && hi[1] - lo[1] >= 0.025;
+
   return (
     <div
       ref={box}
@@ -182,7 +304,7 @@ export function Chart({
       onPointerMove={(e) => {
         const left = e.currentTarget.getBoundingClientRect().left;
         const t = start + ((end - start) * (e.clientX - left - 2)) / (w - 2);
-        setCursor(points.indexOf(closest(points, t)));
+        setCursor(closest(points, t));
       }}
     >
       <svg width="100%" height={height} aria-hidden="true">
@@ -191,8 +313,8 @@ export function Chart({
         </title>
         <defs>
           <linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
-            <stop stopColor="var(--series)" stopOpacity=".33" />
-            <stop offset="1" stopColor="var(--series)" stopOpacity=".015" />
+            <stop stopColor="var(--series)" stopOpacity=".14" />
+            <stop offset="1" stopColor="var(--series)" stopOpacity=".005" />
           </linearGradient>
         </defs>
         {labels.map((v, i) => (
@@ -202,70 +324,69 @@ export function Chart({
               y1={y(v)}
               y2={y(v)}
               className="gridline"
-              strokeDasharray="3 4"
+              strokeDasharray="2 4"
             />
-            {Math.abs(y(v) - y(last[1])) > 19 && (
+            {Math.abs(y(v) - y(current[1])) > 19 && (
               <text x={width - 2} y={y(v) + 4} textAnchor="end">
                 {pct(v)}
               </text>
             )}
           </g>
         ))}
-        {Array.from({ length: labelCount }, (_, i) => {
-          const t = start + (i * (end - start)) / (labelCount - 1);
-          return (
-            <text
-              key={i}
-              x={x(t)}
-              y={height - 3}
-              textAnchor={
-                !i ? "start" : i === labelCount - 1 ? "end" : "middle"
-              }
-            >
-              {intraday ? clock(t).slice(0, 5) : date(t)}
-            </text>
-          );
-        })}
-        <path
-          d={
-            line1 +
-            "L" +
-            x(last[0]) +
-            " " +
-            (h + 14) +
-            "H" +
-            x(points[0][0]) +
-            "Z"
-          }
-          fill={"url(#" + id + ")"}
-        />
+        {xLabels.map((lbl, i) => (
+          <text key={i} x={lbl.x} y={height - 4} textAnchor={lbl.anchor}>
+            {lbl.text}
+          </text>
+        ))}
+        <path d={area1} fill={"url(#" + id + ")"} />
         <path d={line1} className="series" stroke="var(--series)" />
-        {other.length > 1 && (
-          <path d={line(other)} className="series" stroke="var(--compare)" />
+        {line2 && <path d={line2} className="series" stroke="var(--compare)" />}
+        {showExtrema && (
+          <g className="extrema">
+            <circle cx={x(hi[0])} cy={y(hi[1])} r="2.5" fill="var(--up)" />
+            <text
+              x={Math.min(w - 28, Math.max(24, x(hi[0])))}
+              y={Math.max(10, y(hi[1]) - 6)}
+              textAnchor="middle"
+              className="extrema-label"
+            >
+              H {pct(hi[1])}
+            </text>
+            <circle cx={x(lo[0])} cy={y(lo[1])} r="2.5" fill="var(--down)" />
+            <text
+              x={Math.min(w - 28, Math.max(24, x(lo[0])))}
+              y={Math.min(h + 18, y(lo[1]) + 13)}
+              textAnchor="middle"
+              className="extrema-label"
+            >
+              L {pct(lo[1])}
+            </text>
+          </g>
         )}
         <line
           x2={w + 8}
-          y1={y(last[1])}
-          y2={y(last[1])}
-          stroke="var(--series)"
-          strokeOpacity=".6"
-          strokeDasharray="4 4"
+          y1={y(current[1])}
+          y2={y(current[1])}
+          stroke={hovering ? "var(--secondary)" : "var(--series)"}
+          strokeOpacity=".55"
+          strokeDasharray="3 4"
         />
         <rect
-          fill="var(--tag)"
+          fill={hovering ? "var(--raised)" : "var(--tag)"}
+          stroke={hovering ? "var(--line)" : "none"}
           x={w + 8}
-          y={y(last[1]) - 11}
+          y={y(current[1]) - 11}
           width={56}
           height={22}
-          rx="5"
+          rx="4"
         />
         <text
           x={w + 36}
-          y={y(last[1]) + 4}
+          y={y(current[1]) + 4}
           textAnchor="middle"
-          className="end-label"
+          className={hovering ? "end-label hover-tag" : "end-label"}
         >
-          {pct(last[1])}
+          {formatOdds(current[1], oddsFormat)}
         </text>
         {hovering && (
           <line
@@ -274,13 +395,13 @@ export function Chart({
             y1={4}
             y2={h + 16}
             stroke="var(--muted)"
-            strokeDasharray="3 3"
+            strokeDasharray="2 3"
           />
         )}
         <circle
           cx={cx}
           cy={cy}
-          r="5"
+          r="4.5"
           stroke="var(--panel)"
           strokeWidth="2"
           fill="var(--series)"
@@ -289,7 +410,7 @@ export function Chart({
           <circle
             cx={x(second[0])}
             cy={y(second[1])}
-            r="5"
+            r="4.5"
             stroke="var(--panel)"
             strokeWidth="2"
             fill="var(--compare)"
@@ -302,20 +423,33 @@ export function Chart({
           style={{
             left: Math.max(
               0,
-              Math.min(width - 156, cx + (cx > w / 2 ? -160 : 12)),
+              Math.min(width - 172, cx + (cx > w / 2 ? -176 : 12)),
             ),
-            top: cy > 96 ? 12 : height - 100,
+            top: cy > 96 ? 12 : height - 108,
           }}
         >
-          {date(current[0])} · {clock(current[0]).slice(0, 5)} UTC
+          <span className="tooltip-time">
+            {date(current[0])} · {clock(current[0]).slice(0, 5)} UTC
+          </span>
           <b>
             <i />
-            {pct(current[1], 2)}
+            {formatOdds(current[1], oddsFormat)}
+            {oddsFormat !== "pct" && (
+              <span className="muted"> ({pct(current[1], 1)})</span>
+            )}
           </b>
-          {second && Math.abs(second[0] - current[0]) <= 3600 && (
+          <span
+            className={
+              "tooltip-delta " +
+              (periodDiff > 0 ? "up" : periodDiff < 0 ? "down" : "muted")
+            }
+          >
+            {delta(periodDiff)} vs start
+          </span>
+          {second && (
             <b>
               <i className="compare-dot" />
-              {pct(second[1], 2)}
+              {formatOdds(second[1], oddsFormat)}
             </b>
           )}
         </div>

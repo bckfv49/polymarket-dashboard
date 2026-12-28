@@ -1,12 +1,36 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Minus, Plus, RotateCcw } from "lucide-react";
-import { day, money, pct, rank, type Market } from "./market";
+import {
+  day,
+  formatOdds,
+  money,
+  pct,
+  rank,
+  velocity,
+  type Market,
+  type OddsFormat,
+} from "./market";
 import { Segments, Thumbnail } from "./ui";
 
 type Position = [number, number, number];
-type Props = { rows: Market[]; timestamp: number; open: (m: Market) => void };
+type Props = {
+  rows: Market[];
+  timestamp: number;
+  oddsFormat?: OddsFormat;
+  open: (m: Market) => void;
+};
 const home = { rotation: -0.68, tilt: 0.48, zoom: 1 };
 const steps = [0, 0.25, 0.5, 0.75, 1];
+const categoryPalette: Record<string, string> = {
+  Politics: "#1652f0",
+  Crypto: "#d98a2b",
+  Sports: "#2e86ab",
+  Tech: "#5c6bc0",
+  Economy: "#2e8b6e",
+  Culture: "#c95b63",
+  Other: "#8a96a8",
+};
+
 function axis(values: number[]) {
   const min = Math.log10(Math.min(...values)),
     max = Math.log10(Math.max(...values));
@@ -17,10 +41,33 @@ function axis(values: number[]) {
   };
 }
 
-export function Landscape({ rows, timestamp, open }: Props) {
+function dotColor(m: Market, mode: "probability" | "change" | "category") {
+  if (mode === "category") return categoryPalette[m.category] ?? "#8a94a6";
+  if (mode === "change") {
+    const ch = m.change24h ?? 0;
+    if (ch > 0.015) return "var(--up)";
+    if (ch < -0.015) return "var(--down)";
+    return "var(--muted)";
+  }
+  // Calibrated slate-to-cobalt scale legible on both light and dark canvases.
+  const p = m.probability;
+  return `hsl(${216 + p * 8} ${38 + p * 46}% ${66 - p * 22}%)`;
+}
+
+export function Landscape({
+  rows,
+  timestamp,
+  oddsFormat = "pct",
+  open,
+}: Props) {
   const [view, setView] = useState(home);
   const [selected, setSelected] = useState("");
-  const [metric, setMetric] = useState<"volume" | "conviction">("volume");
+  const [colorMode, setColorMode] = useState<
+    "probability" | "change" | "category"
+  >("probability");
+  const [metric, setMetric] = useState<"volume" | "conviction" | "velocity">(
+    "volume",
+  );
   const drag = useRef<{
     x: number;
     y: number;
@@ -28,13 +75,25 @@ export function Landscape({ rows, timestamp, open }: Props) {
     tilt: number;
     moving: boolean;
   } | null>(null);
-  const cloud = rows.filter(
-    (m) => m.end && m.end >= timestamp && m.volume > 0 && m.liquidity > 0,
+
+  const cloud = useMemo(
+    () =>
+      rows.filter(
+        (m) => m.end && m.end >= timestamp && m.volume > 0 && m.liquidity > 0,
+      ),
+    [rows, timestamp],
   );
   const days = (m: Market) => Math.ceil((m.end! - timestamp) / day);
   const maxDays = Math.max(1, ...cloud.map(days));
-  const x = axis(cloud.map((m) => m.volume)),
-    y = axis(cloud.map((m) => m.liquidity));
+  const x = useMemo(
+    () => (cloud.length ? axis(cloud.map((m) => m.volume)) : null),
+    [cloud],
+  );
+  const y = useMemo(
+    () => (cloud.length ? axis(cloud.map((m) => m.liquidity)) : null),
+    [cloud],
+  );
+
   const { rotation: r, tilt, zoom } = view;
   // Orthographic projection. Keep the labels horizontal as the plane rotates.
   function project([a, b, c]: Position) {
@@ -49,14 +108,34 @@ export function Landscape({ rows, timestamp, open }: Props) {
       depth,
     };
   }
-  const points = cloud
-    .map((m) => ({
-      m,
-      ...project([x.scale(m.volume), y.scale(m.liquidity), days(m) / maxDays]),
-    }))
-    .sort((a, b) => a.depth - b.depth);
-  const active = cloud.find((m) => m.id === selected) ?? cloud[0];
-  const leaders = rank(rows, metric, true).slice(0, 7);
+
+  const points =
+    x && y
+      ? cloud
+          .map((m) => {
+            const nx = x.scale(m.volume);
+            const ny = y.scale(m.liquidity);
+            const nz = days(m) / maxDays;
+            return {
+              m,
+              ...project([nx, ny, nz]),
+              floor: project([nx, ny, 0]),
+            };
+          })
+          .sort((a, b) => a.depth - b.depth)
+      : [];
+
+  const activePt =
+    points.find((p) => p.m.id === selected) ?? points.at(-1) ?? null;
+  const active = activePt?.m ?? null;
+
+  const leaders = useMemo(() => {
+    const ranked = rank(rows, metric, true);
+    if (metric === "velocity")
+      return ranked.filter((m) => velocity(m) !== null).slice(0, 7);
+    return ranked.slice(0, 7);
+  }, [rows, metric]);
+
   function line(a: Position, b: Position) {
     const p = project(a),
       q = project(b);
@@ -71,6 +150,16 @@ export function Landscape({ rows, timestamp, open }: Props) {
         <div className="movers-head">
           <h2>Market landscape</h2>
           <div className="tools">
+            <Segments<"probability" | "change" | "category">
+              label="Dot coloring"
+              items={[
+                ["probability", "Prob"],
+                ["change", "Move"],
+                ["category", "Sector"],
+              ]}
+              selected={colorMode}
+              select={setColorMode}
+            />
             <button
               className="icon"
               aria-label="Zoom out"
@@ -94,7 +183,7 @@ export function Landscape({ rows, timestamp, open }: Props) {
             </button>
           </div>
         </div>
-        {active ? (
+        {active && x && y ? (
           <>
             <svg
               viewBox="0 -24 740 508"
@@ -196,21 +285,27 @@ export function Landscape({ rows, timestamp, open }: Props) {
               <text {...project([-0.21, 0.5, 0])} textAnchor="middle">
                 Liquidity
               </text>
-              {points.map(({ m, x, y }) => (
+              {activePt && (
+                <line
+                  x1={activePt.x}
+                  y1={activePt.y}
+                  x2={activePt.floor.x}
+                  y2={activePt.floor.y}
+                  stroke="var(--series)"
+                  strokeOpacity="0.6"
+                  strokeDasharray="3 3"
+                />
+              )}
+              {points.map(({ m, x: px, y: py }) => (
                 <circle
                   key={m.id}
                   data-point={m.id}
-                  cx={x}
-                  cy={y}
-                  r={m === active ? 8 : 5}
+                  cx={px}
+                  cy={py}
+                  r={m === active ? 7.5 : 4.5}
                   stroke={m === active ? "var(--text)" : "var(--panel)"}
-                  fill={
-                    "hsl(" +
-                    (211 - 36 * m.probability) +
-                    " 90% " +
-                    (43 + 37 * m.probability) +
-                    "%)"
-                  }
+                  strokeWidth={m === active ? 2 : 1}
+                  fill={dotColor(m, colorMode)}
                   onPointerEnter={() => {
                     if (!drag.current) setSelected(m.id);
                   }}
@@ -222,15 +317,20 @@ export function Landscape({ rows, timestamp, open }: Props) {
               <span>
                 {active.question}
                 <small>
-                  {active.outcomes[0]} {pct(active.probability, 2)} · Vol{" "}
+                  {active.outcomes[0]}{" "}
+                  {formatOdds(active.probability, oddsFormat)} · Vol{" "}
                   {money(active.volume)} · Liq {money(active.liquidity)} ·{" "}
                   {days(active)}d
                 </small>
               </span>
             </button>
             <p>
-              Drag to rotate · Height shows days left · Brighter dots mean
-              higher probability
+              Drag to rotate · Height shows days left ·{" "}
+              {colorMode === "probability"
+                ? "Deeper blue indicates higher probability"
+                : colorMode === "change"
+                  ? "Green rose >1.5 pp, red fell >1.5 pp in 24h"
+                  : "Color grouped by market sector"}
             </p>
           </>
         ) : (
@@ -238,42 +338,66 @@ export function Landscape({ rows, timestamp, open }: Props) {
         )}
       </section>
       <section className="panel leaders">
-        <Segments<"volume" | "conviction">
+        <Segments<"volume" | "conviction" | "velocity">
           label="Ranking"
           items={[
             ["volume", "Volume leaders"],
             ["conviction", "Conviction"],
+            ["velocity", "Velocity"],
           ]}
           selected={metric}
           select={setMetric}
         />
         <p>
           {metric === "volume"
-            ? "Ranked by total volume"
-            : "Distance from 50% · Left favors the second outcome"}
+            ? "Ranked by total lifetime volume"
+            : metric === "conviction"
+              ? "Distance from 50% · Left favors the second outcome"
+              : "24h volume relative to 7-day daily average"}
         </p>
-        {leaders.map((m) => (
-          <button key={m.id} title={m.question} onClick={() => open(m)}>
-            <span>{m.question}</span>
-            <b>
-              {metric === "volume" ? money(m.volume) : pct(m.probability, 2)}
-            </b>
-            <div className={metric === "volume" ? "meter" : "meter diverging"}>
+        {leaders.map((m) => {
+          const vel = velocity(m) ?? 0;
+          const topVel = velocity(leaders[0]) ?? 1;
+          return (
+            <button key={m.id} title={m.question} onClick={() => open(m)}>
+              <span>{m.question}</span>
+              <b>
+                {metric === "volume"
+                  ? money(m.volume)
+                  : metric === "velocity"
+                    ? vel.toFixed(1) + "×"
+                    : pct(m.probability, 2)}
+              </b>
               <div
-                style={
-                  metric === "volume"
-                    ? { width: (m.volume / leaders[0].volume) * 100 + "%" }
-                    : {
-                        marginLeft: Math.min(50, m.probability * 100) + "%",
-                        width: Math.abs(m.probability - 0.5) * 100 + "%",
-                        background:
-                          m.probability < 0.5 ? "var(--down)" : "var(--series)",
-                      }
+                className={
+                  metric === "conviction" ? "meter diverging" : "meter"
                 }
-              />
-            </div>
-          </button>
-        ))}
+              >
+                <div
+                  style={
+                    metric === "volume"
+                      ? { width: (m.volume / leaders[0].volume) * 100 + "%" }
+                      : metric === "velocity"
+                        ? {
+                            width: Math.min(100, (vel / topVel) * 100) + "%",
+                          }
+                        : {
+                            marginLeft: Math.min(50, m.probability * 100) + "%",
+                            width: Math.abs(m.probability - 0.5) * 100 + "%",
+                            background:
+                              m.probability < 0.5
+                                ? "var(--down)"
+                                : "var(--series)",
+                          }
+                  }
+                />
+              </div>
+            </button>
+          );
+        })}
+        {!leaders.length && (
+          <p className="muted">No contracts with velocity data in this view</p>
+        )}
       </section>
     </div>
   );

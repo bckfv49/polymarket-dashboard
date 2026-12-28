@@ -1,6 +1,9 @@
 // Stateless, read-only adapter for hosts without Python. Same wire format as app.py.
 const gamma = "https://gamma-api.polymarket.com";
 const data = "https://data-api.polymarket.com/v2";
+const imageHost = "https://polymarket-upload.s3.us-east-2.amazonaws.com/";
+const walletRe = /^0x[0-9a-fA-F]{40}$/;
+const leaderboardPeriods = new Set(["DAY", "WEEK", "MONTH", "ALL"]);
 const categories = {
   Sports: ["sports", "esports"],
   Crypto: ["crypto", "bitcoin", "ethereum"],
@@ -23,6 +26,22 @@ function list(v) {
     }
   }
   return Array.isArray(v) ? v : [];
+}
+
+function safeIcon(v) {
+  const s = String(v || "");
+  return s.startsWith(imageHost) ? s : "";
+}
+function cleanWallet(v) {
+  const s = String(v || "").trim();
+  return walletRe.test(s) ? s.toLowerCase() : "";
+}
+function traderLabel(name, pseudonym, wallet) {
+  for (const candidate of [name, pseudonym]) {
+    const text = String(candidate || "").trim();
+    if (text && !text.toLowerCase().startsWith("0x")) return text.slice(0, 40);
+  }
+  return wallet ? wallet.slice(0, 6) + "…" + wallet.slice(-4) : "Anonymous";
 }
 
 export function summarize(raw, parent = raw?.events?.[0]) {
@@ -55,7 +74,6 @@ export function summarize(raw, parent = raw?.events?.[0]) {
     Object.keys(categories).find((name) =>
       categories[name].some((tag) => tags.has(tag)),
     ) ?? "Other";
-  const image = String(raw.icon || raw.image || "");
   const end = Date.parse(raw.endDate);
   return {
     id: String(raw.id),
@@ -63,11 +81,7 @@ export function summarize(raw, parent = raw?.events?.[0]) {
     outcomes,
     probability,
     category,
-    image: image.startsWith(
-      "https://polymarket-upload.s3.us-east-2.amazonaws.com/",
-    )
-      ? image
-      : "",
+    image: safeIcon(raw.icon || raw.image),
     event: parent?.slug ?? "",
     condition: raw.conditionId ?? "",
     rules: typeof raw.description === "string" ? raw.description : "",
@@ -75,9 +89,12 @@ export function summarize(raw, parent = raw?.events?.[0]) {
     end: Number.isFinite(end) ? Math.floor(end / 1000) : null,
     volume: num(raw.volumeNum ?? raw.volume) ?? 0,
     volume24h: num(raw.volume24hr) ?? 0,
+    volume7d: num(raw.volume1wk) ?? 0,
     liquidity: num(raw.liquidityNum ?? raw.liquidity) ?? 0,
+    change1h: num(raw.oneHourPriceChange),
     change24h: num(raw.oneDayPriceChange),
     change7d: num(raw.oneWeekPriceChange),
+    negRisk: Boolean(raw.negRisk),
     bid: num(raw.bestBid),
     ask: num(raw.bestAsk),
   };
@@ -238,18 +255,60 @@ async function detail(m, kind, signal) {
         .map((r) => [num(r?.price), num(r?.size)])
         .filter(([p, s]) => p > 0 && p <= 1 && s > 0)
         .sort((a, b) => sign * (a[0] - b[0]))
-        .slice(0, 10);
+        .slice(0, 20);
     return {
       bids: levels(b.bids, -1),
       asks: levels(b.asks, 1),
       timestamp: Math.floor(timestamp / 1000),
     };
   }
+  if (kind === "holders") {
+    const [holdersPayload, oiResult] = await Promise.all([
+      remote(
+        data + "/holders",
+        { conditionId: m.condition, limit: 10 },
+        signal,
+      ),
+      remote(data + "/oi", { conditionId: m.condition }, signal).catch(
+        () => null,
+      ),
+    ]);
+    if (!Array.isArray(holdersPayload?.data))
+      throw Error("Invalid holders response");
+    const yes = [];
+    const no = [];
+    for (const group of holdersPayload.data) {
+      for (const item of list(group?.holders)) {
+        const amount = num(item?.amount);
+        const wallet = cleanWallet(item?.proxy_wallet);
+        if (!(amount > 0) || !wallet) continue;
+        const entry = {
+          wallet,
+          name: traderLabel(item?.name, item?.pseudonym, wallet),
+          amount,
+          verified: Boolean(item?.verified),
+        };
+        if (item?.outcome_index === 1) no.push(entry);
+        else yes.push(entry);
+      }
+    }
+    let openInterest = null;
+    for (const entry of list(oiResult?.data)) {
+      const val = num(entry?.value);
+      if (val !== null) {
+        openInterest = val;
+        break;
+      }
+    }
+    yes.sort((a, b) => b.amount - a.amount);
+    no.sort((a, b) => b.amount - a.amount);
+    return { openInterest, yes: yes.slice(0, 10), no: no.slice(0, 10) };
+  }
   const payload = await remote(
     data + "/trades",
     {
       conditionId: m.condition,
-      limit: 30,
+      limit: 40,
     },
     signal,
   );
@@ -273,6 +332,114 @@ async function detail(m, kind, signal) {
     .sort((a, b) => b.timestamp - a.timestamp);
 }
 
+async function fetchFlow(minAmount, signal) {
+  const payload = await remote(
+    data + "/trades",
+    { limit: 60, filterType: "CASH", filterAmount: minAmount },
+    signal,
+  );
+  if (!Array.isArray(payload?.data)) throw Error("Invalid flow response");
+  return payload.data
+    .map((r) => {
+      const price = num(r?.price),
+        size = num(r?.size),
+        timestamp = num(r?.timestamp);
+      const title = String(r?.title || "").trim();
+      if (
+        price === null ||
+        price < 0 ||
+        price > 1 ||
+        !(size > 0) ||
+        !(timestamp > 0) ||
+        !title
+      )
+        return null;
+      const wallet = cleanWallet(r?.proxy_wallet);
+      return {
+        timestamp: Math.trunc(timestamp),
+        price,
+        size,
+        notional: Number((price * size).toFixed(2)),
+        side: String(r?.side || "BUY"),
+        outcome: String(r?.outcome || ""),
+        title,
+        slug: String(r?.slug || ""),
+        eventSlug: String(r?.event_slug || ""),
+        conditionId: String(r?.condition_id || ""),
+        icon: safeIcon(r?.icon),
+        wallet,
+        trader: traderLabel(r?.name, r?.pseudonym, wallet),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.timestamp - a.timestamp);
+}
+
+async function fetchLeaderboard(period, signal) {
+  const payload = await remote(
+    data + "/leaderboard",
+    { limit: 50, timePeriod: period },
+    signal,
+  );
+  if (!Array.isArray(payload?.data))
+    throw Error("Invalid leaderboard response");
+  return payload.data
+    .map((item, idx) => {
+      const wallet = cleanWallet(item?.user_id);
+      const pnl = num(item?.pnl);
+      const volume = num(item?.volume);
+      if (!wallet || pnl === null || volume === null) return null;
+      const rankNum = num(item?.rank);
+      return {
+        rank: rankNum ? Math.trunc(rankNum) : idx + 1,
+        wallet,
+        name: traderLabel(item?.user_name, null, wallet),
+        pnl,
+        volume,
+        roi: volume > 0 ? Number((pnl / volume).toFixed(4)) : null,
+        verified: Boolean(item?.verified),
+        xUsername: String(item?.x_username || "")
+          .trim()
+          .slice(0, 32),
+      };
+    })
+    .filter(Boolean);
+}
+
+async function fetchWalletPositions(address, signal) {
+  const payload = await remote(
+    data + "/positions",
+    { user: address, limit: 50 },
+    signal,
+  );
+  if (!Array.isArray(payload?.data)) throw Error("Invalid positions response");
+  return payload.data
+    .map((item) => {
+      const size = num(item?.current_size);
+      const value = num(item?.current_value);
+      const title = String(item?.title || "").trim();
+      if (!(size > 0) || value === null || !title) return null;
+      return {
+        title,
+        outcome: String(item?.outcome || ""),
+        eventSlug: String(item?.event_slug || ""),
+        conditionId: String(item?.condition_id || ""),
+        icon: safeIcon(item?.icon),
+        size,
+        avgPrice: num(item?.avg_price) ?? 0,
+        currentPrice: num(item?.current_price) ?? 0,
+        cost: num(item?.total_cost_usdc) ?? num(item?.entry_cost_usdc) ?? 0,
+        value,
+        pnl: num(item?.unrealized_pnl) ?? 0,
+        pnlPct: num(item?.percent_pnl) ?? 0,
+        realizedPnl: num(item?.realized_pnl) ?? 0,
+        endDate: String(item?.end_date || ""),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.value - a.value);
+}
+
 export async function api(url, source, signal) {
   const sample = typeof source === "function" ? source : () => source;
   const path = url.pathname.slice("/api/markets".length);
@@ -293,7 +460,38 @@ export async function api(url, source, signal) {
       if (!q || q.length < 2 || q.length > 80) return fail(422);
       return json(await cached("q:" + q, 90, () => search(q, signal)));
     }
-    const match = path.match(/^\/(\d{1,20})(?:\/(history|book|trades))?$/);
+    if (path === "/flow") {
+      const rawMin = url.searchParams.get("min");
+      const minAmount = rawMin === null ? 1000 : num(rawMin);
+      if (minAmount === null || minAmount < 100 || minAmount > 1000000)
+        return fail(422);
+      const rounded = Math.trunc(minAmount);
+      return json(
+        await cached("flow:" + rounded, 15, () => fetchFlow(rounded, signal)),
+      );
+    }
+    if (path === "/leaderboard") {
+      const period = (url.searchParams.get("period") || "WEEK").toUpperCase();
+      if (!leaderboardPeriods.has(period)) return fail(422);
+      return json(
+        await cached("lb:" + period, 120, () =>
+          fetchLeaderboard(period, signal),
+        ),
+        60,
+      );
+    }
+    const walletMatch = path.match(/^\/wallet\/(0x[0-9a-fA-F]{40})$/);
+    if (walletMatch) {
+      const address = walletMatch[1].toLowerCase();
+      return json(
+        await cached("wallet:" + address, 30, () =>
+          fetchWalletPositions(address, signal),
+        ),
+      );
+    }
+    const match = path.match(
+      /^\/(\d{1,20})(?:\/(history|book|trades|holders))?$/,
+    );
     if (!match) return fail(404);
     const [, id, kind] = match;
     if (demo && kind === "history")
@@ -303,7 +501,7 @@ export async function api(url, source, signal) {
     if (!kind) return json(market);
     if (
       (kind === "book" && !market.token) ||
-      (kind === "trades" && !market.condition)
+      ((kind === "trades" || kind === "holders") && !market.condition)
     )
       return fail(404);
     const mode =
@@ -313,7 +511,7 @@ export async function api(url, source, signal) {
     return json(
       await cached(
         id + ":" + mode,
-        { history: 300, intraday: 60, book: 10, trades: 15 }[mode],
+        { history: 300, intraday: 60, book: 10, trades: 15, holders: 60 }[mode],
         () => detail(market, mode, signal),
       ),
       mode === "history" ? 60 : 0,
