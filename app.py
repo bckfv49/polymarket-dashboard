@@ -53,14 +53,53 @@ def search(q: Annotated[str, Query(min_length=2, max_length=80)]):
         raise HTTPException(502, "Search unavailable") from exc
 
 
+@app.get("/api/markets/profiles/search")
+def profiles_search(q: Annotated[str, Query(min_length=2, max_length=60)]):
+    term = q.strip()
+    if len(term) < 2:
+        raise HTTPException(422, "Enter at least two characters")
+    return read("profiles", term.lower(), lambda client, _k: api.search_profiles(client, term))
+
+
 @app.get("/api/markets/flow")
 def flow(min: Annotated[int, Query(ge=100, le=1_000_000)] = 1000):
     return read("flow", min, api.fetch_flow)
 
 
 @app.get("/api/markets/leaderboard")
-def leaderboard(period: Annotated[str, Query(pattern=r"^(DAY|WEEK|MONTH|ALL)$")] = "WEEK"):
-    return read("leaderboard", period, api.fetch_leaderboard)
+def leaderboard(
+    period: Annotated[str, Query(pattern=r"^(DAY|WEEK|MONTH|ALL)$")] = "WEEK",
+    category: Annotated[
+        str,
+        Query(pattern=r"^(OVERALL|POLITICS|SPORTS|CRYPTO|CULTURE|ECONOMICS|TECH|FINANCE|WEATHER)$"),
+    ] = "OVERALL",
+    sort_by: Annotated[str, Query(pattern=r"^(PNL|VOLUME)$")] = "PNL",
+):
+    return read(
+        "leaderboard",
+        (period, category, sort_by),
+        lambda client, _k: api.fetch_leaderboard(client, period, category, sort_by),
+    )
+
+
+@app.get("/api/markets/winners")
+def winners(
+    period: Annotated[str, Query(pattern=r"^(DAY|WEEK|MONTH|ALL)$")] = "WEEK",
+    category: Annotated[
+        str,
+        Query(pattern=r"^(OVERALL|POLITICS|SPORTS|CRYPTO|CULTURE|ECONOMICS|TECH|FINANCE|WEATHER)$"),
+    ] = "OVERALL",
+):
+    return read(
+        "winners",
+        (period, category),
+        lambda client, _k: api.fetch_biggest_winners(client, period, category),
+    )
+
+
+@app.get("/api/markets/wallet/{address}/profile")
+def wallet_profile(address: WalletAddress):
+    return read("profile", address.lower(), api.fetch_wallet_profile)
 
 
 @app.get("/api/markets/wallet/{address}")

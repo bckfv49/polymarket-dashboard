@@ -1,9 +1,30 @@
 // Stateless, read-only adapter for hosts without Python. Same wire format as app.py.
 const gamma = "https://gamma-api.polymarket.com";
 const data = "https://data-api.polymarket.com/v2";
+const polygonRpcs = [
+  "https://polygon-bor-rpc.publicnode.com",
+  "https://polygon.drpc.org",
+];
+const cashTokens = [
+  "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb",
+  "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",
+  "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+];
 const imageHost = "https://polymarket-upload.s3.us-east-2.amazonaws.com/";
 const walletRe = /^0x[0-9a-fA-F]{40}$/;
 const leaderboardPeriods = new Set(["DAY", "WEEK", "MONTH", "ALL"]);
+const leaderboardCategories = new Set([
+  "OVERALL",
+  "POLITICS",
+  "SPORTS",
+  "CRYPTO",
+  "CULTURE",
+  "ECONOMICS",
+  "TECH",
+  "FINANCE",
+  "WEATHER",
+]);
+const leaderboardSorts = new Set(["PNL", "VOLUME"]);
 const categories = {
   Sports: ["sports", "esports"],
   Crypto: ["crypto", "bitcoin", "ethereum"],
@@ -266,7 +287,7 @@ async function detail(m, kind, signal) {
     const [holdersPayload, oiResult] = await Promise.all([
       remote(
         data + "/holders",
-        { conditionId: m.condition, limit: 10 },
+        { conditionId: m.condition, limit: 10, include_pnl: "true" },
         signal,
       ),
       remote(data + "/oi", { conditionId: m.condition }, signal).catch(
@@ -287,6 +308,11 @@ async function detail(m, kind, signal) {
           name: traderLabel(item?.name, item?.pseudonym, wallet),
           amount,
           verified: Boolean(item?.verified),
+          avgPrice: num(item?.avg_price),
+          entryCost: num(item?.entry_cost_usdc),
+          currentValue: num(item?.current_value),
+          unrealizedPnl: num(item?.unrealized_pnl),
+          totalPnl: num(item?.total_pnl),
         };
         if (item?.outcome_index === 1) no.push(entry);
         else yes.push(entry);
@@ -375,12 +401,10 @@ async function fetchFlow(minAmount, signal) {
     .sort((a, b) => b.timestamp - a.timestamp);
 }
 
-async function fetchLeaderboard(period, signal) {
-  const payload = await remote(
-    data + "/leaderboard",
-    { limit: 50, timePeriod: period },
-    signal,
-  );
+async function fetchLeaderboard(period, category, sortBy, signal) {
+  const params = { limit: 50, time_period: period, sort_by: sortBy };
+  if (category && category !== "OVERALL") params.category = category;
+  const payload = await remote(data + "/leaderboard", params, signal);
   if (!Array.isArray(payload?.data))
     throw Error("Invalid leaderboard response");
   return payload.data
@@ -406,38 +430,379 @@ async function fetchLeaderboard(period, signal) {
     .filter(Boolean);
 }
 
-async function fetchWalletPositions(address, signal) {
+async function fetchBiggestWinners(period, category, signal) {
+  const params = { limit: 30, time_period: period };
+  if (category && category !== "OVERALL") params.category = category;
+  const payload = await remote(data + "/biggest-winners", params, signal);
+  if (!Array.isArray(payload?.data)) throw Error("Invalid winners response");
+  return payload.data
+    .map((item, idx) => {
+      const wallet = cleanWallet(item?.user_id);
+      const pnl = num(item?.pnl);
+      const initialValue = num(item?.initial_value) ?? 0;
+      const finalValue = num(item?.final_value) ?? 0;
+      if (!wallet || pnl === null) return null;
+      const rankNum = num(item?.win_rank);
+      return {
+        rank: rankNum ? Math.trunc(rankNum) : idx + 1,
+        wallet,
+        name: traderLabel(item?.user_name, null, wallet),
+        eventTitle: String(item?.event_title || "").trim(),
+        eventSlug: String(item?.event_slug || "").trim(),
+        pnl,
+        initialValue,
+        finalValue,
+        multiple:
+          initialValue > 0
+            ? Number((finalValue / initialValue).toFixed(2))
+            : null,
+        resolvedAt: Math.trunc(num(item?.resolved_at) ?? 0),
+      };
+    })
+    .filter(Boolean);
+}
+
+async function searchProfiles(q, signal) {
   const payload = await remote(
-    data + "/positions",
-    { user: address, limit: 50 },
+    gamma + "/public-search",
+    { q, search_profiles: "true", limit_per_type: 15 },
     signal,
   );
+  const rows = [];
+  const seen = new Set();
+  for (const item of list(payload?.profiles)) {
+    const wallet = cleanWallet(item?.proxyWallet);
+    if (!wallet || seen.has(wallet)) continue;
+    seen.add(wallet);
+    rows.push({
+      wallet,
+      name: traderLabel(item?.name, item?.pseudonym, wallet),
+      pseudonym: String(item?.pseudonym || "")
+        .trim()
+        .slice(0, 48),
+      bio: String(item?.bio || "")
+        .trim()
+        .slice(0, 140),
+      verified: Boolean(item?.verifiedBadge),
+    });
+  }
+  return rows;
+}
+
+function normalizePositions(payload, closed = false) {
   if (!Array.isArray(payload?.data)) throw Error("Invalid positions response");
-  return payload.data
+  const rows = payload.data
     .map((item) => {
-      const size = num(item?.current_size);
-      const value = num(item?.current_value);
       const title = String(item?.title || "").trim();
-      if (!(size > 0) || value === null || !title) return null;
+      if (!title) return null;
+      const size = num(closed ? item?.total_size : item?.current_size);
+      const value = num(item?.current_value);
+      if (!closed && (!(size > 0) || value === null)) return null;
+      const unrealized = num(item?.unrealized_pnl) ?? 0;
+      const realized = num(item?.realized_pnl) ?? 0;
+      const totalPnl = num(item?.total_pnl);
+      const cost =
+        num(item?.total_cost_usdc) ?? num(item?.entry_cost_usdc) ?? 0;
+      const pnl = closed ? (totalPnl ?? realized) : unrealized;
+      let pnlPct =
+        num(closed ? item?.percent_realized_pnl : item?.percent_pnl) ?? 0;
+      if (closed && pnlPct === 0 && cost > 0) {
+        pnlPct = Number(((pnl / cost) * 100).toFixed(1));
+      }
       return {
         title,
         outcome: String(item?.outcome || ""),
         eventSlug: String(item?.event_slug || ""),
         conditionId: String(item?.condition_id || ""),
         icon: safeIcon(item?.icon),
-        size,
+        size: size ?? 0,
         avgPrice: num(item?.avg_price) ?? 0,
         currentPrice: num(item?.current_price) ?? 0,
-        cost: num(item?.total_cost_usdc) ?? num(item?.entry_cost_usdc) ?? 0,
-        value,
-        pnl: num(item?.unrealized_pnl) ?? 0,
-        pnlPct: num(item?.percent_pnl) ?? 0,
-        realizedPnl: num(item?.realized_pnl) ?? 0,
+        cost,
+        value: value ?? 0,
+        pnl,
+        pnlPct,
+        realizedPnl: realized,
         endDate: String(item?.end_date || ""),
+        firstEntryAt: Math.trunc(num(item?.first_entry_at) ?? 0),
+        lastEventAt: Math.trunc(num(item?.last_event_at) ?? 0),
+      };
+    })
+    .filter(Boolean);
+  return closed
+    ? rows.sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl))
+    : rows.sort((a, b) => b.value - a.value);
+}
+
+async function fetchWalletPositions(address, signal) {
+  const payload = await remote(
+    data + "/positions",
+    { user: address, limit: 50 },
+    signal,
+  );
+  return normalizePositions(payload, false);
+}
+
+async function fetchPolygonCash(address, signal) {
+  const callData = "0x70a08231" + address.slice(2).padStart(64, "0");
+  const batch = cashTokens.map((to, i) => ({
+    jsonrpc: "2.0",
+    id: i + 1,
+    method: "eth_call",
+    params: [{ to, data: callData }, "latest"],
+  }));
+  for (const rpc of polygonRpcs) {
+    try {
+      const timeout = AbortSignal.timeout(6000);
+      const res = await fetch(rpc, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(batch),
+        signal:
+          signal && AbortSignal.any
+            ? AbortSignal.any([signal, timeout])
+            : timeout,
+      });
+      if (!res.ok) continue;
+      const items = await res.json();
+      if (!Array.isArray(items)) continue;
+      const byId = new Map(items.map((x) => [x?.id, x?.result]));
+      const vals = [1, 2, 3].map((id) => {
+        const raw = byId.get(id);
+        return typeof raw === "string" && raw.startsWith("0x") && raw.length > 2
+          ? Number(BigInt(raw)) / 1e6
+          : 0;
+      });
+      return {
+        pusd: Number(vals[0].toFixed(2)),
+        usdce: Number(vals[1].toFixed(2)),
+        usdc: Number(vals[2].toFixed(2)),
+        totalCash: Number((vals[0] + vals[1] + vals[2]).toFixed(2)),
+      };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+async function fetchCashflows(address, signal) {
+  const events = [];
+  let cursor = null;
+  let truncated = false;
+  for (let page = 0; page < 3; page++) {
+    const params = {
+      user: address,
+      type: "DEPOSIT,WITHDRAWAL",
+      exclude_deposits_withdrawals: "false",
+      limit: 1000,
+    };
+    if (cursor) params.cursor = cursor;
+    const body = await remote(data + "/activity", params, signal);
+    for (const row of list(body?.data)) {
+      const type = String(row?.type || "");
+      const amount = num(row?.usdc_size) ?? num(row?.size);
+      const timestamp = num(row?.timestamp);
+      if (
+        (type === "DEPOSIT" || type === "WITHDRAWAL") &&
+        amount > 0 &&
+        timestamp > 0
+      ) {
+        events.push({
+          timestamp: Math.trunc(timestamp),
+          type,
+          amount: Number(amount.toFixed(2)),
+          txHash: String(row?.transaction_hash || ""),
+        });
+      }
+    }
+    const pag = body?.pagination;
+    if (pag?.has_more && pag?.next_cursor) {
+      if (page === 2) truncated = true;
+      cursor = String(pag.next_cursor);
+    } else {
+      break;
+    }
+  }
+  events.sort((a, b) => b.timestamp - a.timestamp);
+  return { events, truncated };
+}
+
+async function fetchWalletProfile(address, signal) {
+  const [
+    pubRes,
+    statsRes,
+    pnlRes,
+    openRes,
+    closedRes,
+    redeemRes,
+    cfRes,
+    balances,
+  ] = await Promise.all([
+    remote(gamma + "/public-profile", { address }, signal).catch(() => ({})),
+    remote(data + "/user-stats", { user: address }, signal).catch(() => ({})),
+    remote(
+      data + "/user-pnl",
+      { user: address, interval: "all", fidelity: "1d" },
+      signal,
+    ).catch(() => ({})),
+    remote(
+      data + "/positions",
+      { user: address, status: "OPEN", limit: 100 },
+      signal,
+    ).catch(() => ({ data: [] })),
+    remote(
+      data + "/positions",
+      {
+        user: address,
+        status: "CLOSED",
+        sort_by: "TIMESTAMP",
+        sort_direction: "DESC",
+        limit: 100,
+      },
+      signal,
+    ).catch(() => ({ data: [] })),
+    remote(
+      data + "/positions",
+      {
+        user: address,
+        status: "REDEEMABLE",
+        sort_by: "TIMESTAMP",
+        sort_direction: "DESC",
+        limit: 100,
+      },
+      signal,
+    ).catch(() => ({ data: [] })),
+    fetchCashflows(address, signal).catch(() => ({
+      events: [],
+      truncated: false,
+    })),
+    fetchPolygonCash(address, signal).catch(() => null),
+  ]);
+
+  const pub = pubRes && typeof pubRes === "object" ? pubRes : {};
+  const st =
+    statsRes?.data && typeof statsRes.data === "object" ? statsRes.data : {};
+  const allPnl =
+    st.all_time_pnl && typeof st.all_time_pnl === "object"
+      ? st.all_time_pnl
+      : {};
+
+  const equityCurve = list(pnlRes?.data?.points)
+    .map((pt) => {
+      const ts = num(pt?.timestamp);
+      const econ = num(pt?.economic_pnl);
+      if (!(ts > 0) || econ === null) return null;
+      return {
+        timestamp: Math.trunc(ts),
+        economicPnl: Number(econ.toFixed(2)),
+        realizedPnl: Number((num(pt?.realized_pnl) ?? 0).toFixed(2)),
+        unrealizedPnl: Number((num(pt?.unrealized_pnl) ?? 0).toFixed(2)),
+        feesPaid: Number((num(pt?.fees_paid) ?? 0).toFixed(2)),
+        walletIncome: Number((num(pt?.wallet_income) ?? 0).toFixed(2)),
+        volumeUsdc: Number((num(pt?.volume_usdc) ?? 0).toFixed(2)),
       };
     })
     .filter(Boolean)
-    .sort((a, b) => b.value - a.value);
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  const cashflows = cfRes.events;
+  const deps = cashflows.filter((e) => e.type === "DEPOSIT");
+  const wds = cashflows.filter((e) => e.type === "WITHDRAWAL");
+  const totalDeposited = Number(
+    deps.reduce((acc, e) => acc + e.amount, 0).toFixed(2),
+  );
+  const totalWithdrawn = Number(
+    wds.reduce((acc, e) => acc + e.amount, 0).toFixed(2),
+  );
+  const netDeposited = Number((totalDeposited - totalWithdrawn).toFixed(2));
+
+  let openPositions = [];
+  try {
+    openPositions = normalizePositions(openRes, false);
+  } catch {
+    openPositions = [];
+  }
+  const mergedClosed = new Map();
+  for (const batch of [closedRes, redeemRes]) {
+    try {
+      for (const item of normalizePositions(batch, true)) {
+        const key = `${item.conditionId}:${item.outcome}`;
+        if (!mergedClosed.has(key)) mergedClosed.set(key, item);
+      }
+    } catch {
+      /* Ignore malformed batch */
+    }
+  }
+  const closedPositions = [...mergedClosed.values()]
+    .sort(
+      (a, b) =>
+        b.lastEventAt - a.lastEventAt || Math.abs(b.pnl) - Math.abs(a.pnl),
+    )
+    .slice(0, 150);
+
+  const createdSec = Date.parse(pub.createdAt);
+  const joinDate =
+    Math.trunc(num(st.join_date) ?? 0) ||
+    (Number.isFinite(createdSec) ? Math.floor(createdSec / 1000) : null);
+
+  return {
+    wallet: address,
+    name: traderLabel(pub.name, pub.pseudonym, address),
+    pseudonym: String(pub.pseudonym || "")
+      .trim()
+      .slice(0, 48),
+    bio: String(pub.bio || "")
+      .trim()
+      .slice(0, 220),
+    verified: Boolean(pub.verifiedBadge),
+    xUsername: String(pub.xUsername || "")
+      .trim()
+      .slice(0, 32),
+    takerTierName: String(pub.takerTierName || "")
+      .trim()
+      .slice(0, 24),
+    joinDate,
+    views: Math.trunc(num(st.views) ?? 0),
+    marketsTraded: Math.trunc(num(st.trades) ?? 0),
+    biggestWin: Number((num(st.biggest_win) ?? 0).toFixed(2)),
+    attribution: {
+      economicPnl: Number((num(allPnl.economic_pnl) ?? 0).toFixed(2)),
+      realizedPnl: Number((num(allPnl.realized_pnl) ?? 0).toFixed(2)),
+      unrealizedPnl: Number((num(allPnl.unrealized_pnl) ?? 0).toFixed(2)),
+      tradePnl: Number((num(allPnl.trade_pnl) ?? 0).toFixed(2)),
+      feesPaid: Number((num(allPnl.fees_paid) ?? 0).toFixed(2)),
+      makerRebate: Number((num(allPnl.maker_rebate) ?? 0).toFixed(2)),
+      takerRebate: Number((num(allPnl.taker_rebate) ?? 0).toFixed(2)),
+      rewardIncome: Number((num(allPnl.reward_income) ?? 0).toFixed(2)),
+      yieldIncome: Number((num(allPnl.yield_income) ?? 0).toFixed(2)),
+      referralIncome: Number((num(allPnl.referral_income) ?? 0).toFixed(2)),
+      walletIncome: Number((num(allPnl.wallet_income) ?? 0).toFixed(2)),
+      volumeUsdc: Number((num(allPnl.volume_usdc) ?? 0).toFixed(2)),
+      tradeCount: Math.trunc(num(allPnl.trade_count) ?? 0),
+    },
+    balances,
+    cashflowSummary: {
+      totalDeposited,
+      totalWithdrawn,
+      netDeposited,
+      depositCount: deps.length,
+      withdrawalCount: wds.length,
+      firstDepositAt: deps.length ? deps[deps.length - 1].timestamp : null,
+      lastDepositAt: deps.length ? deps[0].timestamp : null,
+      largestDeposit: deps.reduce((m, e) => Math.max(m, e.amount), 0),
+      largestWithdrawal: wds.reduce((m, e) => Math.max(m, e.amount), 0),
+      avgDeposit: deps.length
+        ? Number((totalDeposited / deps.length).toFixed(2))
+        : 0,
+      houseMoney: deps.length > 0 && netDeposited < 0,
+      truncated: cfRes.truncated,
+    },
+    cashflows,
+    equityCurve,
+    openPositions,
+    closedPositions,
+  };
 }
 
 export async function api(url, source, signal) {
@@ -460,6 +825,15 @@ export async function api(url, source, signal) {
       if (!q || q.length < 2 || q.length > 80) return fail(422);
       return json(await cached("q:" + q, 90, () => search(q, signal)));
     }
+    if (path === "/profiles/search") {
+      const q = url.searchParams.get("q")?.trim();
+      if (!q || q.length < 2 || q.length > 60) return fail(422);
+      return json(
+        await cached("ps:" + q.toLowerCase(), 60, () =>
+          searchProfiles(q, signal),
+        ),
+      );
+    }
     if (path === "/flow") {
       const rawMin = url.searchParams.get("min");
       const minAmount = rawMin === null ? 1000 : num(rawMin);
@@ -472,12 +846,47 @@ export async function api(url, source, signal) {
     }
     if (path === "/leaderboard") {
       const period = (url.searchParams.get("period") || "WEEK").toUpperCase();
-      if (!leaderboardPeriods.has(period)) return fail(422);
+      const category = (
+        url.searchParams.get("category") || "OVERALL"
+      ).toUpperCase();
+      const sortBy = (url.searchParams.get("sort_by") || "PNL").toUpperCase();
+      if (
+        !leaderboardPeriods.has(period) ||
+        !leaderboardCategories.has(category) ||
+        !leaderboardSorts.has(sortBy)
+      )
+        return fail(422);
       return json(
-        await cached("lb:" + period, 120, () =>
-          fetchLeaderboard(period, signal),
+        await cached(`lb:${period}:${category}:${sortBy}`, 120, () =>
+          fetchLeaderboard(period, category, sortBy, signal),
         ),
         60,
+      );
+    }
+    if (path === "/winners") {
+      const period = (url.searchParams.get("period") || "WEEK").toUpperCase();
+      const category = (
+        url.searchParams.get("category") || "OVERALL"
+      ).toUpperCase();
+      if (
+        !leaderboardPeriods.has(period) ||
+        !leaderboardCategories.has(category)
+      )
+        return fail(422);
+      return json(
+        await cached(`win:${period}:${category}`, 120, () =>
+          fetchBiggestWinners(period, category, signal),
+        ),
+        60,
+      );
+    }
+    const profileMatch = path.match(/^\/wallet\/(0x[0-9a-fA-F]{40})\/profile$/);
+    if (profileMatch) {
+      const address = profileMatch[1].toLowerCase();
+      return json(
+        await cached("profile:" + address, 45, () =>
+          fetchWalletProfile(address, signal),
+        ),
       );
     }
     const walletMatch = path.match(/^\/wallet\/(0x[0-9a-fA-F]{40})$/);

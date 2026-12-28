@@ -11,12 +11,15 @@ import {
   Star,
   Sun,
   Trophy,
+  UserSearch,
   Wallet,
 } from "lucide-react";
+import { useProfileSearch } from "./api";
 import {
   formatOdds,
   matches,
   money,
+  shortWallet,
   type Market,
   type OddsFormat,
   type ScreenerPreset,
@@ -68,6 +71,10 @@ export function CommandPalette({
 }: PaletteProps) {
   const [term, setTerm] = useState("");
   const [cursor, setCursor] = useState(0);
+  const profileHits = useProfileSearch(
+    term,
+    !sample && term.trim().length >= 3,
+  );
 
   const items = useMemo<CommandItem[]>(() => {
     const q = term.trim();
@@ -77,14 +84,30 @@ export function CommandPalette({
       list.push({
         id: "wallet:" + q,
         group: "Wallet",
-        label: "Inspect wallet " + q.slice(0, 8) + "…" + q.slice(-4),
-        meta: "Live positions & PnL",
+        label: "Inspect wallet " + shortWallet(q),
+        meta: "Dossier & deposits",
         icon: <Wallet size={16} />,
         run: () => {
           close();
           onInspectWallet(q.toLowerCase());
         },
       });
+    }
+
+    if (!sample && profileHits.data?.length) {
+      for (const hit of profileHits.data.slice(0, 4)) {
+        list.push({
+          id: "trader:" + hit.wallet,
+          group: "Traders",
+          label: hit.name,
+          meta: shortWallet(hit.wallet),
+          icon: <UserSearch size={16} />,
+          run: () => {
+            close();
+            onInspectWallet(hit.wallet);
+          },
+        });
+      }
     }
 
     const matchedMarkets = (q ? markets.filter((m) => matches(m, q)) : markets)
@@ -242,6 +265,7 @@ export function CommandPalette({
     oddsFormat,
     light,
     sample,
+    profileHits.data,
     close,
     onInspectWallet,
     onOpenMarket,
@@ -265,7 +289,7 @@ export function CommandPalette({
           <Search />
           <input
             type="search"
-            placeholder="Jump to market, command, or paste 0x wallet…"
+            placeholder="Jump to market, trader name, command, or 0x wallet…"
             aria-label="Command palette search"
             value={term}
             onChange={(e) => setTerm(e.target.value)}

@@ -12,11 +12,31 @@ from urllib.parse import urlparse
 import httpx
 
 GAMMA_API = "https://gamma-api.polymarket.com/markets"
+GAMMA_ROOT = "https://gamma-api.polymarket.com"
 DATA_API = "https://data-api.polymarket.com/v2"
 HISTORY_API = f"{DATA_API}/prices-history"
+POLYGON_RPCS = (
+    "https://polygon-bor-rpc.publicnode.com",
+    "https://polygon.drpc.org",
+)
+PUSD_TOKEN = "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb"
+USDCE_TOKEN = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
+USDC_TOKEN = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"
 IMAGE_HOST = "polymarket-upload.s3.us-east-2.amazonaws.com"
 WALLET_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 LEADERBOARD_PERIODS = {"DAY", "WEEK", "MONTH", "ALL"}
+LEADERBOARD_CATEGORIES = {
+    "OVERALL",
+    "POLITICS",
+    "SPORTS",
+    "CRYPTO",
+    "CULTURE",
+    "ECONOMICS",
+    "TECH",
+    "FINANCE",
+    "WEATHER",
+}
+LEADERBOARD_SORTS = {"PNL", "VOLUME"}
 PAGE_SIZE = 100
 # The most heavily traded markets of all time often have almost no activity today.
 # Merge both rankings to keep the overview useful on busy sports days, too.
@@ -307,8 +327,11 @@ def fetch_flow(client: httpx.Client, min_amount: int = 1000) -> list[dict]:
 
 
 def fetch_holders(client: httpx.Client, condition: str) -> dict:
-    """Top holders split by outcome alongside open interest for a condition."""
-    holders_res = client.get(f"{DATA_API}/holders", params={"conditionId": condition, "limit": 10})
+    """Top holders split by outcome with cost basis, PnL and open interest."""
+    holders_res = client.get(
+        f"{DATA_API}/holders",
+        params={"conditionId": condition, "limit": 10, "include_pnl": "true"},
+    )
     holders_res.raise_for_status()
     payload = holders_res.json()
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
@@ -331,6 +354,11 @@ def fetch_holders(client: httpx.Client, condition: str) -> dict:
                 "name": trader_label(item.get("name"), item.get("pseudonym"), wallet),
                 "amount": amount,
                 "verified": bool(item.get("verified")),
+                "avgPrice": number(item.get("avg_price")),
+                "entryCost": number(item.get("entry_cost_usdc")),
+                "currentValue": number(item.get("current_value")),
+                "unrealizedPnl": number(item.get("unrealized_pnl")),
+                "totalPnl": number(item.get("total_pnl")),
             }
             if item.get("outcome_index") == 1:
                 no.append(entry)
@@ -355,13 +383,26 @@ def fetch_holders(client: httpx.Client, condition: str) -> dict:
     return {"openInterest": open_interest, "yes": yes[:10], "no": no[:10]}
 
 
-def fetch_leaderboard(client: httpx.Client, period: str = "WEEK") -> list[dict]:
+def fetch_leaderboard(
+    client: httpx.Client,
+    period: str = "WEEK",
+    category: str = "OVERALL",
+    sort_by: str = "PNL",
+) -> list[dict]:
     if period not in LEADERBOARD_PERIODS:
         raise ValueError("Invalid leaderboard period")
-    response = client.get(
-        f"{DATA_API}/leaderboard",
-        params={"limit": 50, "timePeriod": period},
-    )
+    if category not in LEADERBOARD_CATEGORIES:
+        raise ValueError("Invalid leaderboard category")
+    if sort_by not in LEADERBOARD_SORTS:
+        raise ValueError("Invalid leaderboard sort")
+    params: dict[str, Any] = {
+        "limit": 50,
+        "time_period": period,
+        "sort_by": sort_by,
+    }
+    if category != "OVERALL":
+        params["category"] = category
+    response = client.get(f"{DATA_API}/leaderboard", params=params)
     response.raise_for_status()
     payload = response.json()
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
@@ -391,29 +432,105 @@ def fetch_leaderboard(client: httpx.Client, period: str = "WEEK") -> list[dict]:
     return rows
 
 
-def fetch_wallet_positions(client: httpx.Client, wallet: str) -> list[dict]:
-    address = clean_wallet(wallet)
-    if not address:
-        raise ValueError("Invalid wallet address")
-    response = client.get(f"{DATA_API}/positions", params={"user": address, "limit": 50})
+def fetch_biggest_winners(
+    client: httpx.Client,
+    period: str = "WEEK",
+    category: str = "OVERALL",
+) -> list[dict]:
+    if period not in LEADERBOARD_PERIODS:
+        raise ValueError("Invalid period")
+    if category not in LEADERBOARD_CATEGORIES:
+        raise ValueError("Invalid category")
+    params: dict[str, Any] = {"limit": 30, "time_period": period}
+    if category != "OVERALL":
+        params["category"] = category
+    response = client.get(f"{DATA_API}/biggest-winners", params=params)
     response.raise_for_status()
     payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValueError("Unexpected winners response")
+    rows = []
+    for idx, item in enumerate(payload["data"], start=1):
+        if not isinstance(item, dict):
+            continue
+        wallet = clean_wallet(item.get("user_id"))
+        pnl = number(item.get("pnl"))
+        initial = number(item.get("initial_value")) or 0
+        final = number(item.get("final_value")) or 0
+        if not wallet or pnl is None:
+            continue
+        rank_num = number(item.get("win_rank"))
+        rows.append(
+            {
+                "rank": int(rank_num) if rank_num else idx,
+                "wallet": wallet,
+                "name": trader_label(item.get("user_name"), None, wallet),
+                "eventTitle": str(item.get("event_title") or "").strip(),
+                "eventSlug": str(item.get("event_slug") or "").strip(),
+                "pnl": pnl,
+                "initialValue": initial,
+                "finalValue": final,
+                "multiple": round(final / initial, 2) if initial > 0 else None,
+                "resolvedAt": int(number(item.get("resolved_at")) or 0),
+            }
+        )
+    return rows
+
+
+def search_profiles(client: httpx.Client, term: str) -> list[dict]:
+    response = client.get(
+        f"{GAMMA_ROOT}/public-search",
+        params={"q": term, "search_profiles": "true", "limit_per_type": 15},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise ValueError("Unexpected profile search response")
+    rows = []
+    seen = set()
+    for item in array(payload.get("profiles")):
+        if not isinstance(item, dict):
+            continue
+        wallet = clean_wallet(item.get("proxyWallet"))
+        if not wallet or wallet in seen:
+            continue
+        seen.add(wallet)
+        rows.append(
+            {
+                "wallet": wallet,
+                "name": trader_label(item.get("name"), item.get("pseudonym"), wallet),
+                "pseudonym": str(item.get("pseudonym") or "").strip()[:48],
+                "bio": str(item.get("bio") or "").strip()[:140],
+                "verified": bool(item.get("verifiedBadge")),
+            }
+        )
+    return rows
+
+
+def _normalize_positions(payload: Any, closed: bool = False) -> list[dict]:
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         raise ValueError("Unexpected positions response")
     rows = []
     for item in payload["data"]:
         if not isinstance(item, dict):
             continue
-        size = number(item.get("current_size"))
-        avg_price = number(item.get("avg_price"))
-        cur_price = number(item.get("current_price"))
-        value = number(item.get("current_value"))
-        cost = number(item.get("total_cost_usdc")) or number(item.get("entry_cost_usdc"))
-        pnl = number(item.get("unrealized_pnl"))
-        pnl_pct = number(item.get("percent_pnl"))
         title = str(item.get("title") or "").strip()
-        if not size or size <= 0 or not title or value is None:
+        if not title:
             continue
+        size = number(item.get("total_size" if closed else "current_size"))
+        value = number(item.get("current_value"))
+        if not closed and (not size or size <= 0 or value is None):
+            continue
+        avg_price = number(item.get("avg_price")) or 0
+        cur_price = number(item.get("current_price")) or 0
+        cost = number(item.get("total_cost_usdc")) or number(item.get("entry_cost_usdc")) or 0
+        unrealized = number(item.get("unrealized_pnl")) or 0
+        realized = number(item.get("realized_pnl")) or 0
+        total_pnl = number(item.get("total_pnl"))
+        pnl = (total_pnl if total_pnl is not None else realized) if closed else unrealized
+        pnl_pct = number(item.get("percent_realized_pnl" if closed else "percent_pnl")) or 0
+        if closed and pnl_pct == 0 and cost > 0:
+            pnl_pct = round((pnl / cost) * 100, 1)
         rows.append(
             {
                 "title": title,
@@ -421,18 +538,276 @@ def fetch_wallet_positions(client: httpx.Client, wallet: str) -> list[dict]:
                 "eventSlug": str(item.get("event_slug") or ""),
                 "conditionId": str(item.get("condition_id") or ""),
                 "icon": safe_icon(item.get("icon")),
-                "size": size,
-                "avgPrice": avg_price if avg_price is not None else 0,
-                "currentPrice": cur_price if cur_price is not None else 0,
-                "cost": cost if cost is not None else 0,
-                "value": value,
-                "pnl": pnl if pnl is not None else 0,
-                "pnlPct": pnl_pct if pnl_pct is not None else 0,
-                "realizedPnl": number(item.get("realized_pnl")) or 0,
+                "size": size or 0,
+                "avgPrice": avg_price,
+                "currentPrice": cur_price,
+                "cost": cost,
+                "value": value or 0,
+                "pnl": pnl,
+                "pnlPct": pnl_pct,
+                "realizedPnl": realized,
                 "endDate": str(item.get("end_date") or ""),
+                "firstEntryAt": int(number(item.get("first_entry_at")) or 0),
+                "lastEventAt": int(number(item.get("last_event_at")) or 0),
             }
         )
+    if closed:
+        return sorted(rows, key=lambda item: abs(item["pnl"]), reverse=True)
     return sorted(rows, key=lambda item: item["value"], reverse=True)
+
+
+def fetch_wallet_positions(client: httpx.Client, wallet: str) -> list[dict]:
+    address = clean_wallet(wallet)
+    if not address:
+        raise ValueError("Invalid wallet address")
+    response = client.get(f"{DATA_API}/positions", params={"user": address, "limit": 50})
+    response.raise_for_status()
+    return _normalize_positions(response.json(), closed=False)
+
+
+def fetch_polygon_cash(client: httpx.Client, address: str) -> dict | None:
+    """Read live pUSD, USDC.e and native USDC cash balances via public Polygon RPC."""
+    call_data = "0x70a08231" + address[2:].rjust(64, "0")
+    batch = [
+        {
+            "jsonrpc": "2.0",
+            "id": idx,
+            "method": "eth_call",
+            "params": [{"to": tok, "data": call_data}, "latest"],
+        }
+        for idx, tok in enumerate((PUSD_TOKEN, USDCE_TOKEN, USDC_TOKEN), start=1)
+    ]
+    for rpc in POLYGON_RPCS:
+        try:
+            res = client.post(rpc, json=batch, timeout=6)
+            res.raise_for_status()
+            items = res.json()
+            if not isinstance(items, list):
+                continue
+            by_id = {
+                entry.get("id"): entry.get("result") for entry in items if isinstance(entry, dict)
+            }
+            vals = []
+            for idx in (1, 2, 3):
+                raw = by_id.get(idx)
+                vals.append(
+                    int(raw, 16) / 1e6
+                    if isinstance(raw, str) and raw.startswith("0x") and len(raw) > 2
+                    else 0.0
+                )
+            return {
+                "pusd": round(vals[0], 2),
+                "usdce": round(vals[1], 2),
+                "usdc": round(vals[2], 2),
+                "totalCash": round(sum(vals), 2),
+            }
+        except (httpx.HTTPError, ValueError):
+            continue
+    return None
+
+
+def _fetch_cashflows(client: httpx.Client, address: str) -> tuple[list[dict], bool]:
+    events: list[dict] = []
+    cursor: str | None = None
+    truncated = False
+    for page in range(3):
+        params: dict[str, Any] = {
+            "user": address,
+            "type": "DEPOSIT,WITHDRAWAL",
+            "exclude_deposits_withdrawals": "false",
+            "limit": 1000,
+        }
+        if cursor:
+            params["cursor"] = cursor
+        res = client.get(f"{DATA_API}/activity", params=params)
+        res.raise_for_status()
+        body = res.json()
+        if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+            break
+        for row in body["data"]:
+            if not isinstance(row, dict):
+                continue
+            kind = str(row.get("type") or "")
+            amount = number(row.get("usdc_size")) or number(row.get("size"))
+            ts = number(row.get("timestamp"))
+            if kind in ("DEPOSIT", "WITHDRAWAL") and amount and amount > 0 and ts:
+                events.append(
+                    {
+                        "timestamp": int(ts),
+                        "type": kind,
+                        "amount": round(amount, 2),
+                        "txHash": str(row.get("transaction_hash") or ""),
+                    }
+                )
+        pag = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
+        if pag.get("has_more") and pag.get("next_cursor"):
+            if page == 2:
+                truncated = True
+            cursor = str(pag["next_cursor"])
+        else:
+            break
+    events.sort(key=lambda item: item["timestamp"], reverse=True)
+    return events, truncated
+
+
+def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
+    """Comprehensive wallet dossier: stats, PnL attribution, equity curve, deposits, positions, cash."""
+    address = clean_wallet(wallet)
+    if not address:
+        raise ValueError("Invalid wallet address")
+
+    def get_json(url: str, params: dict[str, Any]):
+        res = client.get(url, params=params)
+        res.raise_for_status()
+        return res.json()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        f_pub = pool.submit(get_json, f"{GAMMA_ROOT}/public-profile", {"address": address})
+        f_stats = pool.submit(get_json, f"{DATA_API}/user-stats", {"user": address})
+        f_pnl = pool.submit(
+            get_json, f"{DATA_API}/user-pnl", {"user": address, "interval": "all", "fidelity": "1d"}
+        )
+        f_open = pool.submit(
+            get_json, f"{DATA_API}/positions", {"user": address, "status": "OPEN", "limit": 100}
+        )
+        f_closed = pool.submit(
+            get_json,
+            f"{DATA_API}/positions",
+            {
+                "user": address,
+                "status": "CLOSED",
+                "sort_by": "TIMESTAMP",
+                "sort_direction": "DESC",
+                "limit": 100,
+            },
+        )
+        f_redeem = pool.submit(
+            get_json,
+            f"{DATA_API}/positions",
+            {
+                "user": address,
+                "status": "REDEEMABLE",
+                "sort_by": "TIMESTAMP",
+                "sort_direction": "DESC",
+                "limit": 100,
+            },
+        )
+        f_cf = pool.submit(_fetch_cashflows, client, address)
+        f_cash = pool.submit(fetch_polygon_cash, client, address)
+
+        def safe(fut, default):
+            try:
+                return fut.result()
+            except Exception:
+                return default
+
+        pub = safe(f_pub, {})
+        stats_raw = safe(f_stats, {})
+        pnl_raw = safe(f_pnl, {})
+        open_raw = safe(f_open, {"data": []})
+        closed_raw = safe(f_closed, {"data": []})
+        redeem_raw = safe(f_redeem, {"data": []})
+        cashflows, cf_truncated = safe(f_cf, ([], False))
+        balances = safe(f_cash, None)
+
+    pub_dict = pub if isinstance(pub, dict) else {}
+    st = stats_raw.get("data", {}) if isinstance(stats_raw, dict) else {}
+    all_pnl = st.get("all_time_pnl", {}) if isinstance(st.get("all_time_pnl"), dict) else {}
+
+    points = []
+    if isinstance(pnl_raw, dict) and isinstance(pnl_raw.get("data"), dict):
+        for pt in array(pnl_raw["data"].get("points")):
+            if not isinstance(pt, dict):
+                continue
+            ts = number(pt.get("timestamp"))
+            econ = number(pt.get("economic_pnl"))
+            if ts and econ is not None:
+                points.append(
+                    {
+                        "timestamp": int(ts),
+                        "economicPnl": round(econ, 2),
+                        "realizedPnl": round(number(pt.get("realized_pnl")) or 0, 2),
+                        "unrealizedPnl": round(number(pt.get("unrealized_pnl")) or 0, 2),
+                        "feesPaid": round(number(pt.get("fees_paid")) or 0, 2),
+                        "walletIncome": round(number(pt.get("wallet_income")) or 0, 2),
+                        "volumeUsdc": round(number(pt.get("volume_usdc")) or 0, 2),
+                    }
+                )
+    points.sort(key=lambda p: p["timestamp"])
+
+    deps = [e for e in cashflows if e["type"] == "DEPOSIT"]
+    wds = [e for e in cashflows if e["type"] == "WITHDRAWAL"]
+    total_dep = round(sum(e["amount"] for e in deps), 2)
+    total_wd = round(sum(e["amount"] for e in wds), 2)
+    net_dep = round(total_dep - total_wd, 2)
+
+    try:
+        open_positions = _normalize_positions(open_raw, closed=False)
+    except ValueError:
+        open_positions = []
+    merged_closed: dict[str, dict] = {}
+    for raw_batch in (closed_raw, redeem_raw):
+        try:
+            for item in _normalize_positions(raw_batch, closed=True):
+                k = f"{item['conditionId']}:{item['outcome']}"
+                if k not in merged_closed:
+                    merged_closed[k] = item
+        except ValueError:
+            continue
+    closed_positions = sorted(
+        merged_closed.values(),
+        key=lambda item: (item["lastEventAt"], abs(item["pnl"])),
+        reverse=True,
+    )[:150]
+
+    join_ts = int(number(st.get("join_date")) or timestamp(pub_dict.get("createdAt")) or 0)
+    return {
+        "wallet": address,
+        "name": trader_label(pub_dict.get("name"), pub_dict.get("pseudonym"), address),
+        "pseudonym": str(pub_dict.get("pseudonym") or "").strip()[:48],
+        "bio": str(pub_dict.get("bio") or "").strip()[:220],
+        "verified": bool(pub_dict.get("verifiedBadge")),
+        "xUsername": str(pub_dict.get("xUsername") or "").strip()[:32],
+        "takerTierName": str(pub_dict.get("takerTierName") or "").strip()[:24],
+        "joinDate": join_ts or None,
+        "views": int(number(st.get("views")) or 0),
+        "marketsTraded": int(number(st.get("trades")) or 0),
+        "biggestWin": round(number(st.get("biggest_win")) or 0, 2),
+        "attribution": {
+            "economicPnl": round(number(all_pnl.get("economic_pnl")) or 0, 2),
+            "realizedPnl": round(number(all_pnl.get("realized_pnl")) or 0, 2),
+            "unrealizedPnl": round(number(all_pnl.get("unrealized_pnl")) or 0, 2),
+            "tradePnl": round(number(all_pnl.get("trade_pnl")) or 0, 2),
+            "feesPaid": round(number(all_pnl.get("fees_paid")) or 0, 2),
+            "makerRebate": round(number(all_pnl.get("maker_rebate")) or 0, 2),
+            "takerRebate": round(number(all_pnl.get("taker_rebate")) or 0, 2),
+            "rewardIncome": round(number(all_pnl.get("reward_income")) or 0, 2),
+            "yieldIncome": round(number(all_pnl.get("yield_income")) or 0, 2),
+            "referralIncome": round(number(all_pnl.get("referral_income")) or 0, 2),
+            "walletIncome": round(number(all_pnl.get("wallet_income")) or 0, 2),
+            "volumeUsdc": round(number(all_pnl.get("volume_usdc")) or 0, 2),
+            "tradeCount": int(number(all_pnl.get("trade_count")) or 0),
+        },
+        "balances": balances,
+        "cashflowSummary": {
+            "totalDeposited": total_dep,
+            "totalWithdrawn": total_wd,
+            "netDeposited": net_dep,
+            "depositCount": len(deps),
+            "withdrawalCount": len(wds),
+            "firstDepositAt": deps[-1]["timestamp"] if deps else None,
+            "lastDepositAt": deps[0]["timestamp"] if deps else None,
+            "largestDeposit": max((e["amount"] for e in deps), default=0.0),
+            "largestWithdrawal": max((e["amount"] for e in wds), default=0.0),
+            "avgDeposit": round(total_dep / len(deps), 2) if deps else 0.0,
+            "houseMoney": len(deps) > 0 and net_dep < 0,
+            "truncated": cf_truncated,
+        },
+        "cashflows": cashflows,
+        "equityCurve": points,
+        "openPositions": open_positions,
+        "closedPositions": closed_positions,
+    }
 
 
 def search_markets(client: httpx.Client, term: str) -> list[dict]:

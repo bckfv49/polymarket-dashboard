@@ -691,6 +691,10 @@ dialog {
   color: var(--accent);
 }
 
+.star.saved svg {
+  animation: star-pop 0.26s var(--ease);
+}
+
 .price-row,
 .dialog-heading,
 .movers-head,
@@ -891,6 +895,7 @@ i.compare-dot {
   fill: none;
   stroke-linecap: round;
   stroke-linejoin: round;
+  animation: chart-reveal 0.26s var(--ease);
 }
 
 .extrema-label {
@@ -1456,6 +1461,7 @@ td {
   background: var(--series);
   height: 100%;
   border-radius: 2px;
+  transition: width 0.32s var(--ease);
 }
 
 .bar::after,
@@ -1554,6 +1560,7 @@ footer a {
   height: 100%;
   background: var(--up);
   border-radius: 4px;
+  transition: width 0.35s var(--ease);
 }
 
 .badge {
@@ -1712,7 +1719,7 @@ dialog {
   width: min(500px, 94vw);
   max-height: 92dvh;
   color: var(--text);
-  animation: enter 0.18s var(--ease);
+  animation: enter 0.22s var(--ease);
 }
 
 dialog.wide {
@@ -1721,12 +1728,13 @@ dialog.wide {
 
 dialog::backdrop {
   background: var(--backdrop);
+  animation: backdrop-fade 0.2s var(--ease);
 }
 
 @keyframes enter {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(8px) scale(0.985);
   }
 }
 
@@ -1919,7 +1927,7 @@ dialog .search {
   gap: 4px;
 }
 
-/* Wallet modal */
+/* Wallet modal & trader dossier */
 
 .wallet-modal {
   padding: var(--pad);
@@ -1927,13 +1935,66 @@ dialog .search {
 
 .wallet-modal .dialog-heading {
   margin: 0 0 16px;
+  align-items: flex-start;
 }
 
 .wallet-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   min-width: 0;
+  flex: 1;
+}
+
+.wallet-identity {
+  min-width: 0;
+  flex: 1;
+}
+
+.wallet-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.edge-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font: 500 12px/18px var(--mono);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+
+.edge-pill.up {
+  background: var(--up-wash);
+  border-color: transparent;
+  color: var(--up);
+}
+
+.edge-pill.down {
+  background: var(--down-wash);
+  border-color: transparent;
+  color: var(--down);
+}
+
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.dna-tag {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--wash);
+  color: var(--accent);
 }
 
 .inline-link {
@@ -1946,10 +2007,14 @@ dialog .search {
 
 .wallet-stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   border-block: 1px solid var(--line);
   padding: 16px 0;
   gap: 12px;
+}
+
+.wallet-stats.five {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .wallet-stats dt {
@@ -1958,7 +2023,286 @@ dialog .search {
 
 .wallet-stats dd {
   margin-top: 4px;
-  font: 500 20px var(--mono);
+  font: 500 19px var(--mono);
+}
+
+.wallet-stats small {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.dossier-tabs {
+  margin-top: 4px;
+}
+
+.dossier-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.dossier-chart-card {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+
+.dossier-chart-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.dossier-chart-head span {
+  display: block;
+  font-size: 12px;
+}
+
+.dossier-chart-head strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 16px;
+}
+
+.dossier-chart-head small {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.equity-svg {
+  width: 100%;
+  height: 164px;
+  cursor: crosshair;
+  overflow: visible;
+}
+
+.equity-svg text {
+  font: 11px var(--mono);
+  fill: var(--muted);
+}
+
+.dossier-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.subcard {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.subcard h3 {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.attrib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.attrib-list > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+}
+
+.attrib-list .attrib-total {
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  font-weight: 500;
+}
+
+.attrib-list .attrib-total dt {
+  color: var(--text);
+}
+
+.dna-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dna-grid dt {
+  font-size: 11px;
+}
+
+.dna-grid dd {
+  margin-top: 2px;
+  font-size: 14px;
+}
+
+.dna-bar-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.dna-bar-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 6px;
+  gap: 8px;
+}
+
+.dna-bar-block .sector-bar {
+  height: 7px;
+  gap: 2px;
+}
+
+.dna-bar-block .sector-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+}
+
+.cash-breakdown {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.deposits-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.deposit-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.deposit-kpis dt {
+  font-size: 11px;
+}
+
+.deposit-kpis dd {
+  margin-top: 4px;
+  font-size: 17px;
+}
+
+.deposit-kpis small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.deposit-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cashflow-table .badge {
+  gap: 4px;
+}
+
+.cashflow-table .notional-bar {
+  top: 8px;
+  bottom: 8px;
+}
+
+.trader-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 280px;
+}
+
+.traders-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.profile-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  max-width: 480px;
+  max-height: 320px;
+  overflow: auto;
+  z-index: 12;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  padding: 6px;
+  animation: dropdown-enter 0.18s var(--ease);
+}
+
+.profile-dropdown p {
+  padding: 12px;
+  font-size: 13px;
+}
+
+.profile-dropdown button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  padding: 8px 10px;
+  gap: 10px;
+  text-align: left;
+  border-radius: 8px;
+}
+
+.profile-dropdown button:hover {
+  background: var(--surface);
+}
+
+.profile-hit-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.profile-hit-main strong {
+  display: block;
+  font-size: 13px;
+}
+
+.profile-hit-main small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.holders-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .compact-table :is(th, td):first-child {
@@ -2404,6 +2748,7 @@ dialog .search {
   font-size: 13px;
   text-align: left;
   border-radius: 10px;
+  animation: toast-enter 0.22s var(--ease);
 }
 
 .rule {
@@ -2630,11 +2975,17 @@ dialog .search {
   }
   .sim-readout,
   .wallet-stats,
+  .wallet-stats.five,
+  .deposit-kpis,
   .calc-summary {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .dossier-grid,
   .calc-inputs {
     grid-template-columns: 1fr;
+  }
+  .dna-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -2895,8 +3246,148 @@ dialog .search {
   }
 }
 
+/* Synchronized theme switching & UI motion */
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+  animation: theme-reveal 0.46s var(--ease) both;
+}
+
+@keyframes theme-reveal {
+  from {
+    clip-path: circle(0px at var(--theme-x, 92%) var(--theme-y, 28px));
+  }
+  to {
+    clip-path: circle(
+      var(--theme-r, 150vmax) at var(--theme-x, 92%) var(--theme-y, 28px)
+    );
+  }
+}
+
+html.theme-switching,
+html.theme-switching * {
+  transition:
+    background-color 0.28s var(--ease),
+    color 0.28s var(--ease),
+    border-color 0.28s var(--ease),
+    fill 0.28s var(--ease),
+    stroke 0.28s var(--ease),
+    box-shadow 0.28s var(--ease) !important;
+}
+
+.theme-glyph {
+  display: inline-grid;
+  place-items: center;
+  animation: theme-glyph-in 0.28s var(--ease);
+}
+
+@keyframes theme-glyph-in {
+  from {
+    opacity: 0;
+    transform: rotate(-35deg) scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(0) scale(1);
+  }
+}
+
+.page-stage {
+  animation: page-enter 0.26s var(--ease);
+}
+
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tab-stage {
+  animation: tab-enter 0.2s var(--ease);
+}
+
+@keyframes tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes star-pop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.22);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes chart-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dropdown-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes backdrop-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
     animation: none !important;
     transition: none !important;
   }

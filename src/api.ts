@@ -22,6 +22,11 @@ export interface Holder {
   name: string;
   amount: number;
   verified: boolean;
+  avgPrice?: number | null;
+  entryCost?: number | null;
+  currentValue?: number | null;
+  unrealizedPnl?: number | null;
+  totalPnl?: number | null;
 }
 
 export interface MarketHolders {
@@ -41,6 +46,27 @@ export interface LeaderboardEntry {
   xUsername: string;
 }
 
+export interface BiggestWinner {
+  rank: number;
+  wallet: string;
+  name: string;
+  eventTitle: string;
+  eventSlug: string;
+  pnl: number;
+  initialValue: number;
+  finalValue: number;
+  multiple: number | null;
+  resolvedAt: number;
+}
+
+export interface ProfileSearchHit {
+  wallet: string;
+  name: string;
+  pseudonym: string;
+  bio: string;
+  verified: boolean;
+}
+
 export interface WalletPosition {
   title: string;
   outcome: string;
@@ -56,9 +82,98 @@ export interface WalletPosition {
   pnlPct: number;
   realizedPnl: number;
   endDate: string;
+  firstEntryAt?: number;
+  lastEventAt?: number;
+}
+
+export interface PnlAttribution {
+  economicPnl: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  tradePnl: number;
+  feesPaid: number;
+  makerRebate: number;
+  takerRebate: number;
+  rewardIncome: number;
+  yieldIncome: number;
+  referralIncome: number;
+  walletIncome: number;
+  volumeUsdc: number;
+  tradeCount: number;
+}
+
+export interface CashBalances {
+  pusd: number;
+  usdce: number;
+  usdc: number;
+  totalCash: number;
+}
+
+export interface CashflowEvent {
+  timestamp: number;
+  type: "DEPOSIT" | "WITHDRAWAL";
+  amount: number;
+  txHash: string;
+}
+
+export interface CashflowSummary {
+  totalDeposited: number;
+  totalWithdrawn: number;
+  netDeposited: number;
+  depositCount: number;
+  withdrawalCount: number;
+  firstDepositAt: number | null;
+  lastDepositAt: number | null;
+  largestDeposit: number;
+  largestWithdrawal: number;
+  avgDeposit: number;
+  houseMoney: boolean;
+  truncated: boolean;
+}
+
+export interface EquityPoint {
+  timestamp: number;
+  economicPnl: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  feesPaid: number;
+  walletIncome: number;
+  volumeUsdc: number;
+}
+
+export interface WalletProfile {
+  wallet: string;
+  name: string;
+  pseudonym: string;
+  bio: string;
+  verified: boolean;
+  xUsername: string;
+  takerTierName: string;
+  joinDate: number | null;
+  views: number;
+  marketsTraded: number;
+  biggestWin: number;
+  attribution: PnlAttribution;
+  balances: CashBalances | null;
+  cashflowSummary: CashflowSummary;
+  cashflows: CashflowEvent[];
+  equityCurve: EquityPoint[];
+  openPositions: WalletPosition[];
+  closedPositions: WalletPosition[];
 }
 
 export type LeaderboardPeriod = "DAY" | "WEEK" | "MONTH" | "ALL";
+export type LeaderboardCategory =
+  | "OVERALL"
+  | "POLITICS"
+  | "SPORTS"
+  | "CRYPTO"
+  | "ECONOMICS"
+  | "TECH"
+  | "CULTURE"
+  | "FINANCE"
+  | "WEATHER";
+export type LeaderboardSort = "PNL" | "VOLUME";
 
 export async function get<T>(path: string, signal: AbortSignal): Promise<T> {
   const endpoint = "/api/markets" + path;
@@ -121,13 +236,66 @@ export function useHolders(id: string, enabled: boolean) {
   });
 }
 
-export function useLeaderboard(period: LeaderboardPeriod, enabled: boolean) {
+export function useLeaderboard(
+  period: LeaderboardPeriod,
+  category: LeaderboardCategory,
+  sortBy: LeaderboardSort,
+  enabled: boolean,
+) {
   return useQuery({
-    queryKey: ["leaderboard", period],
+    queryKey: ["leaderboard", period, category, sortBy],
     queryFn: ({ signal }) =>
-      get<LeaderboardEntry[]>("/leaderboard?period=" + period, signal),
+      get<LeaderboardEntry[]>(
+        `/leaderboard?period=${period}&category=${category}&sort_by=${sortBy}`,
+        signal,
+      ),
     enabled,
     staleTime: 120000,
+  });
+}
+
+export function useBiggestWinners(
+  period: LeaderboardPeriod,
+  category: LeaderboardCategory,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["winners", period, category],
+    queryFn: ({ signal }) =>
+      get<BiggestWinner[]>(
+        `/winners?period=${period}&category=${category}`,
+        signal,
+      ),
+    enabled,
+    staleTime: 120000,
+  });
+}
+
+export function useProfileSearch(term: string, enabled: boolean) {
+  const cleaned = term.trim();
+  return useQuery({
+    queryKey: ["profile-search", cleaned.toLowerCase()],
+    queryFn: ({ signal }) =>
+      get<ProfileSearchHit[]>(
+        "/profiles/search?q=" + encodeURIComponent(cleaned),
+        signal,
+      ),
+    enabled:
+      enabled && cleaned.length >= 2 && !/^0x[0-9a-fA-F]{40}$/.test(cleaned),
+    staleTime: 60000,
+  });
+}
+
+export function useWalletProfile(wallet: string | null) {
+  return useQuery({
+    queryKey: ["wallet-profile", wallet],
+    queryFn: ({ signal }) =>
+      get<WalletProfile>(
+        "/wallet/" + encodeURIComponent(wallet!) + "/profile",
+        signal,
+      ),
+    enabled: !!wallet,
+    staleTime: 45000,
   });
 }
 

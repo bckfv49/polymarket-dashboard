@@ -202,3 +202,134 @@ test("Worker serves whale flow, leaderboard, wallet positions and market holders
   assert.equal(hold.openInterest, 125000);
   assert.equal(hold.yes[0].amount, 5000);
 });
+
+test("Worker serves trader profile search, biggest winners and full wallet dossier with deposits", async (t) => {
+  const wallet = "0x4444444444444444444444444444444444444444";
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url =
+      typeof input === "string" ? new URL(input) : new URL(input.url ?? input);
+    if (url.hostname.includes("publicnode") || url.hostname.includes("drpc")) {
+      return Response.json([
+        {
+          id: 1,
+          result:
+            "0x0000000000000000000000000000000000000000000000000000000005f5e100",
+        },
+        { id: 2, result: "0x0" },
+        { id: 3, result: "0x0" },
+      ]);
+    }
+    if (url.pathname === "/public-search")
+      return Response.json({
+        profiles: [
+          {
+            proxyWallet: wallet,
+            name: "WhaleAlpha",
+            pseudonym: "Fast-Fox",
+            verifiedBadge: true,
+          },
+        ],
+      });
+    if (url.pathname === "/public-profile")
+      return Response.json({
+        name: "WhaleAlpha",
+        takerTierName: "Diamond",
+        createdAt: "2026-01-01T00:00:00Z",
+      });
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: {
+          trades: 42,
+          biggest_win: 15000,
+          views: 900,
+          join_date: 1767225600,
+          all_time_pnl: {
+            economic_pnl: 25000,
+            realized_pnl: 20000,
+            unrealized_pnl: 5000,
+            trade_pnl: 26000,
+            fees_paid: -2000,
+            maker_rebate: 1000,
+            wallet_income: 1000,
+            volume_usdc: 250000,
+            trade_count: 180,
+          },
+        },
+      });
+    if (url.pathname === "/v2/user-pnl")
+      return Response.json({
+        data: {
+          points: [
+            { timestamp: 100, economic_pnl: 0 },
+            { timestamp: 200, economic_pnl: 25000 },
+          ],
+        },
+      });
+    if (url.pathname === "/v2/activity")
+      return Response.json({
+        data: [
+          {
+            type: "DEPOSIT",
+            usdc_size: 10000,
+            timestamp: 110,
+            transaction_hash: "0xaaa",
+          },
+          {
+            type: "WITHDRAWAL",
+            usdc_size: 15000,
+            timestamp: 190,
+            transaction_hash: "0xbbb",
+          },
+        ],
+        pagination: { has_more: false, next_cursor: null },
+      });
+    if (url.pathname === "/v2/positions") return Response.json({ data: [] });
+    if (url.pathname === "/v2/biggest-winners")
+      return Response.json({
+        data: [
+          {
+            win_rank: 1,
+            user_id: wallet,
+            user_name: "WhaleAlpha",
+            event_title: "Election Winner",
+            event_slug: "election-winner",
+            pnl: 15000,
+            initial_value: 5000,
+            final_value: 20000,
+            resolved_at: 200,
+          },
+        ],
+      });
+    return Response.json({});
+  });
+
+  const psRes = await api(
+    new URL("https://example.org/api/markets/profiles/search?q=Whale"),
+    {},
+  );
+  assert.equal(psRes.status, 200);
+  assert.equal((await psRes.json())[0].name, "WhaleAlpha");
+
+  const winRes = await api(
+    new URL(
+      "https://example.org/api/markets/winners?period=WEEK&category=POLITICS",
+    ),
+    {},
+  );
+  assert.equal(winRes.status, 200);
+  const wins = await winRes.json();
+  assert.equal(wins[0].multiple, 4);
+
+  const profRes = await api(
+    new URL(`https://example.org/api/markets/wallet/${wallet}/profile`),
+    {},
+  );
+  assert.equal(profRes.status, 200);
+  const prof = await profRes.json();
+  assert.equal(prof.takerTierName, "Diamond");
+  assert.equal(prof.cashflowSummary.totalDeposited, 10000);
+  assert.equal(prof.cashflowSummary.totalWithdrawn, 15000);
+  assert.equal(prof.cashflowSummary.houseMoney, true);
+  assert.equal(prof.balances.pusd, 100);
+  assert.equal(prof.attribution.feesPaid, -2000);
+});

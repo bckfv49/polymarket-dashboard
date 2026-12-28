@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  analyzeTrader,
   applyPreset,
   csv,
   day,
@@ -8,6 +9,7 @@ import {
   delta,
   eventClusters,
   filterMarkets,
+  formatHoldTime,
   formatOdds,
   kellyMetrics,
   median,
@@ -225,4 +227,59 @@ test("presets and spread helper filter markets accurately", () => {
   assert.equal(applyPreset([row, tight], "contested").length, 1);
   assert.equal(applyPreset([row, tight], "tight").length, 1);
   assert.equal(applyPreset([row, tight], "closing", 10).length, 1);
+});
+
+test("trader analyzer computes edge score, drawdown, win rate, entry DNA and tags", () => {
+  const res = analyzeTrader(
+    {
+      joinDate: 1700000000,
+      takerTierName: "Diamond",
+      attribution: {
+        economicPnl: 120000,
+        feesPaid: -15000,
+        makerRebate: 18000,
+        walletIncome: 22000,
+        volumeUsdc: 1000000,
+        tradeCount: 400,
+      },
+      balances: { totalCash: 80000 },
+      cashflowSummary: {
+        totalDeposited: 100000,
+        totalWithdrawn: 140000,
+        netDeposited: -40000,
+        houseMoney: true,
+      },
+      equityCurve: [
+        { timestamp: 1, economicPnl: 0 },
+        { timestamp: 2, economicPnl: 50000 },
+        { timestamp: 3, economicPnl: 40000 },
+        { timestamp: 4, economicPnl: 90000 },
+        { timestamp: 5, economicPnl: 120000 },
+      ],
+      openPositions: [
+        { value: 120000, avgPrice: 0.45, pnl: 10000, cost: 110000 },
+      ],
+      closedPositions: [
+        { avgPrice: 0.2, pnl: 30000, firstEntryAt: 1000, lastEventAt: 11800 },
+        { avgPrice: 0.5, pnl: 20000, firstEntryAt: 1000, lastEventAt: 19000 },
+        { avgPrice: 0.8, pnl: -10000, firstEntryAt: 1000, lastEventAt: 15400 },
+      ],
+    },
+    1700000000 + day * 100,
+  );
+  assert.equal(res.totalEquity, 200000);
+  assert.equal(res.cashSharePct, 40);
+  assert.equal(res.cashOnCashRoiPct, 120);
+  assert.equal(res.winRatePct, 66.7);
+  assert.equal(res.profitFactor, 5);
+  assert.equal(res.maxDrawdownUsd, 10000);
+  assert.equal(res.profitableDaysPct, 75);
+  assert.ok(res.edgeScore >= 70 && res.edgeScore <= 100);
+  assert.ok(res.tags.includes("House money"));
+  assert.ok(res.tags.includes("Diamond tier"));
+  assert.ok(res.tags.includes("Market maker"));
+  assert.ok(res.tags.includes("Dry powder"));
+  assert.equal(formatHoldTime(0.5), "30m");
+  assert.equal(formatHoldTime(12), "12.0h");
+  assert.equal(formatHoldTime(72), "3.0d");
 });

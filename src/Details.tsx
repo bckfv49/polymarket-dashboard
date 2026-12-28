@@ -578,20 +578,66 @@ function Holders({
       </div>
     );
 
-  const yesTotal = (data?.yes ?? []).reduce((s, h) => s + h.amount, 0);
-  const noTotal = (data?.no ?? []).reduce((s, h) => s + h.amount, 0);
+  const yesRows = data?.yes ?? [];
+  const noRows = data?.no ?? [];
+  const yesTotal = yesRows.reduce((s, h) => s + h.amount, 0);
+  const noTotal = noRows.reduce((s, h) => s + h.amount, 0);
   const sum = yesTotal + noTotal;
   const yesPct = sum > 0 ? (yesTotal / sum) * 100 : 50;
+
+  const sideStats = (rows: typeof yesRows) => {
+    const priced = rows.filter((r) => r.avgPrice != null && r.avgPrice > 0);
+    const totalW = priced.reduce((acc, r) => acc + r.amount, 0);
+    const avgEntry =
+      totalW > 0
+        ? priced.reduce((acc, r) => acc + r.amount * r.avgPrice!, 0) / totalW
+        : null;
+    const totalPnl = rows.reduce((acc, r) => acc + (r.totalPnl ?? 0), 0);
+    const hasPnl = rows.some((r) => r.totalPnl != null);
+    return { avgEntry, totalPnl, hasPnl };
+  };
+  const yesStat = sideStats(yesRows);
+  const noStat = sideStats(noRows);
 
   return (
     <>
       <div className="holders-summary">
-        {data?.openInterest != null && (
-          <div className="oi-chip">
-            <span className="muted">Open interest</span>
-            <strong className="mono">{money(data.openInterest)}</strong>
-          </div>
-        )}
+        <div className="holders-chips">
+          {data?.openInterest != null && (
+            <div className="oi-chip">
+              <span className="muted">Open interest</span>
+              <strong className="mono">{money(data.openInterest)}</strong>
+            </div>
+          )}
+          {yesStat.avgEntry !== null && (
+            <div className="oi-chip">
+              <span className="muted">{market.outcomes[0]} whale avg</span>
+              <strong className="mono">{cents(yesStat.avgEntry)}</strong>
+              {yesStat.hasPnl && (
+                <span
+                  className={"mono " + (yesStat.totalPnl >= 0 ? "up" : "down")}
+                >
+                  ({yesStat.totalPnl > 0 ? "+" : ""}
+                  {money(yesStat.totalPnl)})
+                </span>
+              )}
+            </div>
+          )}
+          {noStat.avgEntry !== null && (
+            <div className="oi-chip">
+              <span className="muted">{market.outcomes[1]} whale avg</span>
+              <strong className="mono">{cents(noStat.avgEntry)}</strong>
+              {noStat.hasPnl && (
+                <span
+                  className={"mono " + (noStat.totalPnl >= 0 ? "up" : "down")}
+                >
+                  ({noStat.totalPnl > 0 ? "+" : ""}
+                  {money(noStat.totalPnl)})
+                </span>
+              )}
+            </div>
+          )}
+        </div>
         <div className="imbalance">
           <span className="up mono">
             {market.outcomes[0]} top 10 ({yesPct.toFixed(0)}%)
@@ -606,8 +652,8 @@ function Holders({
       </div>
       <div className="depth">
         {[
-          { label: market.outcomes[0], rows: data?.yes ?? [], tone: "up" },
-          { label: market.outcomes[1], rows: data?.no ?? [], tone: "down" },
+          { label: market.outcomes[0], rows: yesRows, tone: "up" },
+          { label: market.outcomes[1], rows: noRows, tone: "down" },
         ].map((side) => {
           const maxSh = Math.max(1, ...side.rows.map((r) => r.amount));
           return (
@@ -616,6 +662,8 @@ function Holders({
                 <tr>
                   <th>{side.label} holder</th>
                   <th>Shares</th>
+                  <th className="hide-sm">Entry</th>
+                  <th className="hide-sm">PnL</th>
                 </tr>
               </thead>
               <tbody>
@@ -631,7 +679,7 @@ function Holders({
                         <button
                           className="holder-btn"
                           onClick={() => onInspectWallet(h.wallet, h.name)}
-                          title={"Inspect wallet " + h.wallet}
+                          title={"Inspect dossier " + h.wallet}
                         >
                           <Wallet size={13} />
                           <span>{h.name}</span>
@@ -641,11 +689,32 @@ function Holders({
                       )}
                     </td>
                     <td>{shares(h.amount)}</td>
+                    <td className="hide-sm muted">
+                      {h.avgPrice != null && h.avgPrice > 0
+                        ? cents(h.avgPrice)
+                        : "—"}
+                    </td>
+                    <td
+                      className={
+                        "hide-sm " +
+                        (h.totalPnl != null
+                          ? h.totalPnl > 0
+                            ? "up"
+                            : h.totalPnl < 0
+                              ? "down"
+                              : "muted"
+                          : "muted")
+                      }
+                    >
+                      {h.totalPnl != null
+                        ? (h.totalPnl > 0 ? "+" : "") + money(h.totalPnl)
+                        : "—"}
+                    </td>
                   </tr>
                 ))}
                 {!side.rows.length && (
                   <tr>
-                    <td colSpan={2} className="muted">
+                    <td colSpan={4} className="muted">
                       No holders reported
                     </td>
                   </tr>
@@ -912,7 +981,7 @@ export function Details({
           </a>
         )}
       </div>
-      <div className="tab-content">
+      <div key={tab} className="tab-content tab-stage">
         {tab === "Order book" && (
           <Depth id={m.id} label={m.outcomes[0]} live={live} />
         )}

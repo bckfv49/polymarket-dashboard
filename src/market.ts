@@ -515,3 +515,244 @@ export function ticks(values: number[]) {
   );
   return Array.from({ length: size + 1 }, (_, i) => (lo + i * step) / 1000);
 }
+
+export function formatHoldTime(hours: number | null) {
+  if (hours === null || !Number.isFinite(hours) || hours < 0) return "—";
+  if (hours < 1) return Math.max(1, Math.round(hours * 60)) + "m";
+  if (hours < 48) return hours.toFixed(1) + "h";
+  return (hours / 24).toFixed(1) + "d";
+}
+
+export interface TraderAnalyticsInput {
+  joinDate: number | null;
+  takerTierName: string;
+  attribution: {
+    economicPnl: number;
+    feesPaid: number;
+    makerRebate: number;
+    walletIncome: number;
+    volumeUsdc: number;
+    tradeCount: number;
+  };
+  balances: { totalCash: number } | null;
+  cashflowSummary: {
+    totalDeposited: number;
+    totalWithdrawn: number;
+    netDeposited: number;
+    houseMoney: boolean;
+  };
+  equityCurve: { timestamp: number; economicPnl: number }[];
+  openPositions: {
+    value: number;
+    avgPrice: number;
+    pnl: number;
+    cost: number;
+  }[];
+  closedPositions: {
+    avgPrice: number;
+    pnl: number;
+    firstEntryAt?: number;
+    lastEventAt?: number;
+  }[];
+}
+
+export interface TraderAnalytics {
+  edgeScore: number;
+  openValue: number;
+  totalEquity: number;
+  cashSharePct: number | null;
+  cashOnCashRoiPct: number | null;
+  winRatePct: number | null;
+  wins: number;
+  losses: number;
+  profitFactor: number | null;
+  avgWin: number;
+  avgLoss: number;
+  payoffRatio: number | null;
+  maxDrawdownUsd: number;
+  peakEquity: number;
+  currentDrawdownUsd: number;
+  profitableDaysPct: number | null;
+  avgEntryPrice: number | null;
+  longshotPct: number;
+  midPct: number;
+  favoritePct: number;
+  medianHoldHours: number | null;
+  netFeeDelta: number;
+  accountAgeDays: number | null;
+  tags: string[];
+}
+
+export function analyzeTrader(
+  input: TraderAnalyticsInput,
+  nowSec = Date.now() / 1000,
+): TraderAnalytics {
+  const openValue = input.openPositions.reduce((sum, p) => sum + p.value, 0);
+  const cash = input.balances?.totalCash ?? 0;
+  const totalEquity = openValue + cash;
+  const cashSharePct =
+    input.balances && totalEquity > 0
+      ? Number(((cash / totalEquity) * 100).toFixed(1))
+      : null;
+
+  const {
+    economicPnl,
+    feesPaid,
+    makerRebate,
+    walletIncome,
+    volumeUsdc,
+    tradeCount,
+  } = input.attribution;
+  const dep = input.cashflowSummary.totalDeposited;
+  const cashOnCashRoiPct =
+    dep > 0 ? Number(((economicPnl / dep) * 100).toFixed(1)) : null;
+
+  // Closed position track record
+  let wins = 0;
+  let losses = 0;
+  let grossWin = 0;
+  let grossLoss = 0;
+  const holdHours: number[] = [];
+
+  for (const pos of input.closedPositions) {
+    if (pos.pnl > 0.01) {
+      wins += 1;
+      grossWin += pos.pnl;
+    } else if (pos.pnl < -0.01) {
+      losses += 1;
+      grossLoss += Math.abs(pos.pnl);
+    }
+    if (
+      pos.firstEntryAt &&
+      pos.lastEventAt &&
+      pos.lastEventAt > pos.firstEntryAt
+    ) {
+      holdHours.push((pos.lastEventAt - pos.firstEntryAt) / 3600);
+    }
+  }
+  const closedDecided = wins + losses;
+  const winRatePct =
+    closedDecided > 0
+      ? Number(((wins / closedDecided) * 100).toFixed(1))
+      : null;
+  const avgWin = wins > 0 ? grossWin / wins : 0;
+  const avgLoss = losses > 0 ? grossLoss / losses : 0;
+  const profitFactor =
+    grossLoss > 0
+      ? Number((grossWin / grossLoss).toFixed(2))
+      : grossWin > 0
+        ? 9.99
+        : null;
+  const payoffRatio =
+    avgLoss > 0 ? Number((avgWin / avgLoss).toFixed(2)) : null;
+
+  holdHours.sort((a, b) => a - b);
+  const medianHoldHours = holdHours.length
+    ? holdHours[Math.floor(holdHours.length / 2)]
+    : null;
+
+  // Entry price DNA across open + closed positions
+  const entries = [
+    ...input.openPositions.map((p) => p.avgPrice),
+    ...input.closedPositions.map((p) => p.avgPrice),
+  ].filter((p) => p > 0 && p < 1);
+  const avgEntryPrice = entries.length
+    ? entries.reduce((a, b) => a + b, 0) / entries.length
+    : null;
+  const longshots = entries.filter((p) => p < 0.25).length;
+  const favorites = entries.filter((p) => p > 0.75).length;
+  const longshotPct = entries.length
+    ? Math.round((longshots / entries.length) * 100)
+    : 0;
+  const favoritePct = entries.length
+    ? Math.round((favorites / entries.length) * 100)
+    : 0;
+  const midPct = entries.length ? 100 - longshotPct - favoritePct : 0;
+
+  // Equity curve peak, drawdown and daily win rate
+  let peak = 0;
+  let maxDd = 0;
+  let upDays = 0;
+  let activeDays = 0;
+  for (let i = 0; i < input.equityCurve.length; i++) {
+    const val = input.equityCurve[i].economicPnl;
+    if (val > peak) peak = val;
+    const dd = peak - val;
+    if (dd > maxDd) maxDd = dd;
+    if (i > 0) {
+      const d = val - input.equityCurve[i - 1].economicPnl;
+      if (Math.abs(d) > 0.5) {
+        activeDays += 1;
+        if (d > 0) upDays += 1;
+      }
+    }
+  }
+  const latestCurve = input.equityCurve.at(-1)?.economicPnl ?? economicPnl;
+  const currentDrawdownUsd = Math.max(0, peak - latestCurve);
+  const profitableDaysPct =
+    activeDays >= 3 ? Number(((upDays / activeDays) * 100).toFixed(1)) : null;
+
+  const netFeeDelta = Number((walletIncome + feesPaid).toFixed(2));
+  const accountAgeDays =
+    input.joinDate && input.joinDate > 0
+      ? Math.max(1, Math.floor((nowSec - input.joinDate) / day))
+      : null;
+
+  // Deterministic 0-100 Edge Score across 5 transparent dimensions
+  let score = 20;
+  if (economicPnl > 0) score += Math.min(25, Math.log10(economicPnl + 10) * 4);
+  else if (economicPnl < 0)
+    score -= Math.min(18, Math.log10(Math.abs(economicPnl) + 10) * 3);
+
+  if (winRatePct !== null) score += ((winRatePct - 45) / 55) * 20;
+  if (profitFactor !== null) score += Math.min(15, (profitFactor - 1) * 7);
+  if (profitableDaysPct !== null) score += ((profitableDaysPct - 45) / 55) * 12;
+  if (netFeeDelta > 0) score += 6;
+  if (input.cashflowSummary.houseMoney) score += 6;
+  if (tradeCount >= 50) score += 4;
+  if (volumeUsdc > 0 && economicPnl / volumeUsdc > 0.05) score += 4;
+  const edgeScore = Math.max(0, Math.min(100, Math.round(score)));
+
+  // Behavioral badges
+  const tags: string[] = [];
+  if (input.cashflowSummary.houseMoney) tags.push("House money");
+  if (input.takerTierName) tags.push(input.takerTierName + " tier");
+  if (makerRebate >= 1000) tags.push("Market maker");
+  if (netFeeDelta > 0 && walletIncome >= 250) tags.push("Fee net positive");
+  if (cash >= 25000 && (cashSharePct ?? 0) >= 30) tags.push("Dry powder");
+  if (entries.length >= 5 && avgEntryPrice !== null) {
+    if (avgEntryPrice < 0.28) tags.push("Longshot hunter");
+    else if (avgEntryPrice > 0.72) tags.push("Favorite grinder");
+  }
+  if (medianHoldHours !== null && medianHoldHours < 6 && holdHours.length >= 5)
+    tags.push("Fast scalper");
+  if (accountAgeDays !== null && accountAgeDays <= 45 && dep >= 25000)
+    tags.push("Fresh whale");
+
+  return {
+    edgeScore,
+    openValue,
+    totalEquity,
+    cashSharePct,
+    cashOnCashRoiPct,
+    winRatePct,
+    wins,
+    losses,
+    profitFactor,
+    avgWin,
+    avgLoss,
+    payoffRatio,
+    maxDrawdownUsd: Number(maxDd.toFixed(2)),
+    peakEquity: Number(peak.toFixed(2)),
+    currentDrawdownUsd: Number(currentDrawdownUsd.toFixed(2)),
+    profitableDaysPct,
+    avgEntryPrice,
+    longshotPct,
+    midPct,
+    favoritePct,
+    medianHoldHours,
+    netFeeDelta,
+    accountAgeDays,
+    tags: tags.slice(0, 5),
+  };
+}

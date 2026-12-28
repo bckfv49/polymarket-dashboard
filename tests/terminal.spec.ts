@@ -245,6 +245,153 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
           },
         ],
       });
+    if (path === "/api/markets/profiles/search")
+      return route.fulfill({
+        json: [
+          {
+            wallet,
+            name: "SharpFlow",
+            pseudonym: "Swift-Owl",
+            bio: "",
+            verified: false,
+          },
+        ],
+      });
+    if (path === "/api/markets/winners")
+      return route.fulfill({
+        json: [
+          {
+            rank: 1,
+            wallet,
+            name: "SharpFlow",
+            eventTitle: "Biggest Test Event",
+            eventSlug: "biggest-test-event",
+            pnl: 80000,
+            initialValue: 20000,
+            finalValue: 100000,
+            multiple: 5,
+            resolvedAt: demo.timestamp,
+          },
+        ],
+      });
+    if (path.endsWith("/profile"))
+      return route.fulfill({
+        json: {
+          wallet,
+          name: "SharpFlow",
+          pseudonym: "Swift-Owl",
+          bio: "",
+          verified: false,
+          xUsername: "sharpflow",
+          takerTierName: "Diamond",
+          joinDate: demo.timestamp - 86400 * 60,
+          views: 4200,
+          marketsTraded: 38,
+          biggestWin: 80000,
+          attribution: {
+            economicPnl: 95000,
+            realizedPnl: 90000,
+            unrealizedPnl: 5000,
+            tradePnl: 96000,
+            feesPaid: -4000,
+            makerRebate: 2500,
+            takerRebate: 500,
+            rewardIncome: 0,
+            yieldIncome: 0,
+            referralIncome: 0,
+            walletIncome: 3000,
+            volumeUsdc: 320000,
+            tradeCount: 240,
+          },
+          balances: { pusd: 45000, usdce: 0, usdc: 0, totalCash: 45000 },
+          cashflowSummary: {
+            totalDeposited: 50000,
+            totalWithdrawn: 75000,
+            netDeposited: -25000,
+            depositCount: 2,
+            withdrawalCount: 1,
+            firstDepositAt: demo.timestamp - 86400 * 50,
+            lastDepositAt: demo.timestamp - 86400 * 10,
+            largestDeposit: 30000,
+            largestWithdrawal: 75000,
+            avgDeposit: 25000,
+            houseMoney: true,
+            truncated: false,
+          },
+          cashflows: [
+            {
+              timestamp: demo.timestamp - 86400 * 5,
+              type: "WITHDRAWAL",
+              amount: 75000,
+              txHash: "0xabc12345",
+            },
+            {
+              timestamp: demo.timestamp - 86400 * 10,
+              type: "DEPOSIT",
+              amount: 30000,
+              txHash: "0xdef67890",
+            },
+          ],
+          equityCurve: [
+            {
+              timestamp: demo.timestamp - 86400 * 30,
+              economicPnl: 0,
+              realizedPnl: 0,
+              unrealizedPnl: 0,
+              feesPaid: 0,
+              walletIncome: 0,
+              volumeUsdc: 10000,
+            },
+            {
+              timestamp: demo.timestamp,
+              economicPnl: 95000,
+              realizedPnl: 90000,
+              unrealizedPnl: 5000,
+              feesPaid: -4000,
+              walletIncome: 3000,
+              volumeUsdc: 320000,
+            },
+          ],
+          openPositions: [
+            {
+              title: demo.markets[0].question,
+              outcome: "Yes",
+              eventSlug: demo.markets[0].event,
+              conditionId: "c1",
+              icon: "",
+              size: 4000,
+              avgPrice: 0.4,
+              currentPrice: 0.55,
+              cost: 1600,
+              value: 2200,
+              pnl: 600,
+              pnlPct: 37.5,
+              realizedPnl: 0,
+              endDate: "2026-12-31",
+            },
+          ],
+          closedPositions: [
+            {
+              title: "Closed Test Market",
+              outcome: "Yes",
+              eventSlug: "closed-test",
+              conditionId: "c2",
+              icon: "",
+              size: 10000,
+              avgPrice: 0.3,
+              currentPrice: 1,
+              cost: 3000,
+              value: 0,
+              pnl: 7000,
+              pnlPct: 233.3,
+              realizedPnl: 7000,
+              endDate: "2026-12-01",
+              firstEntryAt: demo.timestamp - 86400 * 20,
+              lastEventAt: demo.timestamp - 86400 * 18,
+            },
+          ],
+        },
+      });
     if (path.startsWith("/api/markets/wallet/"))
       return route.fulfill({
         json: [
@@ -308,5 +455,13 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
   await page.getByText("SharpFlow", { exact: true }).click();
   const walletDialog = page.getByRole("dialog", { name: "Wallet positions" });
   await expect(walletDialog).toBeVisible();
+  await expect(walletDialog.getByText("House money")).toBeVisible();
+  await expect(
+    walletDialog.getByText("PnL attribution (all-time)"),
+  ).toBeVisible();
+  await walletDialog.getByRole("button", { name: /Deposits/ }).click();
+  await expect(walletDialog.getByText("Playing on house money")).toBeVisible();
+  await expect(walletDialog.getByText("0xabc123…")).toBeVisible();
+  await walletDialog.getByRole("button", { name: /Open/ }).click();
   await expect(walletDialog.getByText("$2.2K").first()).toBeVisible();
 });

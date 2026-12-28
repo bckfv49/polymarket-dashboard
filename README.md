@@ -11,7 +11,7 @@ A read-only workspace for following prediction markets. Track probability moves,
 1. Choose a contract in **Top movers**, switch the right rail to **Surge** for unusual 24-hour volume spikes, or open **Events** to inspect multi-outcome probability sums.
 2. Switch between **24H**, **7D**, and **30D** history, toggle odds between **%**, **¢**, **Decimal**, and **American**, or press **⌘K / Ctrl+K** for instant navigation and wallet lookup.
 3. Open any contract to inspect the live cumulative depth chart, run the **Slippage simulator**, review top **Holders & Open Interest**, or size a view with the **Kelly / EV Calculator**.
-4. Switch to **Flow** for the live whale tape or **Traders** to browse the leaderboard and inspect any `0x…` Polymarket wallet's open positions.
+4. Switch to **Flow** for the live whale tape or **Traders** to search any trader by username or `0x…` address, browse sector leaderboards and **Biggest wins**, and open full trader dossiers with all-time deposit/withdrawal ledgers, PnL attribution, live Polygon cash balances, and Edge Scores.
 
 ## Run locally
 

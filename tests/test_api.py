@@ -257,3 +257,127 @@ def test_flow_leaderboard_wallet_and_holders_endpoints(monkeypatch):
 
         holders = client.get("/api/markets/42/holders").json()
         assert holders["openInterest"] == 88500 and holders["yes"][0]["amount"] == 1200
+
+
+def test_profile_search_winners_and_wallet_dossier(monkeypatch):
+    wallet = "0x5555555555555555555555555555555555555555"
+
+    def handle(request):
+        host = request.url.host
+        path = request.url.path
+        if "publicnode" in host or "drpc" in host:
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": 1, "result": "0x" + format(250_000_000, "x")},
+                    {"id": 2, "result": "0x0"},
+                    {"id": 3, "result": "0x0"},
+                ],
+            )
+        if path == "/public-search":
+            return httpx.Response(
+                200,
+                json={
+                    "profiles": [{"proxyWallet": wallet, "name": "DeskAlpha", "pseudonym": "Fox"}]
+                },
+            )
+        if path == "/public-profile":
+            return httpx.Response(200, json={"name": "DeskAlpha", "takerTierName": "Platinum"})
+        if path == "/v2/user-stats":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "trades": 12,
+                        "biggest_win": 9000,
+                        "views": 120,
+                        "join_date": 1767225600,
+                        "all_time_pnl": {
+                            "economic_pnl": 14000,
+                            "realized_pnl": 12000,
+                            "unrealized_pnl": 2000,
+                            "trade_pnl": 15000,
+                            "fees_paid": -1500,
+                            "maker_rebate": 500,
+                            "wallet_income": 500,
+                            "volume_usdc": 80000,
+                            "trade_count": 64,
+                        },
+                    }
+                },
+            )
+        if path == "/v2/user-pnl":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "points": [
+                            {"timestamp": 100, "economic_pnl": 0},
+                            {"timestamp": 200, "economic_pnl": 14000},
+                        ]
+                    }
+                },
+            )
+        if path == "/v2/activity":
+            assert request.url.params["exclude_deposits_withdrawals"] == "false"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "type": "DEPOSIT",
+                            "usdc_size": 5000,
+                            "timestamp": 105,
+                            "transaction_hash": "0x1",
+                        },
+                        {
+                            "type": "WITHDRAWAL",
+                            "usdc_size": 7000,
+                            "timestamp": 180,
+                            "transaction_hash": "0x2",
+                        },
+                    ],
+                    "pagination": {"has_more": False, "next_cursor": None},
+                },
+            )
+        if path == "/v2/positions":
+            return httpx.Response(200, json={"data": []})
+        if path == "/v2/biggest-winners":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "win_rank": 1,
+                            "user_id": wallet,
+                            "user_name": "DeskAlpha",
+                            "event_title": "Macro Rate Cut",
+                            "event_slug": "macro-rate-cut",
+                            "pnl": 9000,
+                            "initial_value": 3000,
+                            "final_value": 12000,
+                            "resolved_at": 190,
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        polymarket, "make_client", lambda: httpx.Client(transport=httpx.MockTransport(handle))
+    )
+    with TestClient(app) as client:
+        hits = client.get("/api/markets/profiles/search?q=Desk").json()
+        assert len(hits) == 1 and hits[0]["wallet"] == wallet
+        assert client.get("/api/markets/profiles/search?q=x").status_code == 422
+
+        wins = client.get("/api/markets/winners?period=WEEK&category=ECONOMICS").json()
+        assert len(wins) == 1 and wins[0]["multiple"] == 4.0
+
+        prof = client.get(f"/api/markets/wallet/{wallet}/profile").json()
+        assert prof["takerTierName"] == "Platinum"
+        assert prof["cashflowSummary"]["totalDeposited"] == 5000
+        assert prof["cashflowSummary"]["totalWithdrawn"] == 7000
+        assert prof["cashflowSummary"]["houseMoney"] is True
+        assert prof["balances"]["pusd"] == 250.0
+        assert prof["attribution"]["feesPaid"] == -1500

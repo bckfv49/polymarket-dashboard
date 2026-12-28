@@ -1,6 +1,7 @@
 import { Alerts, useRules } from "./alerts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 import {
   QueryClient,
   QueryClientProvider,
@@ -524,6 +525,46 @@ function App() {
     const idx = oddsOrder.indexOf(oddsFormat);
     setOddsFormat(oddsOrder[(idx + 1) % oddsOrder.length]);
   }
+  function toggleTheme(e?: React.MouseEvent<HTMLButtonElement>) {
+    const next = !light;
+    const reduced = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    const apply = () => {
+      document.documentElement.dataset.theme = next ? "light" : "dark";
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", next ? "#ffffff" : "#0e131b");
+      flushSync(() => setLight(next));
+    };
+
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    };
+    if (!reduced && typeof doc.startViewTransition === "function") {
+      const rect = e?.currentTarget.getBoundingClientRect();
+      const x = rect ? rect.left + rect.width / 2 : window.innerWidth - 64;
+      const y = rect ? rect.top + rect.height / 2 : 30;
+      const radius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y),
+      );
+      const root = document.documentElement;
+      root.style.setProperty("--theme-x", x + "px");
+      root.style.setProperty("--theme-y", y + "px");
+      root.style.setProperty("--theme-r", Math.ceil(radius) + "px");
+      root.classList.add("theme-vt");
+      const vt = doc.startViewTransition(apply);
+      vt.finished.finally(() => root.classList.remove("theme-vt"));
+      return;
+    }
+
+    if (!reduced) {
+      const root = document.documentElement;
+      root.classList.add("theme-switching");
+      window.setTimeout(() => root.classList.remove("theme-switching"), 320);
+    }
+    setLight(next);
+  }
   const themeLabel = light ? "Use dark theme" : "Use light theme";
   const navIcons = [LayoutGrid, Activity, Trophy, Box, Star];
 
@@ -629,12 +670,14 @@ function App() {
               }}
             />
             <button
-              className="icon"
+              className="icon theme-btn"
               title={themeLabel}
               aria-label={themeLabel}
-              onClick={() => setLight(!light)}
+              onClick={toggleTheme}
             >
-              {light ? <Moon /> : <Sun />}
+              <span key={light ? "light" : "dark"} className="theme-glyph">
+                {light ? <Moon /> : <Sun />}
+              </span>
             </button>
             <a
               className="icon github"
@@ -715,186 +758,188 @@ function App() {
               </div>
             )}
 
-            {page === "Flow" && (
-              <FlowView
-                sample={sample}
-                markets={available}
-                oddsFormat={oddsFormat}
-                onOpenMarket={open}
-                onInspectWallet={(wallet, label) =>
-                  setWalletInspect({ wallet, label })
-                }
-              />
-            )}
+            <div key={page} className="page-stage">
+              {page === "Flow" && (
+                <FlowView
+                  sample={sample}
+                  markets={available}
+                  oddsFormat={oddsFormat}
+                  onOpenMarket={open}
+                  onInspectWallet={(wallet, label) =>
+                    setWalletInspect({ wallet, label })
+                  }
+                />
+              )}
 
-            {page === "Traders" && (
-              <TradersView
-                sample={sample}
-                onInspectWallet={(wallet, label) =>
-                  setWalletInspect({ wallet, label })
-                }
-              />
-            )}
+              {page === "Traders" && (
+                <TradersView
+                  sample={sample}
+                  onInspectWallet={(wallet, label) =>
+                    setWalletInspect({ wallet, label })
+                  }
+                />
+              )}
 
-            {isScreenerPage && (
-              <>
-                {!emptyList && (
-                  <Stats
-                    rows={rows}
-                    watch={isWatch}
-                    category={category}
-                    onSelectCategory={setCategory}
-                  />
-                )}
-                {market &&
-                  (page === "Landscape" ? (
-                    <Landscape
+              {isScreenerPage && (
+                <>
+                  {!emptyList && (
+                    <Stats
                       rows={rows}
+                      watch={isWatch}
+                      category={category}
+                      onSelectCategory={setCategory}
+                    />
+                  )}
+                  {market &&
+                    (page === "Landscape" ? (
+                      <Landscape
+                        rows={rows}
+                        timestamp={data.timestamp}
+                        oddsFormat={oddsFormat}
+                        open={open}
+                      />
+                    ) : (
+                      <div className="split">
+                        <MarketPanel
+                          alerts={alerts}
+                          market={market}
+                          rows={rows}
+                          sample={sample}
+                          saved={watch.includes(market.id)}
+                          oddsFormat={oddsFormat}
+                          toggle={() => toggle(market.id)}
+                          choose={choose}
+                          open={() => open(market)}
+                          onInspectWallet={(wallet, label) =>
+                            setWalletInspect({ wallet, label })
+                          }
+                        />
+                        <Movers
+                          rows={rows}
+                          choose={choose}
+                          selected={market.id}
+                          oddsFormat={oddsFormat}
+                        />
+                      </div>
+                    ))}
+                  {!emptyList && (
+                    <>
+                      <div className="toolbar">
+                        <div className="search">
+                          <Search />
+                          <input
+                            aria-label="Search markets"
+                            placeholder="Search markets"
+                            maxLength={80}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === "Enter" &&
+                                canSearch &&
+                                !e.nativeEvent.isComposing
+                              ) {
+                                e.preventDefault();
+                                setCatalog(true);
+                              }
+                            }}
+                            value={text}
+                            ref={search}
+                            onChange={(e) => setText(e.target.value)}
+                          />
+                          {canSearch && (
+                            <button
+                              className="catalog"
+                              title="Search all of Polymarket (Enter)"
+                              aria-label="Search all of Polymarket"
+                              onClick={() => setCatalog(true)}
+                            >
+                              <CornerDownLeft />
+                            </button>
+                          )}
+                          {text ? (
+                            <button
+                              aria-label="Clear search"
+                              onClick={() => {
+                                setText("");
+                                search.current?.focus();
+                              }}
+                            >
+                              <X />
+                            </button>
+                          ) : (
+                            <kbd>/</kbd>
+                          )}
+                        </div>
+                        <Controls
+                          category={category}
+                          categories={categories.filter(
+                            (c) =>
+                              c === category ||
+                              source.some((m) => m.category === c),
+                          )}
+                          select={setCategory}
+                          filters={filters}
+                          apply={setFilters}
+                          rows={rows}
+                          timestamp={data.timestamp}
+                        />
+                      </div>
+                      <PresetBar preset={preset} select={setPreset} />
+                    </>
+                  )}
+                  {rows.length ? (
+                    <MarketTable
+                      scope={JSON.stringify([
+                        page,
+                        category,
+                        preset,
+                        filters,
+                        text,
+                      ])}
                       timestamp={data.timestamp}
+                      rows={rows}
+                      sample={sample}
+                      watch={watch}
                       oddsFormat={oddsFormat}
+                      toggle={toggle}
                       open={open}
                     />
                   ) : (
-                    <div className="split">
-                      <MarketPanel
-                        alerts={alerts}
-                        market={market}
-                        rows={rows}
-                        sample={sample}
-                        saved={watch.includes(market.id)}
-                        oddsFormat={oddsFormat}
-                        toggle={() => toggle(market.id)}
-                        choose={choose}
-                        open={() => open(market)}
-                        onInspectWallet={(wallet, label) =>
-                          setWalletInspect({ wallet, label })
-                        }
-                      />
-                      <Movers
-                        rows={rows}
-                        choose={choose}
-                        selected={market.id}
-                        oddsFormat={oddsFormat}
-                      />
+                    <div className="empty big" role="status">
+                      {busy ? (
+                        "Loading saved markets…"
+                      ) : emptyList ? (
+                        <>
+                          <Star />
+                          <h2>Your watchlist is empty</h2>
+                          <p>Star a market to follow it here on this device.</p>
+                          <button
+                            className="control"
+                            onClick={() => navigate("Markets")}
+                          >
+                            Browse markets
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <h2>No matches</h2>
+                          {canSearch && (
+                            <button
+                              className="control primary"
+                              onClick={() => setCatalog(true)}
+                            >
+                              Search all of Polymarket
+                            </button>
+                          )}
+                          <button className="control" onClick={reset}>
+                            Clear search and filters
+                          </button>
+                        </>
+                      )}
                     </div>
-                  ))}
-                {!emptyList && (
-                  <>
-                    <div className="toolbar">
-                      <div className="search">
-                        <Search />
-                        <input
-                          aria-label="Search markets"
-                          placeholder="Search markets"
-                          maxLength={80}
-                          onKeyDown={(e) => {
-                            if (
-                              e.key === "Enter" &&
-                              canSearch &&
-                              !e.nativeEvent.isComposing
-                            ) {
-                              e.preventDefault();
-                              setCatalog(true);
-                            }
-                          }}
-                          value={text}
-                          ref={search}
-                          onChange={(e) => setText(e.target.value)}
-                        />
-                        {canSearch && (
-                          <button
-                            className="catalog"
-                            title="Search all of Polymarket (Enter)"
-                            aria-label="Search all of Polymarket"
-                            onClick={() => setCatalog(true)}
-                          >
-                            <CornerDownLeft />
-                          </button>
-                        )}
-                        {text ? (
-                          <button
-                            aria-label="Clear search"
-                            onClick={() => {
-                              setText("");
-                              search.current?.focus();
-                            }}
-                          >
-                            <X />
-                          </button>
-                        ) : (
-                          <kbd>/</kbd>
-                        )}
-                      </div>
-                      <Controls
-                        category={category}
-                        categories={categories.filter(
-                          (c) =>
-                            c === category ||
-                            source.some((m) => m.category === c),
-                        )}
-                        select={setCategory}
-                        filters={filters}
-                        apply={setFilters}
-                        rows={rows}
-                        timestamp={data.timestamp}
-                      />
-                    </div>
-                    <PresetBar preset={preset} select={setPreset} />
-                  </>
-                )}
-                {rows.length ? (
-                  <MarketTable
-                    scope={JSON.stringify([
-                      page,
-                      category,
-                      preset,
-                      filters,
-                      text,
-                    ])}
-                    timestamp={data.timestamp}
-                    rows={rows}
-                    sample={sample}
-                    watch={watch}
-                    oddsFormat={oddsFormat}
-                    toggle={toggle}
-                    open={open}
-                  />
-                ) : (
-                  <div className="empty big" role="status">
-                    {busy ? (
-                      "Loading saved markets…"
-                    ) : emptyList ? (
-                      <>
-                        <Star />
-                        <h2>Your watchlist is empty</h2>
-                        <p>Star a market to follow it here on this device.</p>
-                        <button
-                          className="control"
-                          onClick={() => navigate("Markets")}
-                        >
-                          Browse markets
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <h2>No matches</h2>
-                        {canSearch && (
-                          <button
-                            className="control primary"
-                            onClick={() => setCatalog(true)}
-                          >
-                            Search all of Polymarket
-                          </button>
-                        )}
-                        <button className="control" onClick={reset}>
-                          Clear search and filters
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
+                  )}
+                </>
+              )}
+            </div>
 
             {catalog && (
               <Catalog
@@ -917,7 +962,7 @@ function App() {
                 onNavigate={navigate}
                 onOpenMarket={open}
                 onSelectPreset={setPreset}
-                onToggleTheme={() => setLight((v) => !v)}
+                onToggleTheme={() => toggleTheme()}
                 onCycleOdds={cycleOdds}
                 onExportCsv={() => exportMarketsCsv(rows, data.timestamp)}
                 onInspectWallet={(wallet) => setWalletInspect({ wallet })}

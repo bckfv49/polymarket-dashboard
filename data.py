@@ -21,6 +21,7 @@ class Feed:
         self.refresh_lock = Lock()
         self.caches = {
             "search": TTLCache(32, ttl=120),
+            "profiles": TTLCache(64, ttl=60),
             "market": TTLCache(256, ttl=120),
             "intraday": TTLCache(128, ttl=60),
             "history": TTLCache(512, ttl=300),
@@ -28,8 +29,10 @@ class Feed:
             "trades": TTLCache(64, ttl=15),
             "holders": TTLCache(64, ttl=60),
             "flow": TTLCache(16, ttl=15),
-            "leaderboard": TTLCache(8, ttl=120),
+            "leaderboard": TTLCache(32, ttl=120),
+            "winners": TTLCache(32, ttl=120),
             "wallet": TTLCache(64, ttl=30),
+            "profile": TTLCache(48, ttl=45),
         }
         self.lock = Lock()
         self.stripes = [Lock() for _ in range(64)]
