@@ -60,7 +60,7 @@ export function useLiveQuote(
 
     let closed = false;
     let attempts = 0;
-    let resyncing = false;
+    let healthySince: number | null = null;
     let ws: WebSocket | null = null;
     let pingTimer: number | undefined;
     let retryTimer: number | undefined;
@@ -87,6 +87,7 @@ export function useLiveQuote(
     function publishBook() {
       flushFrame = undefined;
       if (closed || !book) return;
+      healthySince ??= Date.now();
       const bids = book.bids.slice(0, 20);
       const asks = book.asks.slice(0, 20);
       const bid = bids[0]?.[0] ?? null;
@@ -121,7 +122,7 @@ export function useLiveQuote(
       }
     }
 
-    function applyEvent(msg: Record<string, unknown>, socket: WebSocket) {
+    function applyEvent(msg: Record<string, unknown>) {
       const asset = msg.asset_id ?? msg.assetId;
       if (asset && String(asset) !== tokenId) return;
 
@@ -157,11 +158,7 @@ export function useLiveQuote(
             if (book.seq !== null) {
               if (item.epoch === book.epoch && item.seq <= book.seq) continue;
               if (item.epoch !== book.epoch || item.seq !== book.seq + 1) {
-                book = null;
-                cancelPendingPublish();
-                resyncing = true;
-                setState(emptyState);
-                socket.close();
+                disconnect();
                 return;
               }
             }
@@ -193,6 +190,7 @@ export function useLiveQuote(
       if (eventType === "last_trade_price") {
         const p = quoteNumber(msg.price);
         if (Number.isFinite(p) && p >= 0 && p <= 1) {
+          healthySince ??= Date.now();
           const flash = triggerFlash(p);
           setState((cur) => ({
             ...cur,
@@ -208,6 +206,8 @@ export function useLiveQuote(
       window.clearInterval(pingTimer);
       window.clearTimeout(retryTimer);
       cancelPendingPublish();
+      window.clearTimeout(flashTimerRef.current);
+      healthySince = null;
       const socket = ws;
       ws = null;
       book = null;
@@ -221,25 +221,36 @@ export function useLiveQuote(
       }
     }
 
+    function disconnect() {
+      // A handshake alone does not mean the stream has recovered.
+      if (healthySince !== null && Date.now() - healthySince >= 30000)
+        attempts = 0;
+      teardownSocket();
+      setState(emptyState);
+      if (closed || document.hidden || attempts >= 8) return;
+      const delay = Math.min(30000, 1000 * 2 ** attempts);
+      attempts++;
+      retryTimer = window.setTimeout(connect, delay);
+    }
+
     function connect() {
-      if (closed || document.hidden) return;
+      if (closed || document.hidden || ws) return;
       window.clearTimeout(retryTimer);
       let socket: WebSocket;
       try {
         socket = new WebSocket(CLOB_WS);
       } catch {
+        disconnect();
         return;
       }
       ws = socket;
       socket.addEventListener("open", () => {
         if (closed || ws !== socket) return;
-        attempts = 0;
-        resyncing = false;
-        socket.send(JSON.stringify({ assets_ids: [tokenId], type: "market" }));
         pingTimer = window.setInterval(() => {
           if (ws === socket && socket.readyState === WebSocket.OPEN)
             socket.send("PING");
         }, 10000);
+        socket.send(JSON.stringify({ assets_ids: [tokenId], type: "market" }));
       });
       socket.addEventListener("message", (event) => {
         if (
@@ -255,39 +266,20 @@ export function useLiveQuote(
             for (const item of parsed) {
               if (ws !== socket) break;
               if (item && typeof item === "object")
-                applyEvent(item as Record<string, unknown>, socket);
+                applyEvent(item as Record<string, unknown>);
             }
           } else if (parsed && typeof parsed === "object") {
-            applyEvent(parsed as Record<string, unknown>, socket);
+            applyEvent(parsed as Record<string, unknown>);
           }
         } catch {
           /* Ignore non-JSON frames */
         }
       });
-      socket.addEventListener("close", () => {
-        if (ws !== socket) return;
-        ws = null;
-        window.clearInterval(pingTimer);
-        cancelPendingPublish();
-        if (closed) return;
-        book = null;
-        lastPriceRef.current = null;
-        setState(emptyState);
-        if (document.hidden) return;
-        if (resyncing) {
-          resyncing = false;
-          retryTimer = window.setTimeout(connect, 150);
-          return;
-        }
-        if (attempts < 8) {
-          const delay = Math.min(30000, 1000 * 2 ** Math.min(attempts, 5));
-          attempts += 1;
-          retryTimer = window.setTimeout(connect, delay);
-        }
-      });
-      socket.addEventListener("error", () => {
-        if (ws === socket) socket.close();
-      });
+      const onDisconnect = () => {
+        if (ws === socket) disconnect();
+      };
+      socket.addEventListener("close", onDisconnect);
+      socket.addEventListener("error", onDisconnect);
     }
 
     function onVisibility() {
@@ -314,7 +306,6 @@ export function useLiveQuote(
       closed = true;
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", onOnline);
-      window.clearTimeout(flashTimerRef.current);
       teardownSocket();
     };
   }, [tokenId, enabled]);

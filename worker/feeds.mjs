@@ -139,6 +139,7 @@ async function remote(path, params, signal, timeoutMs = requestTimeout) {
     signal:
       signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : timeout,
     headers: { Accept: "application/json" },
+    cache: url.pathname === "/book" ? "no-store" : undefined,
   });
   if (!res.ok) throw Error(url.pathname + " returned " + res.status);
   return res.json();
@@ -181,7 +182,7 @@ async function cached(key, ttl, signal, load) {
   async function read(sharedSignal) {
     const value = await load(sharedSignal);
     sharedSignal?.throwIfAborted();
-    if (key.startsWith("profile:") && value.partial) return value;
+    if (!ttl || (key.startsWith("profile:") && value.partial)) return value;
     return put(key, value, ttl);
   }
 
@@ -1096,7 +1097,7 @@ export async function api(url, source, signal) {
     return json(
       await cached(
         id + ":" + mode,
-        { history: 300, intraday: 60, book: 10, trades: 15, holders: 60 }[mode],
+        { history: 300, intraday: 60, book: 0, trades: 15, holders: 60 }[mode],
         signal,
         (s) => detail(market, mode, s),
       ),

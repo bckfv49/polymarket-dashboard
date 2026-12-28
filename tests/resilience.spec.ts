@@ -265,7 +265,7 @@ test("long outcomes and large holder positions fit the narrow market dialog", as
   }
 });
 
-test("background refresh failures preserve loaded flow and trades and neutral states stay uncolored", async ({
+test("background refresh failures preserve loaded flow and neutral states stay uncolored", async ({
   page,
 }) => {
   await mockLiveFeeds(page);
@@ -277,9 +277,9 @@ test("background refresh failures preserve loaded flow and trades and neutral st
     .getByLabel("Leaderboard summary")
     .locator("dd")
     .filter({ hasText: "—" });
+  await expect(kpi).toHaveCount(3);
   for (const el of await kpi.all()) {
-    expect(await el.getAttribute("class")).not.toContain("up");
-    expect(await el.getAttribute("class")).not.toContain("down");
+    await expect(el).not.toHaveClass(/\b(up|down)\b/);
   }
 
   await page.locator("nav").getByRole("button", { name: "Flow" }).click();

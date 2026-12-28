@@ -856,3 +856,40 @@ def test_wallet_profile_fails_fast_when_mandatory_stats_missing():
             assert elapsed < 1.0
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("status", [200, 502])
+def test_unusable_wallet_stats_never_start_optional_requests(status):
+    paths = []
+
+    def handle(request):
+        paths.append(request.url.path)
+        return httpx.Response(status, json={"data": None})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises((ValueError, httpx.HTTPStatusError)):
+            polymarket.fetch_wallet_profile(client, "0x" + "1" * 40)
+    assert paths == ["/v2/user-stats"]
+
+
+def test_order_book_recovery_does_not_replay_an_earlier_snapshot(monkeypatch):
+    asks = iter(("0.55", "0.73"))
+
+    def handle(request):
+        if request.url.path == "/book":
+            return httpx.Response(
+                200,
+                json={
+                    "bids": [],
+                    "asks": [{"price": next(asks), "size": "5"}],
+                    "timestamp": "100000",
+                },
+            )
+        return httpx.Response(200, json=[ROW])
+
+    monkeypatch.setattr(
+        polymarket, "make_client", lambda: httpx.Client(transport=httpx.MockTransport(handle))
+    )
+    with TestClient(app) as client:
+        assert client.get("/api/markets/42/book").json()["asks"][0][0] == 0.55
+        assert client.get("/api/markets/42/book").json()["asks"][0][0] == 0.73

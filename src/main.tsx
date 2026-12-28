@@ -36,6 +36,9 @@ import {
   X,
 } from "lucide-react";
 import { get, marketQuery, MissingMarketError, useWalletProfile } from "./api";
+import { CommandPalette } from "./CommandPalette";
+import { FlowView } from "./Flow";
+import { TradersView } from "./Traders";
 import { MarketPanel, Movers } from "./MarketPanel";
 import { Controls, exportMarketsCsv, MarketTable, PresetBar } from "./Table";
 import { Close, liveFeedUrl, Modal, Thumbnail } from "./ui";
@@ -65,17 +68,14 @@ import "./styles.css";
 const client = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
 });
-const loadFlow = () => import("./Flow");
-const loadTraders = () => import("./Traders");
-const loadLandscape = () => import("./Landscape");
-const loadPalette = () => import("./CommandPalette");
+const landscapeQuery = {
+  queryKey: ["chunk", "landscape"],
+  queryFn: () => import("./Landscape"),
+  staleTime: "static",
+} as const;
 
-function prefetchChunk(key: string, loader: () => Promise<unknown>) {
-  void client.prefetchQuery({
-    queryKey: ["chunk", key],
-    queryFn: loader,
-    staleTime: "static",
-  });
+function prefetchLandscape() {
+  void client.prefetchQuery(landscapeQuery);
 }
 
 function useStableArray<T>(items: T[]): T[] {
@@ -401,94 +401,16 @@ function LazyFallback({ isError, label }: { isError: boolean; label: string }) {
   );
 }
 
-function FlowTab({
-  onMounted,
-  ...props
-}: ComponentProps<typeof import("./Flow").FlowView> & {
-  onMounted?: () => void;
-}) {
-  const mod = useQuery({
-    queryKey: ["chunk", "flow"],
-    queryFn: loadFlow,
-    staleTime: "static",
-  });
-  const View = mod.data?.FlowView;
-  useEffect(() => {
-    if (View) onMounted?.();
-  }, [View, onMounted]);
-  return View ? (
-    <View {...props} />
-  ) : (
-    <LazyFallback isError={mod.isError} label="trade flow" />
-  );
-}
-
-function TradersTab({
-  onMounted,
-  ...props
-}: ComponentProps<typeof import("./Traders").TradersView> & {
-  onMounted?: () => void;
-}) {
-  const mod = useQuery({
-    queryKey: ["chunk", "traders"],
-    queryFn: loadTraders,
-    staleTime: "static",
-  });
-  const View = mod.data?.TradersView;
-  useEffect(() => {
-    if (View) onMounted?.();
-  }, [View, onMounted]);
-  return View ? (
-    <View {...props} />
-  ) : (
-    <LazyFallback isError={mod.isError} label="traders view" />
-  );
-}
-
 function LandscapeTab(
   props: ComponentProps<typeof import("./Landscape").Landscape>,
 ) {
-  const mod = useQuery({
-    queryKey: ["chunk", "landscape"],
-    queryFn: loadLandscape,
-    staleTime: "static",
-  });
+  const mod = useQuery(landscapeQuery);
   const View = mod.data?.Landscape;
   return View ? (
     <View {...props} />
   ) : (
     <LazyFallback isError={mod.isError} label="market landscape" />
   );
-}
-
-function PaletteDialog(
-  props: ComponentProps<typeof import("./CommandPalette").CommandPalette>,
-) {
-  const mod = useQuery({
-    queryKey: ["chunk", "palette"],
-    queryFn: loadPalette,
-    staleTime: "static",
-  });
-  const View = mod.data?.CommandPalette;
-  if (!View)
-    return (
-      <Modal label="Command palette" close={props.close}>
-        <div className="dialog-heading">
-          <h2>
-            {mod.isError
-              ? "Unable to load command palette"
-              : "Loading commands…"}
-          </h2>
-          <Close close={props.close} />
-        </div>
-        {mod.isError && (
-          <button className="control" onClick={() => location.reload()}>
-            Reload terminal
-          </button>
-        )}
-      </Modal>
-    );
-  return <View {...props} />;
 }
 
 function WalletDialog({
@@ -568,13 +490,6 @@ function App() {
   const [detail, setDetail] = useState(location.hash.slice(1));
   const search = useRef<HTMLInputElement>(null);
   const nav = useRef<HTMLElement>(null);
-  const pendingSearchFocus = useRef(false);
-  const flushPendingSearchFocus = useCallback(() => {
-    if (!pendingSearchFocus.current) return;
-    pendingSearchFocus.current = false;
-    if (document.querySelector("dialog[open]")) return;
-    document.querySelector<HTMLInputElement>("main .search input")?.focus();
-  }, []);
   useEffect(() => {
     const strip = nav.current;
     const active = strip?.querySelector("button[aria-current]");
@@ -760,9 +675,6 @@ function App() {
           if (field) {
             e.preventDefault();
             field.focus();
-          } else if (page === "Flow" || page === "Traders") {
-            e.preventDefault();
-            pendingSearchFocus.current = true;
           }
           return;
         }
@@ -826,7 +738,6 @@ function App() {
       setFilters(screener.current?.filters ?? loadFilters());
       screener.current = null;
     }
-    pendingSearchFocus.current = false;
     setWalletInspect(null);
     setCatalog(false);
     setPalette(false);
@@ -943,13 +854,7 @@ function App() {
             {pages.map((name, i) => {
               const Icon = navIcons[i];
               const prefetch =
-                name === "Flow"
-                  ? () => prefetchChunk("flow", loadFlow)
-                  : name === "Traders"
-                    ? () => prefetchChunk("traders", loadTraders)
-                    : name === "Landscape"
-                      ? () => prefetchChunk("landscape", loadLandscape)
-                      : undefined;
+                name === "Landscape" ? prefetchLandscape : undefined;
               return (
                 <button
                   key={name}
@@ -1021,8 +926,6 @@ function App() {
               title="Command palette (Ctrl+K / ⌘K)"
               aria-label="Open command palette"
               disabled={!data}
-              onPointerEnter={() => prefetchChunk("palette", loadPalette)}
-              onFocus={() => prefetchChunk("palette", loadPalette)}
               onClick={() => setPalette(true)}
             >
               <Command size={14} />
@@ -1135,8 +1038,7 @@ function App() {
 
             <div key={page} className="page-stage">
               {page === "Flow" && (
-                <FlowTab
-                  onMounted={flushPendingSearchFocus}
+                <FlowView
                   sample={sampleMode}
                   markets={sample ? [] : available}
                   oddsFormat={oddsFormat}
@@ -1148,8 +1050,7 @@ function App() {
               )}
 
               {page === "Traders" && (
-                <TradersTab
-                  onMounted={flushPendingSearchFocus}
+                <TradersView
                   sample={sampleMode}
                   recent={recentTraders.recent}
                   clearRecent={recentTraders.clear}
@@ -1344,7 +1245,7 @@ function App() {
             )}
 
             {palette && data && (
-              <PaletteDialog
+              <CommandPalette
                 markets={available}
                 oddsFormat={oddsFormat}
                 light={light}

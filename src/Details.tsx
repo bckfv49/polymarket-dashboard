@@ -36,14 +36,6 @@ type Trade = {
   outcome: string;
 };
 
-function useTape<T>(id: string, kind: "book" | "trades", poll = true) {
-  return useQuery({
-    queryKey: [kind, id],
-    queryFn: ({ signal }) => get<T>("/" + id + "/" + kind, signal),
-    refetchInterval: poll ? 15000 : false,
-  });
-}
-
 const shares = (n: number) =>
   n.toLocaleString("en-US", { maximumFractionDigits: 2 });
 const cents = (n: number) => Number((n * 100).toFixed(2)) + "¢";
@@ -250,11 +242,17 @@ function Depth({
   paused?: boolean;
 }) {
   const streamingBook = Boolean(live?.connected && live?.bids && live?.asks);
-  const { data, isError, isFetching, refetch } = useTape<Book>(
-    id,
-    "book",
-    !paused && !streamingBook,
-  );
+  const needsBook = !paused && !streamingBook;
+  const snapshot = useQuery({
+    // Switching sources detaches the old query and cancels any in-flight snapshot.
+    queryKey: ["book", id, needsBook],
+    queryFn: ({ signal }) => get<Book>("/" + id + "/book", signal),
+    enabled: needsBook,
+    gcTime: 0,
+    refetchInterval: needsBook ? 15000 : false,
+  });
+  const { isError, isFetching, refetch } = snapshot;
+  const data = snapshot.isFetchedAfterMount ? snapshot.data : undefined;
   const [simSide, setSimSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState("2500");
   const simUsd = Number(amount);
@@ -282,7 +280,7 @@ function Depth({
     return validAmount ? simulateExecution(levels, simUsd, simSide) : null;
   }, [bids, asks, simSide, simUsd, validAmount]);
 
-  if (isError && !bids && !asks)
+  if (isError && !streamingBook && !data?.bids.length && !data?.asks.length)
     return (
       <button
         className="control"
@@ -331,7 +329,11 @@ function Depth({
         {isError && !live?.bids && (
           <p role="status">
             Last available order book.{" "}
-            <button className="inline-link" onClick={() => refetch()}>
+            <button
+              className="inline-link"
+              disabled={isFetching}
+              onClick={() => refetch()}
+            >
               Retry order book
             </button>
           </p>
@@ -480,11 +482,12 @@ function Depth({
 }
 
 function Trades({ id, paused = false }: { id: string; paused?: boolean }) {
-  const { data, isError, isFetching, refetch } = useTape<Trade[]>(
-    id,
-    "trades",
-    !paused,
-  );
+  const { data, isError, isFetching, refetch } = useQuery({
+    queryKey: ["trades", id],
+    queryFn: ({ signal }) => get<Trade[]>("/" + id + "/trades", signal),
+    enabled: !paused,
+    refetchInterval: paused ? false : 15000,
+  });
   const stats = useMemo(() => {
     const rows = data ?? [];
     const buyUsd = rows
@@ -500,15 +503,18 @@ function Trades({ id, paused = false }: { id: string; paused?: boolean }) {
     };
   }, [data]);
 
-  if (isError && !data)
+  if (isError && !data?.length)
     return (
-      <button
-        className="control"
-        disabled={isFetching}
-        onClick={() => refetch()}
-      >
-        Retry trades
-      </button>
+      <p role="status">
+        Could not load trades.{" "}
+        <button
+          className="control"
+          disabled={isFetching}
+          onClick={() => refetch()}
+        >
+          Retry trades
+        </button>
+      </p>
     );
   if (!data)
     return (

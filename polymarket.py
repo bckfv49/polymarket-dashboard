@@ -749,11 +749,18 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
                 pass
         return open_positions, open_value, open_unavailable, open_truncated
 
-    pool = ThreadPoolExecutor(max_workers=9)
-    aborted = False
-    try:
+    stats_raw = get_json(f"{DATA_API}/user-stats", {"user": address})
+    st = stats_raw.get("data") if isinstance(stats_raw, dict) else None
+    all_pnl = st.get("all_time_pnl") if isinstance(st, dict) else None
+    if (
+        not isinstance(all_pnl, dict)
+        or number(all_pnl.get("economic_pnl")) is None
+        or number(all_pnl.get("fees_paid")) is None
+    ):
+        raise ValueError("Missing all-time wallet stats")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
         f_pub = pool.submit(get_json, f"{GAMMA_ROOT}/public-profile", {"address": address})
-        f_stats = pool.submit(get_json, f"{DATA_API}/user-stats", {"user": address})
         f_pnl = pool.submit(
             get_json, f"{DATA_API}/user-pnl", {"user": address, "interval": "all", "fidelity": "1d"}
         )
@@ -790,16 +797,6 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             except (httpx.HTTPError, ValueError):
                 return None
 
-        stats_raw = f_stats.result()
-        st = stats_raw.get("data") if isinstance(stats_raw, dict) else None
-        all_pnl = st.get("all_time_pnl") if isinstance(st, dict) else None
-        if (
-            not isinstance(all_pnl, dict)
-            or number(all_pnl.get("economic_pnl")) is None
-            or number(all_pnl.get("fees_paid")) is None
-        ):
-            raise ValueError("Missing all-time wallet stats")
-
         pub = safe(f_pub)
         pnl_raw = safe(f_pnl)
         open_positions, open_value, open_unavailable, open_truncated = f_open.result()
@@ -808,11 +805,6 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         cf = safe(f_cf)
         pay = safe(f_pay)
         balances = safe(f_cash)
-    except BaseException:
-        aborted = True
-        raise
-    finally:
-        pool.shutdown(wait=not aborted, cancel_futures=aborted)
 
     cashflows, cf_truncated, cf_interrupted = cf or ([], False, True)
     payouts, payouts_truncated, payouts_interrupted = pay or ([], False, True)

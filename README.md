@@ -80,7 +80,7 @@ The Python client is also usable on its own via `python fetch_markets.py` and `p
 | Markets, search, 1h/24h/7d changes & 7d volume | Gamma | 2 minutes |
 | Intraday history at five-minute resolution | Data API v2 | 1 minute |
 | Monthly history at hourly resolution | Data API v2 | 5 minutes |
-| Top twenty bid and ask levels + live ticks | CLOB REST & WS | 10 seconds / live |
+| Top twenty bid and ask levels + live ticks | CLOB REST & WS | Fresh snapshot / live |
 | Recent trades & global whale flow | Data API v2 | 15 seconds |
 | Market holders & open interest | Data API v2 | 1 minute |
 | Trader leaderboard | Data API v2 | 2 minutes |

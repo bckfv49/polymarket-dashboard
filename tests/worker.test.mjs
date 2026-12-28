@@ -938,3 +938,23 @@ test("Worker caches market searches case-insensitively and validates icon origin
     "",
   );
 });
+
+test("the first book after a stream disconnect bypasses the previous snapshot", async (t) => {
+  const asks = [0.55, 0.73];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (new URL(url).pathname === "/markets")
+      return Response.json([{ ...market, id: "99401" }]);
+    return Response.json({
+      timestamp: Date.now(),
+      bids: [],
+      asks: [{ price: asks.shift(), size: 5 }],
+    });
+  });
+  const url = new URL("https://example.org/api/markets/99401/book");
+  for (const price of [0.55, 0.73]) {
+    const book = await (
+      await api(url, {}, new AbortController().signal)
+    ).json();
+    assert.equal(book.asks[0][0], price);
+  }
+});

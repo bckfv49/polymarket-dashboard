@@ -27,7 +27,6 @@ class Feed:
             "market": TTLCache(256, ttl=120),
             "intraday": TTLCache(128, ttl=60),
             "history": TTLCache(512, ttl=300),
-            "book": TTLCache(64, ttl=10),
             "trades": TTLCache(64, ttl=15),
             "holders": TTLCache(64, ttl=60),
             "flow": TTLCache(16, ttl=15),
@@ -71,10 +70,11 @@ class Feed:
         }
 
     def cached(self, name, key, fetch):
-        cache = self.caches[name]
+        # Share in-flight book requests, but never replay a pre-disconnect quote.
+        cache = None if name == "book" else self.caches[name]
         request = (name, key)
         with self.lock:
-            if key in cache:
+            if cache is not None and key in cache:
                 return cache[key]
             future = self.pending.get(request)
             owner = future is None
@@ -85,7 +85,7 @@ class Feed:
         try:
             with self.limit:
                 value = fetch(self.client, key)
-            if name != "profile" or not value.get("partial"):
+            if cache is not None and (name != "profile" or not value.get("partial")):
                 with self.lock:
                     cache[key] = value
             future.set_result(value)
