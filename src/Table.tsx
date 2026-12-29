@@ -26,7 +26,7 @@ import {
   type ScreenerPreset,
   type Sort,
 } from "./market";
-import { Change, Close, Modal, StarButton, Thumbnail } from "./ui";
+import { Change, Close, Modal, shortcutKey, StarButton, Thumbnail } from "./ui";
 import { Spark } from "./Chart";
 
 const presetDefs: [ScreenerPreset, string][] = [
@@ -365,15 +365,14 @@ export const MarketTable = memo(function MarketTable({
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (!body.current || !["j", "k", "s"].includes(e.key)) return;
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = shortcutKey(e);
+      if (!body.current || !["j", "k", "s"].includes(key)) return;
       if (document.querySelector("dialog[open]")) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const current =
         body.current.querySelector<HTMLTableRowElement>("tr:focus-within")
           ?.sectionRowIndex ?? -1;
-      if (e.key === "s") {
+      if (key === "s") {
         if (!visible[current] || e.repeat) return;
         e.preventDefault();
         toggle(visible[current].id);
@@ -381,7 +380,7 @@ export const MarketTable = memo(function MarketTable({
       }
       e.preventDefault();
       const next =
-        e.key === "j"
+        key === "j"
           ? Math.min(visible.length - 1, current + 1)
           : Math.max(0, current - 1);
       const title =

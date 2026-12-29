@@ -805,3 +805,160 @@ test("recent traders ignore legacy history with unknown sources", async ({
   await page.getByLabel("Search trader by username or 0x wallet").click();
   await expect(page.getByRole("listbox")).toHaveCount(0);
 });
+
+test("modal backdrop requires both ends of a pointer gesture outside", async ({
+  page,
+}) => {
+  await page.goto("/?sample=1");
+  await page.getByRole("button", { name: "Price alerts" }).click();
+  const dialog = page.getByRole("dialog", { name: "Price alerts" });
+  const title = dialog.getByRole("heading");
+  await title.hover();
+  await page.mouse.down();
+  await page.mouse.move(2, 2);
+  await page.mouse.up();
+  await expect(dialog).toBeVisible();
+  await page.mouse.down();
+  await title.hover();
+  await page.mouse.up();
+  await expect(dialog).toBeVisible();
+  await page.mouse.click(2, 2);
+  await expect(dialog).toHaveCount(0);
+});
+
+async function shortcut(
+  page: Page,
+  key: string,
+  code: string,
+  modifiers: Pick<KeyboardEventInit, "ctrlKey" | "metaKey" | "shiftKey"> = {},
+) {
+  return page.evaluate(
+    (init) => {
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      document.activeElement!.dispatchEvent(event);
+      return event.defaultPrevented;
+    },
+    { key, code, ...modifiers },
+  );
+}
+
+test("non-Latin shortcuts open the palette and search without intercepting text input", async ({
+  page,
+}) => {
+  await page.goto("/?sample=1");
+  const search = page.getByRole("textbox", { name: "Search markets" });
+  await expect(search).toBeVisible();
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+    expect(await shortcut(page, "л", "KeyK", modifier)).toBe(true);
+    await expect(page.getByLabel("Command palette search")).toBeFocused();
+    await page.keyboard.press("Escape");
+  }
+  expect(await shortcut(page, "z", "KeyK", { ctrlKey: true })).toBe(false);
+  expect(await shortcut(page, "-", "Slash")).toBe(false);
+  expect(await shortcut(page, "?", "Slash", { shiftKey: true })).toBe(false);
+  expect(await shortcut(page, ".", "Slash")).toBe(true);
+  await expect(search).toBeFocused();
+  for (const [key, code] of [
+    [".", "Slash"],
+    ["о", "KeyJ"],
+    ["л", "KeyK"],
+    ["ы", "KeyS"],
+  ])
+    expect(await shortcut(page, key, code)).toBe(false);
+  expect(await shortcut(page, "л", "KeyK", { ctrlKey: true })).toBe(false);
+  expect(await shortcut(page, "k", "KeyK", { metaKey: true })).toBe(false);
+  await expect(search).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("non-Latin shortcuts navigate and star rows while Latin keys keep their meaning", async ({
+  page,
+}) => {
+  await page.goto("/?sample=1");
+  const rows = page.locator(".markets tbody tr");
+  await rows.first().waitFor();
+  expect(await shortcut(page, "z", "KeyJ")).toBe(false);
+  expect(await shortcut(page, "о", "KeyJ")).toBe(true);
+  await expect(rows.first().locator(".row-title")).toBeFocused();
+  expect(await shortcut(page, "j", "KeyK")).toBe(true);
+  await expect(rows.nth(1).locator(".row-title")).toBeFocused();
+  expect(await shortcut(page, "л", "KeyK")).toBe(true);
+  await expect(rows.first().locator(".row-title")).toBeFocused();
+  expect(await shortcut(page, "ы", "KeyS")).toBe(true);
+  await expect(rows.first().locator(".star")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(rows.nth(1).locator(".star")).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+});
+
+test("Landscape Shift-wheel uses vertical distance first, then horizontal, and ignores zero", async ({
+  page,
+}) => {
+  await page.goto("/?sample=1&tab=landscape");
+  const map = page.getByRole("img", { name: /3D market landscape/ });
+  const axis = map.locator("line").first();
+  const width = () =>
+    axis.evaluate((line) => (line as SVGLineElement).getTotalLength());
+  const wheel = (deltaX: number, deltaY: number) =>
+    map.dispatchEvent("wheel", { shiftKey: true, deltaX, deltaY });
+  const initial = await width();
+  await wheel(-100, 0);
+  await expect.poll(width).toBeCloseTo(initial * 1.1);
+  await wheel(0, 0);
+  expect(await width()).toBeCloseTo(initial * 1.1);
+  await wheel(-100, 100);
+  await expect.poll(width).toBeCloseTo(initial);
+  await wheel(100, 0);
+  await expect.poll(width).toBeCloseTo(initial * 0.9);
+});
+
+for (const truncated of [true, false]) {
+  test(
+    "deposit running net in the table and CSV with truncated=" + truncated,
+    async ({ page }) => {
+      const dialog = await openDossier(page, 0, {
+        cashflowSummary: {
+          totalDeposited: 30000,
+          totalWithdrawn: 75000,
+          netDeposited: -45000,
+          depositCount: 1,
+          withdrawalCount: 1,
+          avgDeposit: 30000,
+          largestDeposit: 30000,
+          largestWithdrawal: 75000,
+          houseMoney: false,
+          truncated,
+        },
+      });
+      await dialog
+        .locator(".dossier-tabs")
+        .getByText(/Deposits/)
+        .click();
+      const net = dialog.locator(".cashflow-table tbody td:nth-child(4)");
+      await expect(net).toHaveCount(2);
+      expect
+        .soft(await net.allTextContents())
+        .toEqual(truncated ? ["—", "—"] : ["−$45K", "+$30K"]);
+      const download = page.waitForEvent("download");
+      await dialog.getByText("Export CSV").click();
+      const rows = readFileSync(await (await download).path(), "utf8").split(
+        "\r\n",
+      );
+      expect(rows).toHaveLength(3);
+      expect(rows[1]).toContain(
+        `"WITHDRAWAL","75000","${truncated ? "" : "-45000"}","0xabc12345"`,
+      );
+      expect(rows[2]).toContain(
+        `"DEPOSIT","30000","${truncated ? "" : "30000"}","0xdef67890"`,
+      );
+    },
+  );
+}

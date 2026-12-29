@@ -1,4 +1,10 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import {
   ChartLine,
   Star,
@@ -19,6 +25,24 @@ export function liveFeedUrl() {
   const url = new URL(location.href);
   url.searchParams.delete("sample");
   return url.href;
+}
+
+export function shortcutKey(e: KeyboardEvent) {
+  if (
+    e.isComposing ||
+    (e.target instanceof HTMLElement &&
+      (e.target.isContentEditable ||
+        e.target.matches("input, textarea, select")))
+  )
+    return "";
+  const nonLatin =
+    /^\p{Letter}$/u.test(e.key) && !/\p{Script=Latin}/u.test(e.key);
+  // The Russian layout puts a period on the physical slash key.
+  if (e.code === "Slash" && !e.shiftKey && (nonLatin || e.key === "."))
+    return "/";
+  if (nonLatin && /^Key[JKS]$/.test(e.code))
+    return e.shiftKey ? e.code[3] : e.code[3].toLowerCase();
+  return e.key;
 }
 
 export function Thumbnail({ m, lazy = false }: { m: Market; lazy?: boolean }) {
@@ -110,6 +134,18 @@ export function Segments<T extends string | number>({
   );
 }
 
+function onBackdrop(e: PointerEvent<HTMLDialogElement>) {
+  if (e.target !== e.currentTarget) return false;
+  // Touch capture can keep the dialog as the target after moving inside.
+  const { left, right, top, bottom } = e.currentTarget.getBoundingClientRect();
+  return (
+    e.clientX < left ||
+    e.clientX >= right ||
+    e.clientY < top ||
+    e.clientY >= bottom
+  );
+}
+
 export function Modal({
   label,
   close,
@@ -122,6 +158,7 @@ export function Modal({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const backdropPointer = useRef<number | null>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -137,8 +174,19 @@ export function Modal({
         e.preventDefault();
         close();
       }}
-      onClick={(e) => {
-        if (e.target === ref.current) close();
+      onPointerDown={(e) => {
+        if (e.isPrimary)
+          backdropPointer.current =
+            e.button === 0 && onBackdrop(e) ? e.pointerId : null;
+      }}
+      onPointerCancel={(e) => {
+        if (e.pointerId === backdropPointer.current)
+          backdropPointer.current = null;
+      }}
+      onPointerUp={(e) => {
+        if (e.pointerId !== backdropPointer.current) return;
+        backdropPointer.current = null;
+        if (onBackdrop(e)) close();
       }}
     >
       <div className="inside">{children}</div>

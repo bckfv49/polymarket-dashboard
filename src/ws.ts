@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 const CLOB_WS = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
 const IDLE_TIMEOUT_MS = 25_000;
@@ -11,7 +11,6 @@ export interface LiveQuote {
   bids: [number, number][] | null;
   asks: [number, number][] | null;
   updatedAt: number | null;
-  flash: "up" | "down" | null;
 }
 
 const emptyState: LiveQuote = {
@@ -22,7 +21,6 @@ const emptyState: LiveQuote = {
   bids: null,
   asks: null,
   updatedAt: null,
-  flash: null,
 };
 
 function quoteNumber(value: unknown): number {
@@ -51,16 +49,13 @@ export function useLiveQuote(
   enabled: boolean,
 ): LiveQuote {
   const [state, setState] = useState<LiveQuote>(emptyState);
-  const lastPriceRef = useRef<number | null>(null);
-  const flashTimerRef = useRef<number | undefined>(undefined);
 
   useLayoutEffect(() => {
     setState(emptyState);
-    lastPriceRef.current = null;
     if (!enabled || !tokenId || typeof WebSocket === "undefined") return;
 
     let closed = false;
-    let attempts = 0;
+    let retryDelay = 1000;
     let healthySince: number | null = null;
     let ws: WebSocket | null = null;
     let pingTimer: number | undefined;
@@ -75,17 +70,6 @@ export function useLiveQuote(
       seq: number | null;
     } | null = null;
 
-    function triggerFlash(nextPrice: number) {
-      const prev = lastPriceRef.current;
-      lastPriceRef.current = nextPrice;
-      if (prev === null || Math.abs(nextPrice - prev) < 1e-6) return null;
-      window.clearTimeout(flashTimerRef.current);
-      flashTimerRef.current = window.setTimeout(() => {
-        setState((cur) => (cur.flash ? { ...cur, flash: null } : cur));
-      }, 420);
-      return nextPrice > prev ? "up" : "down";
-    }
-
     function publishBook() {
       flushFrame = undefined;
       if (closed || !book) return;
@@ -94,8 +78,6 @@ export function useLiveQuote(
       const asks = book.asks.slice(0, 20);
       const bid = bids[0]?.[0] ?? null;
       const ask = asks[0]?.[0] ?? null;
-      const flash =
-        bid !== null && ask !== null ? triggerFlash((bid + ask) / 2) : null;
       setState((cur) => ({
         ...cur,
         connected: true,
@@ -104,7 +86,6 @@ export function useLiveQuote(
         bid,
         ask,
         updatedAt: Math.floor(Date.now() / 1000),
-        flash: flash ?? cur.flash,
       }));
     }
 
@@ -193,12 +174,10 @@ export function useLiveQuote(
         const p = quoteNumber(msg.price);
         if (Number.isFinite(p) && p >= 0 && p <= 1) {
           healthySince ??= Date.now();
-          const flash = triggerFlash(p);
           setState((cur) => ({
             ...cur,
             connected: true,
             lastPrice: p,
-            flash: flash ?? cur.flash,
           }));
         }
       }
@@ -209,12 +188,10 @@ export function useLiveQuote(
       window.clearTimeout(idleTimer);
       window.clearTimeout(retryTimer);
       cancelPendingPublish();
-      window.clearTimeout(flashTimerRef.current);
       healthySince = null;
       const socket = ws;
       ws = null;
       book = null;
-      lastPriceRef.current = null;
       if (
         socket &&
         (socket.readyState === WebSocket.OPEN ||
@@ -227,13 +204,12 @@ export function useLiveQuote(
     function disconnect() {
       // A handshake alone does not mean the stream has recovered.
       if (healthySince !== null && Date.now() - healthySince >= 30000)
-        attempts = 0;
+        retryDelay = 1000;
       teardownSocket();
       setState(emptyState);
-      if (closed || document.hidden || attempts >= 8) return;
-      const delay = Math.min(30000, 1000 * 2 ** attempts);
-      attempts++;
-      retryTimer = window.setTimeout(connect, delay);
+      if (closed || document.hidden) return;
+      retryTimer = window.setTimeout(connect, retryDelay);
+      retryDelay = Math.min(30000, retryDelay * 2);
     }
 
     function connect() {
@@ -301,14 +277,14 @@ export function useLiveQuote(
         teardownSocket();
         setState(emptyState);
       } else if (!ws) {
-        attempts = 0;
+        retryDelay = 1000;
         connect();
       }
     }
 
     function onOnline() {
       if (closed || document.hidden || ws) return;
-      attempts = 0;
+      retryDelay = 1000;
       connect();
     }
 

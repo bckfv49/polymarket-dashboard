@@ -61,6 +61,30 @@ function Share() {
   );
 }
 
+function usePriceFlash(marketId: string, value: number | null, text: string) {
+  const previous = useRef({ marketId, value, text });
+  const [flash, setFlash] = useState("");
+
+  useLayoutEffect(() => {
+    const prev = previous.current;
+    previous.current = { marketId, value, text };
+    if (
+      prev.marketId !== marketId ||
+      prev.value === null ||
+      value === null ||
+      prev.value === value ||
+      prev.text === text
+    ) {
+      setFlash("");
+      return;
+    }
+    setFlash(value > prev.value ? "flash-up" : "flash-down");
+    const timer = window.setTimeout(() => setFlash(""), 420);
+    return () => window.clearTimeout(timer);
+  }, [marketId, value, text]);
+  return flash;
+}
+
 function QuoteStrip({
   m,
   series,
@@ -97,28 +121,20 @@ function QuoteStrip({
   const rawAsk = live?.asks ? live.ask : m.ask;
   const bid = rawBid && rawBid > 0 ? rawBid : null;
   const ask = rawAsk && rawAsk < 1 ? rawAsk : null;
+  const bidText = cents(bid);
+  const askText = cents(ask);
+  const bidFlash = usePriceFlash(m.id, live?.bids ? bid : null, bidText);
+  const askFlash = usePriceFlash(m.id, live?.asks ? ask : null, askText);
 
   return (
     <dl className="quote-strip" aria-label="Quote snapshot">
       <div>
         <dt>Best bid</dt>
-        <dd
-          className={
-            (bid ? "up " : "") + (live?.flash ? "flash-" + live.flash : "")
-          }
-        >
-          {cents(bid)}
-        </dd>
+        <dd className={(bid ? "up " : "") + bidFlash}>{bidText}</dd>
       </div>
       <div>
         <dt>Best ask</dt>
-        <dd
-          className={
-            (ask ? "down " : "") + (live?.flash ? "flash-" + live.flash : "")
-          }
-        >
-          {cents(ask)}
-        </dd>
+        <dd className={(ask ? "down " : "") + askFlash}>{askText}</dd>
       </div>
       <div>
         <dt>Spread</dt>
@@ -224,6 +240,12 @@ export function MarketPanel({
       ? (live.bid + live.ask) / 2
       : null;
   const displayProb = liveMid ?? live.lastPrice ?? m.probability;
+  const priceText = formatOdds(displayProb, oddsFormat);
+  const flash = usePriceFlash(
+    m.id,
+    live.connected ? displayProb : null,
+    priceText,
+  );
   const vel = velocity(m);
 
   const pickerRows = useMemo(() => {
@@ -290,11 +312,8 @@ export function MarketPanel({
       </div>
       <div className="price-row">
         <div className="quote">
-          <strong
-            className={live.flash ? "flash-" + live.flash : ""}
-            title={"Quote · " + pct(displayProb, 3)}
-          >
-            {formatOdds(displayProb, oddsFormat)}
+          <strong className={flash} title={"Quote · " + pct(displayProb, 3)}>
+            {priceText}
           </strong>
           <span className="outcome" title={label}>
             {label}

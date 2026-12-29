@@ -246,10 +246,13 @@ test("a dropped stream requests fresh depth immediately and never replays the ol
 
 for (const fault of ["gap", "drop"]) {
   test(
-    "socket retries back off and stop after repeated " + fault + " events",
+    "socket retries back off and keep going after repeated " +
+      fault +
+      " events",
     async ({ page }) => {
       await mockLiveFeeds(page, 0, {}, true);
-      await page.clock.install();
+      const start = Date.UTC(2026, 6, 18, 12);
+      await page.clock.install({ time: start });
       await page.addInitScript(
         ({ fault, book }) => {
           class Unstable extends EventTarget {
@@ -294,19 +297,38 @@ for (const fault of ["gap", "drop"]) {
         },
         { fault, book },
       );
-      await page.goto("/");
-      await expect(page.locator("html")).toHaveAttribute(
-        "data-connections",
-        /\d+/,
-      );
-      await page.clock.runFor(3500);
+      await page.goto("/?tab=traders");
+      await expect(page.locator(".feed")).toContainText("Live");
+      await page.clock.pauseAt(start + 60_000);
+      await page.keyboard.press("1");
       const count = async () =>
         Number(await page.locator("html").getAttribute("data-connections"));
-      expect(await count()).toBeLessThanOrEqual(4);
-      for (let i = 0; i < 10; i++) await page.clock.fastForward(31000);
-      expect(await count()).toBe(9);
+      await expect.poll(count).toBe(1);
+      let connections = 1;
+      for (const seconds of [1, 2, 4, 8, 16, 30, 30, 30, 30, 30]) {
+        await page.clock.fastForward(seconds * 1000 - 1);
+        expect(await count()).toBe(connections);
+        await page.clock.fastForward(1);
+        expect(await count()).toBe(++connections);
+      }
       await page.evaluate(() => window.dispatchEvent(new Event("online")));
-      expect(await count()).toBe(10);
+      expect(await count()).toBe(++connections);
+      await page.clock.fastForward(1000);
+      expect(await count()).toBe(++connections);
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", {
+          configurable: true,
+          value: true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await page.clock.fastForward(60_000);
+      expect(await count()).toBe(connections);
+      await page.evaluate(() => {
+        Reflect.deleteProperty(document, "hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(await count()).toBe(connections + 1);
     },
   );
 }
