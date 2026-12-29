@@ -1,11 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { mockLiveFeeds } from "./feeds";
 
 const now = Date.UTC(2026, 6, 18, 12) / 1000;
 
 type Quotes = { bid: number | null; ask: number | null };
 
-async function setupMarkets(page: Page, quotes?: Quotes) {
+async function setupMarkets(page: Page, quotes?: Quotes & { token?: string }) {
   await page.route("https://**/*", (route) => route.abort());
   await mockLiveFeeds(page);
   const demo = await (
@@ -60,6 +60,41 @@ async function setupMarkets(page: Page, quotes?: Quotes) {
   await page.goto("/");
   await expect(page.locator(".select-market")).toContainText("First round");
 }
+
+test("the headline uses the midpoint through 10 cents, then the last trade or the market price", async ({
+  page,
+}) => {
+  let stream!: WebSocketRoute;
+  const book = (ask: number) =>
+    JSON.stringify({
+      event_type: "book",
+      bids: [{ price: 0.3, size: 100 }],
+      asks: [{ price: ask, size: 100 }],
+    });
+  await page.routeWebSocket(/\/ws\/market/, (socket) => {
+    socket.onMessage((message) => {
+      if (message === "PING") return socket.send("PONG");
+      stream = socket;
+      socket.send(book(0.401));
+    });
+  });
+  await setupMarkets(page, { token: "123", bid: 0.58, ask: 0.62 });
+  const headline = page.locator(".quote strong");
+  await expect(page.locator(".quote-strip")).toContainText("40.1¢");
+  await expect(headline).toHaveText("60%");
+
+  stream.send(JSON.stringify({ event_type: "last_trade_price", price: 0.37 }));
+  await expect(headline).toHaveText("37%");
+  // 0.4 - 0.3 rounds slightly above 0.1 in binary floating point.
+  stream.send(book(0.4));
+  await expect(headline).toHaveText("35%");
+  stream.send(book(0.38));
+  await expect(headline).toHaveText("34%");
+  stream.send(book(0.401));
+  await expect(headline).toHaveText("37%");
+  stream.send(JSON.stringify({ event_type: "last_trade_price", price: 0 }));
+  await expect(headline).toHaveText("0%");
+});
 
 test("comparison cannot displace the market history or change its odds format", async ({
   page,
@@ -351,6 +386,84 @@ test("editing an alert in one tab updates the other without firing on an unchang
   ).toBeVisible();
   await expect(page.locator(".alert-toast")).toHaveCount(0);
   await second.close();
+});
+
+test("Trades weights both sides of both outcomes by dollars and excludes unknown outcomes from direction", async ({
+  page,
+}) => {
+  await setupMarkets(page);
+  await page.route("**/api/markets/*/trades", (route) =>
+    route.fulfill({
+      json: [
+        { timestamp: now, side: "BUY", outcome: "North", price: 0.6, size: 20 },
+        {
+          timestamp: now,
+          side: "SELL",
+          outcome: "South",
+          price: 0.5,
+          size: 100,
+        },
+        {
+          timestamp: now,
+          side: "BUY",
+          outcome: "South",
+          price: 0.25,
+          size: 52,
+        },
+        {
+          timestamp: now,
+          side: "SELL",
+          outcome: "North",
+          price: 0.5,
+          size: 50,
+        },
+        {
+          timestamp: now,
+          side: "BUY",
+          outcome: "Unknown",
+          price: 0.2,
+          size: 500,
+        },
+      ],
+    }),
+  );
+  await page.getByRole("button", { name: "Market details" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Trades", exact: true }).click();
+  // North gets $12 + $50, South gets $13 + $25. The other $100 stays in the tape.
+  await expect(
+    dialog.getByText("62% toward North", { exact: true }),
+  ).toBeVisible();
+  await expect(dialog.locator(".split-buy")).toHaveAttribute(
+    "style",
+    /width: 62%/,
+  );
+  await expect(dialog.locator(".imbalance")).toContainText("5 fills · $200");
+  await expect(dialog.getByRole("cell", { name: "Unknown" })).toBeVisible();
+});
+
+test("Trades hides the direction when every outcome is unknown", async ({
+  page,
+}) => {
+  await setupMarkets(page);
+  await page.route("**/api/markets/*/trades", (route) =>
+    route.fulfill({
+      json: [
+        {
+          timestamp: now,
+          side: "SELL",
+          outcome: "Other",
+          price: 0.4,
+          size: 50,
+        },
+      ],
+    }),
+  );
+  await page.getByRole("button", { name: "Market details" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Trades", exact: true }).click();
+  await expect(dialog.locator(".imbalance")).toHaveText("1 fill · $20");
+  await expect(dialog.locator(".split-bar")).toHaveCount(0);
 });
 
 test("zero-notional trades do not invent a 50 percent buy share", async ({

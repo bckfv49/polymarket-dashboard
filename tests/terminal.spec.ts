@@ -455,7 +455,7 @@ test("book deltas update quotes and depth together, including removals and disco
   let stream: import("@playwright/test").WebSocketRoute | undefined;
   await page.routeWebSocket(/\/ws\/market/, (socket) => {
     socket.onMessage((message) => {
-      if (message === "PING") return;
+      if (message === "PING") return socket.send("PONG");
       stream = socket;
       socket.send(
         JSON.stringify({

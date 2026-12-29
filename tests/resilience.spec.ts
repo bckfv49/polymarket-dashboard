@@ -166,11 +166,12 @@ test("only the foreground market panel streams live quotes", async ({
     socket.onClose(() => {
       connections.delete(socket);
     });
-    socket.onMessage(() =>
+    socket.onMessage((message) => {
+      if (message === "PING") return socket.send("PONG");
       socket.send(
         JSON.stringify({ event_type: "last_trade_price", price: 0.4 }),
-      ),
-    );
+      );
+    });
   });
   await page.goto("/");
   await expect(page.locator(".ws-pill")).toBeVisible();

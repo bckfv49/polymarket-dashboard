@@ -217,10 +217,13 @@ export function MarketPanel({
   }, [secondary.data, range, historyEnd]);
 
   const liveMid =
-    live.bid !== null && live.ask !== null && live.ask >= live.bid
+    live.bid !== null &&
+    live.ask !== null &&
+    live.ask >= live.bid &&
+    live.ask - live.bid <= 0.1 + Number.EPSILON
       ? (live.bid + live.ask) / 2
-      : live.lastPrice;
-  const displayProb = liveMid ?? m.probability;
+      : null;
+  const displayProb = liveMid ?? live.lastPrice ?? m.probability;
   const vel = velocity(m);
 
   const pickerRows = useMemo(() => {

@@ -34,7 +34,7 @@ test("missing WebSocket prices and sizes cannot clear valid quotes", async ({
   await mockLiveFeeds(page, 0, {}, true);
   await page.routeWebSocket(/\/ws\/market/, (socket) => {
     socket.onMessage((message) => {
-      if (message === "PING") return;
+      if (message === "PING") return socket.send("PONG");
       socket.send(
         JSON.stringify([
           { event_type: "last_trade_price", price: "0.543" },

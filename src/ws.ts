@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 const CLOB_WS = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
+const IDLE_TIMEOUT_MS = 25_000;
 
 export interface LiveQuote {
   connected: boolean;
@@ -63,6 +64,7 @@ export function useLiveQuote(
     let healthySince: number | null = null;
     let ws: WebSocket | null = null;
     let pingTimer: number | undefined;
+    let idleTimer: number | undefined;
     let retryTimer: number | undefined;
     let flushFrame: number | undefined;
     // Keep all levels so deleting the best quote promotes the next level into the top 20.
@@ -204,6 +206,7 @@ export function useLiveQuote(
 
     function teardownSocket() {
       window.clearInterval(pingTimer);
+      window.clearTimeout(idleTimer);
       window.clearTimeout(retryTimer);
       cancelPendingPublish();
       window.clearTimeout(flashTimerRef.current);
@@ -244,8 +247,22 @@ export function useLiveQuote(
         return;
       }
       ws = socket;
+      let lastReceivedAt: number;
+      function checkSilence() {
+        if (closed || ws !== socket) return;
+        const remaining =
+          IDLE_TIMEOUT_MS - (performance.now() - lastReceivedAt);
+        if (remaining <= 0) {
+          disconnect();
+          return;
+        }
+        idleTimer = window.setTimeout(checkSilence, Math.ceil(remaining));
+      }
+
       socket.addEventListener("open", () => {
         if (closed || ws !== socket) return;
+        lastReceivedAt = performance.now();
+        idleTimer = window.setTimeout(checkSilence, IDLE_TIMEOUT_MS);
         pingTimer = window.setInterval(() => {
           if (ws === socket && socket.readyState === WebSocket.OPEN)
             socket.send("PING");
@@ -253,13 +270,9 @@ export function useLiveQuote(
         socket.send(JSON.stringify({ assets_ids: [tokenId], type: "market" }));
       });
       socket.addEventListener("message", (event) => {
-        if (
-          closed ||
-          ws !== socket ||
-          typeof event.data !== "string" ||
-          event.data === "PONG"
-        )
-          return;
+        if (closed || ws !== socket) return;
+        lastReceivedAt = performance.now();
+        if (typeof event.data !== "string" || event.data === "PONG") return;
         try {
           const parsed = JSON.parse(event.data);
           if (Array.isArray(parsed)) {

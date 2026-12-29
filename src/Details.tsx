@@ -497,7 +497,17 @@ function Depth({
   );
 }
 
-function Trades({ id, paused = false }: { id: string; paused?: boolean }) {
+function Trades({
+  market,
+  paused = false,
+}: {
+  market: Market;
+  paused?: boolean;
+}) {
+  const {
+    id,
+    outcomes: [first, second],
+  } = market;
   const { data, isError, isFetching, refetch } = useQuery({
     queryKey: ["trades", id],
     queryFn: ({ signal }) => get<Trade[]>("/" + id + "/trades", signal),
@@ -505,19 +515,30 @@ function Trades({ id, paused = false }: { id: string; paused?: boolean }) {
     refetchInterval: paused ? false : 15000,
   });
   const stats = useMemo(() => {
-    const rows = data ?? [];
-    const buyUsd = rows
-      .filter((t) => t.side === "BUY")
-      .reduce((acc, t) => acc + t.price * t.size, 0);
-    const sellUsd = rows
-      .filter((t) => t.side === "SELL")
-      .reduce((acc, t) => acc + t.price * t.size, 0);
-    const total = buyUsd + sellUsd;
+    let total = 0;
+    let towardFirst = 0;
+    let towardSecond = 0;
+    for (const { side, outcome, price, size } of data ?? []) {
+      const usd = price * size;
+      total += usd;
+      if (
+        (side === "BUY" && outcome === first) ||
+        (side === "SELL" && outcome === second)
+      ) {
+        towardFirst += usd;
+      } else if (
+        (side === "BUY" && outcome === second) ||
+        (side === "SELL" && outcome === first)
+      ) {
+        towardSecond += usd;
+      }
+    }
+    const directional = towardFirst + towardSecond;
     return {
       total,
-      buyPct: total > 0 ? (buyUsd / total) * 100 : null,
+      firstPct: directional > 0 ? (towardFirst / directional) * 100 : null,
     };
-  }, [data]);
+  }, [data, first, second]);
 
   if (isError && !data?.length)
     return (
@@ -556,13 +577,15 @@ function Trades({ id, paused = false }: { id: string; paused?: boolean }) {
         </p>
       )}
       <div className="imbalance">
-        {stats.buyPct !== null && (
+        {stats.firstPct !== null && (
           <>
-            <span className="up mono">{stats.buyPct.toFixed(0)}% Buy vol</span>
+            <span className="up mono">
+              {stats.firstPct.toFixed(0)}% toward {first}
+            </span>
             <div className="split-bar">
               <span
                 className="split-buy"
-                style={{ width: stats.buyPct + "%" }}
+                style={{ width: stats.firstPct + "%" }}
               />
             </div>
           </>
@@ -1152,7 +1175,7 @@ export function Details({
         {tab === "Order book" && (
           <Depth id={m.id} label={m.outcomes[0]} live={live} paused={paused} />
         )}
-        {tab === "Trades" && <Trades id={m.id} paused={paused} />}
+        {tab === "Trades" && <Trades market={m} paused={paused} />}
         {tab === "Holders" && (
           <Holders market={m} onInspectWallet={onInspectWallet} />
         )}
