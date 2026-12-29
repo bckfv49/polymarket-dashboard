@@ -417,8 +417,10 @@ export function simulateExecution(
 }
 
 export interface KellyResult {
-  side: "Yes" | "No" | "Pass";
-  entryPrice: number;
+  side: "Yes" | "No" | "Pass" | "Unavailable";
+  yesPrice: number | null;
+  noPrice: number | null;
+  entryPrice: number | null;
   edgePp: number;
   evPct: number;
   fullKellyPct: number;
@@ -432,18 +434,22 @@ export interface KellyResult {
 }
 
 export function kellyMetrics(
-  marketProb: number,
+  { bid, ask }: Pick<Market, "bid" | "ask">,
   fairProb: number,
   bankroll: number,
 ): KellyResult {
-  const m = Math.min(0.999, Math.max(0.001, marketProb));
-  const f = Math.min(0.999, Math.max(0.001, fairProb));
+  const f = Math.min(1, Math.max(0, fairProb));
   const bank = Math.max(0, bankroll);
-  const diff = f - m;
-  if (Math.abs(diff) < 0.002) {
+  const yesPrice = ask != null && ask > 0 && ask < 1 ? ask : null;
+  const noPrice = bid != null && bid > 0 && bid < 1 ? 1 - bid : null;
+  const buyYes = yesPrice !== null && f > yesPrice;
+  const price = buyYes ? yesPrice : bid != null && f < bid ? noPrice : null;
+  if (price === null) {
     return {
-      side: "Pass",
-      entryPrice: m,
+      side: yesPrice === null || noPrice === null ? "Unavailable" : "Pass",
+      yesPrice,
+      noPrice,
+      entryPrice: null,
       edgePp: 0,
       evPct: 0,
       fullKellyPct: 0,
@@ -456,9 +462,7 @@ export function kellyMetrics(
       maxProfitHalf: 0,
     };
   }
-  const buyYes = diff > 0;
   const winProb = buyYes ? f : 1 - f;
-  const price = buyYes ? m : 1 - m;
   const netOdds = (1 - price) / price;
   const evPct = (winProb / price - 1) * 100;
   const fullKelly = Math.max(0, (winProb - price) / (1 - price));
@@ -467,8 +471,10 @@ export function kellyMetrics(
   const stakeHalf = bank * halfKelly;
   return {
     side: buyYes ? "Yes" : "No",
+    yesPrice,
+    noPrice,
     entryPrice: price,
-    edgePp: Number((Math.abs(diff) * 100).toFixed(2)),
+    edgePp: Number(((winProb - price) * 100).toFixed(2)),
     evPct: Number(evPct.toFixed(1)),
     fullKellyPct: Number((fullKelly * 100).toFixed(1)),
     halfKellyPct: Number((halfKelly * 100).toFixed(1)),

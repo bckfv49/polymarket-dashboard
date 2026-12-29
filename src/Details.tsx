@@ -781,9 +781,11 @@ function Holders({
 
 function Calculator({
   market,
+  live,
   oddsFormat,
 }: {
   market: Market;
+  live?: LiveQuote;
   oddsFormat: OddsFormat;
 }) {
   const [estimate, setEstimate] = useState<number>();
@@ -797,19 +799,16 @@ function Calculator({
   const bankroll = Number(amount);
   const validAmount = bankroll >= 10 && bankroll <= 10000000;
 
+  const { bid, ask } =
+    live?.connected && live.bids && live.asks ? live : market;
+  const fair = Number((fairPct / 100).toFixed(4));
   const calc = useMemo(
-    () => kellyMetrics(market.probability, fairPct / 100, bankroll),
-    [market.probability, fairPct, bankroll],
+    () => kellyMetrics({ bid, ask }, fair, bankroll),
+    [bid, ask, fair, bankroll],
   );
-  const outcomeName =
-    calc.side === "Yes"
-      ? market.outcomes[0]
-      : calc.side === "No"
-        ? market.outcomes[1]
-        : "No edge";
-  const winProb = calc.side === "Yes" ? fairPct / 100 : 1 - fairPct / 100;
-  const expectedReturn =
-    calc.side === "Pass" ? 0 : winProb / calc.entryPrice - 1;
+  const { side, entryPrice } = calc;
+  const winProb = side === "Yes" ? fair : 1 - fair;
+  const expectedReturn = entryPrice === null ? 0 : winProb / entryPrice - 1;
 
   return (
     <div className="calc">
@@ -848,30 +847,45 @@ function Calculator({
         </label>
       </div>
 
+      {(calc.yesPrice === null || calc.noPrice === null) && (
+        <p role="status" className="calc-note">
+          {calc.yesPrice === null && calc.noPrice === null
+            ? "Calculation unavailable for both outcomes. No valid bid or ask."
+            : calc.yesPrice === null
+              ? `${market.outcomes[0]} calculation unavailable. No valid ask.`
+              : `${market.outcomes[1]} calculation unavailable. No valid bid.`}
+        </p>
+      )}
       <dl className="calc-summary">
         <div>
           <dt>Implied signal</dt>
-          <dd className={calc.side === "Pass" ? "muted" : "up"}>
-            {calc.side === "Pass"
-              ? "Pass (fairly priced)"
-              : "Buy " + outcomeName}
+          <dd className={entryPrice === null ? "muted" : "up"}>
+            {entryPrice === null
+              ? side
+              : "Buy " + market.outcomes[side === "Yes" ? 0 : 1]}
           </dd>
         </div>
         <div>
           <dt>Entry price</dt>
-          <dd className="mono">{formatOdds(calc.entryPrice, oddsFormat)}</dd>
+          <dd className="mono">
+            {entryPrice === null ? "—" : cents(entryPrice)}
+            {entryPrice !== null &&
+              oddsFormat !== "cents" &&
+              ` (${formatOdds(entryPrice, oddsFormat)})`}
+          </dd>
         </div>
         <div>
           <dt>Estimated edge</dt>
           <dd className={"mono " + (calc.edgePp > 0 ? "up" : "muted")}>
-            +{calc.edgePp} pp
+            {side === "Unavailable" ? "—" : `+${calc.edgePp} pp`}
           </dd>
         </div>
         <div>
           <dt>Expected value</dt>
           <dd className={"mono " + (calc.evPct > 0 ? "up" : "muted")}>
-            {calc.evPct > 0 ? "+" : ""}
-            {calc.evPct}%
+            {side === "Unavailable"
+              ? "—"
+              : `${calc.evPct > 0 ? "+" : ""}${calc.evPct}%`}
           </dd>
         </div>
       </dl>
@@ -913,8 +927,8 @@ function Calculator({
               ].map((tier) => {
                 const evDollar = tier.stake * expectedReturn;
                 const maxWin =
-                  calc.entryPrice > 0
-                    ? tier.stake * ((1 - calc.entryPrice) / calc.entryPrice)
+                  entryPrice !== null
+                    ? tier.stake * ((1 - entryPrice) / entryPrice)
                     : 0;
                 return (
                   <tr key={tier.name}>
@@ -936,8 +950,8 @@ function Calculator({
         <p role="status">Enter a bankroll from $10 to $10,000,000.</p>
       )}
       <p className="calc-note">
-        Analytical sizing reference only. Does not account for order-book
-        slippage or settlement fees.
+        {market.outcomes[0]} uses its best ask. {market.outcomes[1]} uses 1 −
+        the best bid for {market.outcomes[0]}. Fees and slippage are excluded.
       </p>
     </div>
   );
@@ -1112,7 +1126,7 @@ export function Details({
           <Holders market={m} onInspectWallet={onInspectWallet} />
         )}
         {tab === "Calculator" && (
-          <Calculator market={m} oddsFormat={oddsFormat} />
+          <Calculator market={m} live={live} oddsFormat={oddsFormat} />
         )}
         {tab === "Prices" && <Prices market={m} rows={rows} />}
         {tab === "Related" && (

@@ -3,7 +3,9 @@ import { mockLiveFeeds } from "./feeds";
 
 const now = Date.UTC(2026, 6, 18, 12) / 1000;
 
-async function setupMarkets(page: Page) {
+type Quotes = { bid: number | null; ask: number | null };
+
+async function setupMarkets(page: Page, quotes?: Quotes) {
   await page.route("https://**/*", (route) => route.abort());
   await mockLiveFeeds(page);
   const demo = await (
@@ -23,7 +25,13 @@ async function setupMarkets(page: Page) {
         source: "live",
         timestamp: now,
         markets: [
-          { ...base, id: "901", question: "First round", probability: 0.6 },
+          {
+            ...base,
+            ...quotes,
+            id: "901",
+            question: "First round",
+            probability: 0.6,
+          },
           {
             ...base,
             id: "902",
@@ -136,15 +144,20 @@ test("related contracts open at the top and the active detail tab is reachable o
   await expect(page).toHaveURL(/#902$/);
 });
 
-test("the calculator starts at the market and maps both outcome names to the right price", async ({
-  page,
-}) => {
-  await setupMarkets(page);
+async function openCalculator(page: Page, quotes: Quotes) {
+  await setupMarkets(page, quotes);
   await page.getByRole("button", { name: "Market details" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Calculator", exact: true }).click();
   const fair = dialog.getByRole("slider", { name: /fair probability/ });
   await expect(fair).toHaveValue("60");
+  return { dialog, fair };
+}
+
+test("the calculator starts at the market and maps both outcome names to the right price", async ({
+  page,
+}) => {
+  const { dialog, fair } = await openCalculator(page, { bid: 0.6, ask: 0.6 });
   await expect(dialog.locator(".calc-summary")).toContainText("Pass");
   await fair.press("Home");
   await expect(dialog.locator(".calc-summary")).toContainText("Buy South");
@@ -152,6 +165,37 @@ test("the calculator starts at the market and maps both outcome names to the rig
   await fair.press("End");
   await expect(dialog.locator(".calc-summary")).toContainText("Buy North");
   await expect(dialog.locator(".calc-summary")).toContainText("60%");
+});
+
+test("the calculator uses the spread for both entry prices", async ({
+  page,
+}) => {
+  const { dialog, fair } = await openCalculator(page, { bid: 0.51, ask: 0.62 });
+  const summary = dialog.locator(".calc-summary");
+  await expect(summary).toContainText("Pass");
+  await fair.press("Home");
+  await expect(summary).toContainText("Buy South");
+  await expect(summary).toContainText("49¢ (49%)");
+  await fair.press("End");
+  await expect(summary).toContainText("Buy North");
+  await expect(summary).toContainText("62¢ (62%)");
+});
+
+test("the calculator reports unavailable for both outcomes without quotes", async ({
+  page,
+}) => {
+  const { dialog, fair } = await openCalculator(page, { bid: null, ask: null });
+  await expect(
+    dialog.getByText(
+      "Calculation unavailable for both outcomes. No valid bid or ask.",
+    ),
+  ).toBeVisible();
+  const values = dialog.locator(".calc-summary dd");
+  await expect(values).toHaveText(["Unavailable", "—", "—", "—"]);
+  for (const key of ["Home", "End"]) {
+    await fair.press(key);
+    await expect(values).toHaveText(["Unavailable", "—", "—", "—"]);
+  }
 });
 
 test("editing an alert in one tab updates the other without firing on an unchanged quote", async ({

@@ -204,20 +204,63 @@ test("order book execution simulator computes VWAP, slippage and partial fills",
   assert.equal(oversized.unfilledUsd, 3760);
 });
 
-test("Kelly calculator identifies Buy Yes, Buy No and Pass sides", () => {
-  const yes = kellyMetrics(0.4, 0.55, 1000);
+test("Kelly passes inside the spread and at either quote", () => {
+  const market = { ...row, probability: 0.565, bid: 0.51, ask: 0.62 };
+  for (const fair of [0.51, 0.6, 0.62]) {
+    const pass = kellyMetrics(market, fair, 1000);
+    assert.equal(pass.side, "Pass");
+    assert.equal(pass.entryPrice, null);
+    assert.equal(pass.edgePp, 0);
+    assert.equal(pass.evPct, 0);
+    assert.equal(pass.stakeFull, 0);
+    assert.equal(pass.stakeHalf, 0);
+    assert.equal(pass.stakeQuarter, 0);
+  }
+});
+
+test("Kelly buys Yes at the first outcome's ask", () => {
+  const yes = kellyMetrics({ bid: 0.38, ask: 0.4 }, 0.55, 1000);
   assert.equal(yes.side, "Yes");
+  assert.equal(yes.entryPrice, 0.4);
   assert.equal(yes.edgePp, 15);
+  assert.equal(yes.evPct, 37.5);
   assert.equal(yes.fullKellyPct, 25);
+  assert.equal(yes.stakeFull, 250);
   assert.equal(yes.stakeHalf, 125);
+  assert.equal(yes.stakeQuarter, 62.5);
+  assert.equal(yes.expectedProfitHalf, 46.88);
+  assert.equal(yes.maxProfitHalf, 187.5);
+});
 
-  const no = kellyMetrics(0.7, 0.5, 1000);
+test("Kelly buys No at one minus the first outcome's bid", () => {
+  const no = kellyMetrics({ bid: 0.7, ask: 0.72 }, 0.5, 1000);
   assert.equal(no.side, "No");
+  assert.ok(no.entryPrice !== null && Math.abs(no.entryPrice - 0.3) < 1e-12);
   assert.equal(no.edgePp, 20);
+  assert.equal(no.evPct, 66.7);
+  assert.equal(no.fullKellyPct, 28.6);
+  assert.equal(no.stakeHalf, 142.86);
+  assert.equal(no.expectedProfitHalf, 95.24);
+  assert.equal(no.maxProfitHalf, 333.33);
+});
 
-  const pass = kellyMetrics(0.5, 0.5, 1000);
-  assert.equal(pass.side, "Pass");
-  assert.equal(pass.stakeHalf, 0);
+test("Kelly cannot substitute market probability for a missing or invalid quote", () => {
+  for (const quote of [undefined, null, 0, 1, -0.01, 1.01, NaN, Infinity]) {
+    const market = { ...row, probability: 0.5 };
+    const yes = kellyMetrics({ ...market, bid: 0.45, ask: quote }, 0.6, 1000);
+    const no = kellyMetrics({ ...market, bid: quote, ask: 0.55 }, 0.4, 1000);
+    for (const result of [yes, no]) {
+      assert.equal(result.side, "Unavailable");
+      assert.equal(result.entryPrice, null);
+      assert.equal(result.stakeFull, 0);
+    }
+  }
+  assert.equal(kellyMetrics(row, 0.6, 1000).side, "Unavailable");
+});
+
+test("Kelly can use the quoted side alone even just beyond the spread", () => {
+  assert.equal(kellyMetrics({ ask: 0.4 }, 0.401, 1000).side, "Yes");
+  assert.equal(kellyMetrics({ bid: 0.7 }, 0.699, 1000).side, "No");
 });
 
 test("presets and spread helper filter markets accurately", () => {
