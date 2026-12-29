@@ -492,7 +492,7 @@ export function Movers({
               ? "Largest absolute moves, one contract per event"
               : mode === "surge"
                 ? "Highest 24h volume relative to 7-day daily average"
-                : "Multi-outcome events ranked by 24h volume with probability sum"
+                : "Events ranked by loaded 24h volume. Σ covers only loaded negative risk markets."
           }
         >
           {mode === "movers" ? (
@@ -506,7 +506,7 @@ export function Movers({
             ? "Top movers"
             : mode === "surge"
               ? "Volume surge"
-              : "Event sums"}
+              : "Top events"}
         </h2>
         <div className="movers-controls">
           {mode === "movers" && (
@@ -601,38 +601,38 @@ export function Movers({
 
       {mode === "events" && (
         <>
-          {clusters.map((c) => {
-            const dev = Math.abs(c.overround);
-            const tone =
-              c.probSum < 0.99 ? "up" : c.probSum > 1.03 ? "down" : "";
-            return (
-              <button
-                key={c.event}
-                className="rail-row"
-                title={c.label + " · " + c.count + " loaded contracts"}
-                aria-pressed={selected === c.topMarket.id}
-                onClick={() => choose(c.topMarket)}
-              >
-                <Thumbnail m={c.topMarket} />
-                <span className="mover-title">
-                  {c.label}
+          {clusters.map((c) => (
+            <button
+              key={c.event}
+              className="rail-row"
+              title={c.label + " · " + c.count + " loaded contracts"}
+              aria-pressed={selected === c.topMarket.id}
+              onClick={() => choose(c.topMarket)}
+            >
+              <Thumbnail m={c.topMarket} />
+              <span className="mover-title">
+                {c.label}
+                {c.probSum !== null && (
                   <small>
                     {c.count} markets · {money(c.volume24h)} 24h
                   </small>
-                </span>
-                <span className="mover-price">
-                  <b className={tone}>Σ {pct(c.probSum, 1)}</b>
-                  <span className="muted mono">
-                    {dev < 0.005
-                      ? "Balanced"
-                      : (c.overround > 0 ? "+" : "−") +
-                        (dev * 100).toFixed(1) +
-                        " pp"}
-                  </span>
-                </span>
-              </button>
-            );
-          })}
+                )}
+              </span>
+              <span className="mover-price">
+                {c.probSum === null ? (
+                  <>
+                    <b>{c.count} markets</b>
+                    <span className="muted mono">{money(c.volume24h)} 24h</span>
+                  </>
+                ) : (
+                  <>
+                    <b>Σ {pct(c.probSum, 1)}</b>
+                    <span className="muted">Loaded only</span>
+                  </>
+                )}
+              </span>
+            </button>
+          ))}
           {!clusters.length && (
             <p className="rail-empty">
               No multi-outcome events with 2+ loaded markets

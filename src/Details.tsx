@@ -254,9 +254,13 @@ function Depth({
   const { isError, isFetching, refetch } = snapshot;
   const data = snapshot.isFetchedAfterMount ? snapshot.data : undefined;
   const [simSide, setSimSide] = useState<"buy" | "sell">("buy");
-  const [amount, setAmount] = useState("2500");
-  const simUsd = Number(amount);
-  const validAmount = simUsd >= 10 && simUsd <= 1000000;
+  const [amounts, setAmounts] = useState({ buy: "2500", sell: "2500" });
+  const buying = simSide === "buy";
+  const amount = amounts[simSide];
+  const setAmount = (value: string) =>
+    setAmounts({ ...amounts, [simSide]: value });
+  const size = Number(amount);
+  const validAmount = size >= 10 && size <= 1_000_000;
 
   const bids = live?.bids ?? data?.bids;
   const asks = live?.asks ?? data?.asks;
@@ -277,8 +281,8 @@ function Depth({
 
   const sim = useMemo(() => {
     const levels = simSide === "buy" ? (asks ?? []) : (bids ?? []);
-    return validAmount ? simulateExecution(levels, simUsd, simSide) : null;
-  }, [bids, asks, simSide, simUsd, validAmount]);
+    return validAmount ? simulateExecution(levels, size, simSide) : null;
+  }, [bids, asks, simSide, size, validAmount]);
 
   if (isError && !streamingBook && !data?.bids.length && !data?.asks.length)
     return (
@@ -372,21 +376,25 @@ function Depth({
             {[500, 2500, 10000, 25000].map((v) => (
               <button
                 key={v}
-                aria-pressed={simUsd === v}
+                aria-pressed={size === v}
                 onClick={() => setAmount(String(v))}
               >
-                {money(v)}
+                {buying ? money(v) : `${shares(v)} shares`}
               </button>
             ))}
           </div>
           <label className="sim-input">
-            <span>$</span>
+            <span>{buying ? "$" : "Shares"}</span>
             <input
               type="number"
               min={10}
               max={1000000}
               step="any"
-              aria-label="Simulated order size in USD"
+              aria-label={
+                buying
+                  ? "Simulated order size in USD"
+                  : "Simulated order size in shares"
+              }
               value={amount}
               aria-invalid={!validAmount}
               onChange={(e) => setAmount(e.target.value)}
@@ -407,36 +415,44 @@ function Depth({
                   (sim.impactPp >= 2 ? "down" : sim.impactPp > 0 ? "" : "up")
                 }
               >
-                {sim.impactPp > 0 && (simSide === "buy" ? "+" : "−")}
+                {sim.impactPp > 0 && (buying ? "+" : "−")}
                 {sim.impactPp}¢ ({sim.levelsConsumed} lvls)
               </dd>
             </div>
             <div>
-              <dt>Est. shares</dt>
+              <dt>{buying ? "Est. shares" : "Shares sold"}</dt>
               <dd className="mono">{shares(sim.filledShares)}</dd>
             </div>
             <div>
-              <dt>
-                {simSide === "buy" ? "Max payout / ROI" : "Est. proceeds"}
-              </dt>
+              <dt>{buying ? "Max payout / ROI" : "Est. proceeds"}</dt>
               <dd className="mono up">
-                {simSide === "buy"
+                {buying
                   ? `${money(sim.maxPayout)} (+${sim.roiPct}%)`
-                  : money(sim.filledUsd)}
+                  : dollars(sim.filledUsd)}
               </dd>
             </div>
           </dl>
         ) : (
           <p className="muted">
             {validAmount
-              ? "Not enough book depth on this side to simulate."
-              : "Enter an amount from $10 to $1,000,000."}
+              ? buying
+                ? "No visible asks to buy from."
+                : "No visible bids to sell into."
+              : buying
+                ? "Enter an amount from $10 to $1,000,000."
+                : "Enter 10 to 1,000,000 shares."}
           </p>
         )}
         {sim && sim.unfilledUsd > 0 && (
           <p className="sim-warn">
             Visible orders fill {dollars(sim.filledUsd)}.{" "}
             {dollars(sim.unfilledUsd)} exceeds visible depth.
+          </p>
+        )}
+        {sim && sim.unfilledShares > 0 && (
+          <p className="sim-warn">
+            Visible bids cover {shares(sim.filledShares)} shares.{" "}
+            {shares(sim.unfilledShares)} shares remain unsold.
           </p>
         )}
       </div>
@@ -799,54 +815,69 @@ function Calculator({
   const bankroll = Number(amount);
   const validAmount = bankroll >= 10 && bankroll <= 10000000;
 
+  const inputs = (
+    <div className="calc-inputs">
+      <label className="calc-field">
+        <span>
+          Your fair probability for {market.outcomes[0]}:{" "}
+          <strong className="mono">
+            {estimate === undefined ? "Not set" : `${estimate}%`}
+          </strong>
+        </span>
+        <input
+          type="range"
+          min={0.1}
+          max={99.9}
+          step={0.01}
+          aria-valuetext={
+            estimate === undefined
+              ? `Not set. Market reference ${fairPct}%`
+              : `${fairPct}%`
+          }
+          value={fairPct}
+          onChange={(e) => setEstimate(Number(e.target.value))}
+        />
+        <div className="calc-hints mono muted">
+          <span>Market: {pct(market.probability, 1)}</span>
+          <span>Decimal: {formatOdds(market.probability, "dec")}</span>
+          <span>US: {formatOdds(market.probability, "us")}</span>
+        </div>
+      </label>
+      <label className="calc-bank">
+        <span>Bankroll (USD)</span>
+        <input
+          type="number"
+          min={10}
+          max={10000000}
+          step="any"
+          value={amount}
+          aria-invalid={!validAmount}
+          onChange={(e) => setAmount(e.target.value)}
+        />
+      </label>
+    </div>
+  );
+  if (estimate === undefined)
+    return (
+      <div className="calc">
+        {inputs}
+        <p role="status" className="calc-note">
+          Set your own probability to see a signal
+        </p>
+      </div>
+    );
+
   const { bid, ask } =
     live?.connected && live.bids && live.asks ? live : market;
-  const fair = Number((fairPct / 100).toFixed(4));
-  const calc = useMemo(
-    () => kellyMetrics({ bid, ask }, fair, bankroll),
-    [bid, ask, fair, bankroll],
-  );
+  const fair = Number((estimate / 100).toFixed(4));
+  const calc = kellyMetrics({ bid, ask }, fair, bankroll);
   const { side, entryPrice } = calc;
   const winProb = side === "Yes" ? fair : 1 - fair;
   const expectedReturn = entryPrice === null ? 0 : winProb / entryPrice - 1;
 
   return (
     <div className="calc">
-      <div className="calc-inputs">
-        <label className="calc-field">
-          <span>
-            Your fair probability for {market.outcomes[0]}:{" "}
-            <strong className="mono">{fairPct}%</strong>
-          </span>
-          <input
-            type="range"
-            min={0.1}
-            max={99.9}
-            step={0.01}
-            aria-valuetext={fairPct + "%"}
-            value={fairPct}
-            onChange={(e) => setEstimate(Number(e.target.value))}
-          />
-          <div className="calc-hints mono muted">
-            <span>Market: {pct(market.probability, 1)}</span>
-            <span>Decimal: {formatOdds(market.probability, "dec")}</span>
-            <span>US: {formatOdds(market.probability, "us")}</span>
-          </div>
-        </label>
-        <label className="calc-bank">
-          <span>Bankroll (USD)</span>
-          <input
-            type="number"
-            min={10}
-            max={10000000}
-            step="any"
-            value={amount}
-            aria-invalid={!validAmount}
-            onChange={(e) => setAmount(e.target.value)}
-          />
-        </label>
-      </div>
-
+      {inputs}
       {(calc.yesPrice === null || calc.noPrice === null) && (
         <p role="status" className="calc-note">
           {calc.yesPrice === null && calc.noPrice === null
@@ -1126,7 +1157,12 @@ export function Details({
           <Holders market={m} onInspectWallet={onInspectWallet} />
         )}
         {tab === "Calculator" && (
-          <Calculator market={m} live={live} oddsFormat={oddsFormat} />
+          <Calculator
+            key={m.id}
+            market={m}
+            live={live}
+            oddsFormat={oddsFormat}
+          />
         )}
         {tab === "Prices" && <Prices market={m} rows={rows} />}
         {tab === "Related" && (

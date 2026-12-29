@@ -310,8 +310,7 @@ export interface EventCluster {
   label: string;
   category: string;
   count: number;
-  probSum: number;
-  overround: number;
+  probSum: number | null;
   volume24h: number;
   topMarket: Market;
   markets: Market[];
@@ -329,7 +328,9 @@ export function eventClusters(rows: Market[]): EventCluster[] {
   for (const [event, items] of groups) {
     if (items.length < 2) continue;
     const sorted = [...items].sort((a, b) => b.probability - a.probability);
-    const probSum = sorted.reduce((sum, m) => sum + m.probability, 0);
+    const probSum = sorted.every((m) => m.negRisk === true)
+      ? sorted.reduce((sum, m) => sum + m.probability, 0)
+      : null;
     const volume24h = sorted.reduce((sum, m) => sum + m.volume24h, 0);
     const label = event
       .replace(/[-_]+/g, " ")
@@ -340,7 +341,6 @@ export function eventClusters(rows: Market[]): EventCluster[] {
       category: sorted[0].category,
       count: sorted.length,
       probSum,
-      overround: probSum - 1,
       volume24h,
       topMarket: sorted[0],
       markets: sorted,
@@ -353,6 +353,7 @@ export interface ExecutionSim {
   filledUsd: number;
   unfilledUsd: number;
   filledShares: number;
+  unfilledShares: number;
   avgPrice: number;
   bestPrice: number;
   worstPrice: number;
@@ -364,10 +365,11 @@ export interface ExecutionSim {
 
 export function simulateExecution(
   levels: [number, number][],
-  usdBudget: number,
+  amount: number,
   side: "buy" | "sell",
 ): ExecutionSim | null {
-  if (!Number.isFinite(usdBudget) || usdBudget <= 0) return null;
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  if (side === "sell" && (amount < 10 || amount > 1_000_000)) return null;
   const ordered = levels
     .filter(
       ([price, size]) =>
@@ -375,7 +377,7 @@ export function simulateExecution(
     )
     .sort(([a], [b]) => (side === "buy" ? a - b : b - a));
   if (!ordered.length) return null;
-  let remaining = usdBudget;
+  let remaining = amount;
   let filledUsd = 0;
   let filledShares = 0;
   let worstPrice = ordered[0][0];
@@ -383,12 +385,10 @@ export function simulateExecution(
 
   for (const [price, size] of ordered) {
     if (remaining <= 1e-6) break;
-    const levelUsd = price * size;
-    const spend = Math.min(remaining, levelUsd);
-    const shares = spend / price;
-    filledUsd += spend;
-    filledShares += shares;
-    remaining -= spend;
+    const fill = Math.min(remaining, side === "buy" ? price * size : size);
+    filledUsd += side === "buy" ? fill : fill * price;
+    filledShares += side === "buy" ? fill / price : fill;
+    remaining -= fill;
     worstPrice = price;
     levelsConsumed += 1;
   }
@@ -404,8 +404,9 @@ export function simulateExecution(
       : 0;
   return {
     filledUsd: Number(filledUsd.toFixed(2)),
-    unfilledUsd: Number(Math.max(0, remaining).toFixed(2)),
+    unfilledUsd: side === "buy" ? Number(remaining.toFixed(2)) : 0,
     filledShares: Number(filledShares.toFixed(2)),
+    unfilledShares: side === "sell" ? Number(remaining.toFixed(2)) : 0,
     avgPrice,
     bestPrice,
     worstPrice,

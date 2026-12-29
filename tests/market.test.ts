@@ -172,16 +172,47 @@ test("velocity detects volume surges while skipping brand-new contracts", () => 
   );
 });
 
-test("event clusters aggregate multi-outcome probability sums and overround", () => {
+test("event clusters sum loaded probabilities only for confirmed negative risk markets", () => {
   const clusters = eventClusters([
-    { ...row, id: "a", event: "election", probability: 0.55, volume24h: 30000 },
-    { ...row, id: "b", event: "election", probability: 0.48, volume24h: 20000 },
+    {
+      ...row,
+      id: "a",
+      event: "election",
+      probability: 0.55,
+      volume24h: 30000,
+      negRisk: true,
+    },
+    {
+      ...row,
+      id: "b",
+      event: "election",
+      probability: 0.48,
+      volume24h: 20000,
+      negRisk: true,
+    },
     { ...row, id: "c", event: "solo", probability: 0.6, volume24h: 50000 },
   ]);
   assert.equal(clusters.length, 1);
   assert.equal(clusters[0].count, 2);
-  assert.equal(Number(clusters[0].probSum.toFixed(2)), 1.03);
-  assert.equal(Number(clusters[0].overround.toFixed(2)), 0.03);
+  assert.equal(clusters[0].probSum, 1.03);
+  assert.equal("overround" in clusters[0], false);
+  assert.equal(clusters[0].volume24h, 50000);
+  for (const negRisk of [false, undefined]) {
+    const [mixed] = eventClusters([
+      clusters[0].markets[0],
+      { ...clusters[0].markets[1], negRisk },
+    ]);
+    assert.equal(mixed.probSum, null);
+    assert.equal(mixed.count, 2);
+    assert.equal(mixed.volume24h, 50000);
+  }
+  assert.equal(
+    eventClusters([
+      { ...row, id: "a" },
+      { ...row, id: "b" },
+    ])[0].probSum,
+    null,
+  );
 });
 
 test("order book execution simulator computes VWAP, slippage and partial fills", () => {
@@ -202,6 +233,35 @@ test("order book execution simulator computes VWAP, slippage and partial fills",
   assert.ok(oversized);
   assert.equal(oversized.filledUsd, 1240);
   assert.equal(oversized.unfilledUsd, 3760);
+});
+
+test("selling consumes shares from the best bids and leaves unfilled shares", () => {
+  const bids: [number, number][] = [
+    [0.4, 1000],
+    [0.5, 1000],
+  ];
+  const sale = simulateExecution(bids, 1500, "sell");
+  assert.ok(sale);
+  assert.equal(sale.filledShares, 1500);
+  assert.equal(sale.filledUsd, 700);
+  assert.equal(sale.unfilledShares, 0);
+  assert.equal(sale.avgPrice, 700 / 1500);
+  assert.equal(sale.impactPp, 3.33);
+  assert.equal(sale.levelsConsumed, 2);
+  const partial = simulateExecution(bids, 2500, "sell");
+  assert.ok(partial);
+  assert.equal(partial.filledShares, 2000);
+  assert.equal(partial.filledUsd, 900);
+  assert.equal(partial.unfilledShares, 500);
+  assert.equal(partial.unfilledUsd, 0);
+  for (const size of [9, 1000001, NaN]) {
+    assert.equal(simulateExecution(bids, size, "sell"), null);
+  }
+  assert.equal(simulateExecution(bids, 10, "sell")?.filledUsd, 5);
+  assert.equal(
+    simulateExecution(bids, 1000000, "sell")?.unfilledShares,
+    998000,
+  );
 });
 
 test("Kelly passes inside the spread and at either quote", () => {

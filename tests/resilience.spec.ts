@@ -295,6 +295,9 @@ test("background refresh failures preserve loaded flow and neutral states stay u
   await page.getByRole("button", { name: "Market details" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Calculator", exact: true }).click();
+  await dialog
+    .getByRole("slider", { name: /fair probability/ })
+    .press("ArrowRight");
   const evCell = dialog
     .locator(".compact-table tbody tr")
     .first()

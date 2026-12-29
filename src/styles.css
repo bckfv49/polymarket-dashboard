@@ -2669,6 +2669,7 @@ dialog .search {
 
 .sim-presets {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 

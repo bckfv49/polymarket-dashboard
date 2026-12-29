@@ -98,6 +98,9 @@ test("narrow screens keep the map, trade rows and calculator in bounds", async (
     .click();
   const dialog = page.getByRole("dialog");
   await dialog.getByText("Calculator", { exact: true }).click();
+  await dialog
+    .getByRole("slider", { name: /fair probability/ })
+    .press("ArrowRight");
   await expect(dialog.getByText("Half Kelly (balanced)")).toBeVisible();
   expect(
     await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),

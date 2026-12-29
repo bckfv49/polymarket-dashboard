@@ -224,6 +224,9 @@ test("command palette, odds format toggle, presets and Kelly calculator work", a
   await page.locator(".row-title").first().click();
   const detail = page.getByRole("dialog", { name: "Market details" });
   await detail.getByRole("button", { name: "Calculator", exact: true }).click();
+  await detail
+    .getByRole("slider", { name: /fair probability/ })
+    .press("ArrowRight");
   await expect(detail.getByText("Half Kelly (balanced)")).toBeVisible();
 });
 

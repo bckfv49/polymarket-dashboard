@@ -89,6 +89,65 @@ test("comparison cannot displace the market history or change its odds format", 
   await expect(page.locator(".comparison")).toHaveCount(0);
 });
 
+test("Events labels loaded sums and keeps ordinary market groups neutral", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  const demo = await (
+    await page.request.get("/api/markets?sample=true")
+  ).json();
+  const base = {
+    ...demo.markets[0],
+    token: null,
+    volume: 500000,
+    volume24h: 30000,
+  };
+  await page.route("**/api/markets", (route) =>
+    route.fulfill({
+      json: {
+        source: "live",
+        timestamp: now,
+        markets: [
+          {
+            ...base,
+            id: "201",
+            event: "election",
+            probability: 0.6,
+            negRisk: true,
+          },
+          {
+            ...base,
+            id: "202",
+            event: "election",
+            probability: 0.25,
+            negRisk: true,
+          },
+          {
+            ...base,
+            id: "203",
+            event: "separate-events",
+            probability: 0.7,
+            negRisk: true,
+          },
+          { ...base, id: "204", event: "separate-events", probability: 0.65 },
+        ],
+      },
+    }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  const rail = page.locator(".movers");
+  const election = rail.getByRole("button", { name: /Election/ });
+  await expect(election).toContainText("Σ 85%");
+  await expect(election).toContainText("Loaded only");
+  await expect(election.locator(".up, .down")).toHaveCount(0);
+  await expect(rail).not.toContainText(/Balanced|\bpp\b/);
+  const ordinary = rail.getByRole("button", { name: /Separate Events/ });
+  await expect(ordinary).toContainText("2 markets");
+  await expect(ordinary).toContainText("$60K");
+  await expect(ordinary).not.toContainText("Σ");
+});
+
 test("step depth follows the displayed liquidity and sell impact has the right sign", async ({
   page,
 }) => {
@@ -118,10 +177,36 @@ test("step depth follows the displayed liquidity and sell impact has the right s
   await expect(dialog.locator(".depth-caption")).toContainText(
     "Cumulative $500",
   );
+  const budget = dialog.getByLabel("Simulated order size in USD");
+  await budget.fill("600");
+  await expect(dialog.locator(".sim-readout")).toContainText("1,000");
   await dialog.getByRole("button", { name: "Sell North" }).click();
-  await dialog.getByLabel("Simulated order size in USD").fill("900");
+  const quantity = dialog.getByLabel("Simulated order size in shares");
+  await quantity.fill("2000");
   await expect(dialog.locator(".sim-readout")).toContainText("−5¢");
   await expect(dialog.locator(".sim-readout")).toContainText("$900");
+  await expect(dialog.locator(".sim-warn")).toHaveCount(0);
+  await quantity.fill("900");
+  await expect(dialog.locator(".sim-readout dd").last()).toHaveText("$450.00");
+  await expect(dialog.locator(".sim-presets")).not.toContainText("$");
+  await dialog
+    .getByRole("button", { name: "2,500 shares", exact: true })
+    .click();
+  await expect(quantity).toHaveValue("2500");
+  await expect(dialog.locator(".sim-warn")).toContainText("500 shares");
+  await expect(dialog.locator(".sim-warn")).not.toContainText("$");
+  await expect(dialog.locator(".sim-readout dd").last()).toHaveText("$900.00");
+  for (const invalid of ["9", "1000001"]) {
+    await quantity.fill(invalid);
+    await expect(quantity).toHaveAttribute("aria-invalid", "true");
+    await expect(dialog.locator(".sim-box")).toContainText(
+      "10 to 1,000,000 shares",
+    );
+    await expect(dialog.locator(".sim-readout")).toHaveCount(0);
+  }
+  await dialog.getByRole("button", { name: "Buy North" }).click();
+  await expect(budget).toHaveValue("600");
+  await expect(dialog.locator(".sim-presets")).toContainText("$");
 });
 
 test("related contracts open at the top and the active detail tab is reachable on a phone", async ({
@@ -158,6 +243,11 @@ test("the calculator starts at the market and maps both outcome names to the rig
   page,
 }) => {
   const { dialog, fair } = await openCalculator(page, { bid: 0.6, ask: 0.6 });
+  await expect(
+    dialog.getByText("Set your own probability to see a signal"),
+  ).toBeVisible();
+  await fair.press("ArrowRight");
+  await fair.press("ArrowLeft");
   await expect(dialog.locator(".calc-summary")).toContainText("Pass");
   await fair.press("Home");
   await expect(dialog.locator(".calc-summary")).toContainText("Buy South");
@@ -172,6 +262,8 @@ test("the calculator uses the spread for both entry prices", async ({
 }) => {
   const { dialog, fair } = await openCalculator(page, { bid: 0.51, ask: 0.62 });
   const summary = dialog.locator(".calc-summary");
+  await fair.press("ArrowRight");
+  await fair.press("ArrowLeft");
   await expect(summary).toContainText("Pass");
   await fair.press("Home");
   await expect(summary).toContainText("Buy South");
@@ -181,10 +273,44 @@ test("the calculator uses the spread for both entry prices", async ({
   await expect(summary).toContainText("62¢ (62%)");
 });
 
+test("Kelly waits for an explicit probability and resets when the market changes", async ({
+  page,
+}) => {
+  const { dialog, fair } = await openCalculator(page, { bid: 0.48, ask: 0.5 });
+  const prompt = dialog.getByText("Set your own probability to see a signal");
+  const summary = dialog.locator(".calc-summary");
+  const allocations = dialog.getByRole("region", { name: "Kelly allocations" });
+  await expect(prompt).toBeVisible();
+  await dialog.getByLabel("Bankroll (USD)").fill("2000");
+  await expect(summary).toHaveCount(0);
+  await expect(allocations).toHaveCount(0);
+  await fair.fill("65");
+  await expect(prompt).toHaveCount(0);
+  await expect(summary.locator("dd")).toHaveText([
+    "Buy North",
+    "50¢ (50%)",
+    "+15 pp",
+    "+30%",
+  ]);
+  await expect(allocations).toContainText("$600.00");
+  await page.evaluate(() => {
+    location.hash = "902";
+  });
+  await expect(
+    dialog.getByRole("heading", { name: "Second round" }),
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: "Calculator", exact: true }).click();
+  await expect(fair).toHaveValue("70");
+  await expect(prompt).toBeVisible();
+  await expect(summary).toHaveCount(0);
+  await expect(allocations).toHaveCount(0);
+});
+
 test("the calculator reports unavailable for both outcomes without quotes", async ({
   page,
 }) => {
   const { dialog, fair } = await openCalculator(page, { bid: null, ask: null });
+  await fair.press("ArrowRight");
   await expect(
     dialog.getByText(
       "Calculation unavailable for both outcomes. No valid bid or ask.",
