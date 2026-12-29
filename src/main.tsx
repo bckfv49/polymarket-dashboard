@@ -1331,6 +1331,8 @@ function App() {
                   bckfv
                 </a>{" "}
                 · Polymarket Gamma, Data API v2 &amp; CLOB
+                <br />
+                Unofficial project. Not financial advice.
               </span>
               <span>
                 {isScreenerPage
