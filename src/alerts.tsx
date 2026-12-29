@@ -226,7 +226,7 @@ export function AlarmButton({
               const threshold = target.valueAsNumber / 100;
               if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1)
                 return;
-              if (rule && threshold === rule.threshold) {
+              if (rule && !rule.hit && threshold === rule.threshold) {
                 set(false);
                 return;
               }

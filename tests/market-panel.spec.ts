@@ -483,3 +483,105 @@ test("zero-notional trades do not invent a 50 percent buy share", async ({
   await expect(dialog.locator(".imbalance")).toHaveText("1 fill · $0");
   await expect(dialog.locator(".split-bar")).toHaveCount(0);
 });
+
+test("saving the same alert target rearms a hit but preserves pending alerts", async ({
+  page,
+}) => {
+  const rule = {
+    id: "901",
+    question: "First round",
+    outcome: "North",
+    threshold: 0.55,
+    above: true,
+  };
+  const pending = {
+    ...rule,
+    id: "902",
+    question: "Second round",
+    threshold: 0.8,
+  };
+  await page.addInitScript(
+    (rules) => {
+      localStorage.setItem("bckfv.rules.v1", JSON.stringify(rules));
+    },
+    [pending, { ...rule, hit: Date.now(), seen: true }],
+  );
+  await setupMarkets(page);
+  const save = async (target: string) => {
+    await page.getByRole("button", { name: "Edit alert" }).click();
+    await expect(page.getByLabel("Target probability")).toHaveValue(target);
+    await page.getByRole("button", { name: "Save alert" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    return page.evaluate(() =>
+      JSON.parse(localStorage.getItem("bckfv.rules.v1")!),
+    );
+  };
+  const rearmed = { ...rule, above: false };
+  expect(await save("55")).toEqual([rearmed, pending]);
+  await page.locator(".select-market").click();
+  await page.locator(".picker-list").getByText("Second round").click();
+  expect(await save("80")).toEqual([rearmed, pending]);
+  await expect(page.locator(".alert-toast")).toHaveCount(0);
+});
+
+test("headline flashes only for a change in the displayed price and follows its direction", async ({
+  page,
+}) => {
+  await page.clock.install();
+  let stream!: WebSocketRoute;
+  const book = (bid: number, ask: number) =>
+    JSON.stringify({
+      event_type: "book",
+      bids: [{ price: bid, size: 10 }],
+      asks: [{ price: ask, size: 10 }],
+    });
+  await page.routeWebSocket(/\/ws\/market/, (socket) => {
+    socket.onMessage((message) => {
+      if (message === "PING") return socket.send("PONG");
+      stream = socket;
+      socket.send(book(0.3, 0.4));
+    });
+  });
+  await setupMarkets(page, { token: "123", bid: 0.58, ask: 0.62 });
+  const price = page.locator(".quote strong");
+  await expect(price).toHaveText("35%");
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 2000));
+  const quotes = page.locator(".quote-strip dd");
+  const trade = (price: number) =>
+    stream.send(JSON.stringify({ event_type: "last_trade_price", price }));
+  const updateBook = async (bid: number, ask: number) => {
+    stream.send(book(bid, ask));
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(20);
+        return quotes.first().textContent();
+      })
+      .toBe(Number((bid * 100).toFixed(2)) + "¢");
+  };
+  trade(0.7);
+  await updateBook(0.31, 0.39);
+  await expect(price).toHaveText("35%");
+  expect(await price.getAttribute("class")).not.toMatch(/flash-/);
+  await expect(quotes.nth(0)).toHaveClass(/flash-up/);
+  await expect(quotes.nth(1)).toHaveClass(/flash-down/);
+  trade(0.72);
+  await updateBook(0.32, 0.4);
+  await expect(price).toHaveText("36%");
+  await expect(price).toHaveClass(/flash-up/);
+  await page.clock.runFor(450);
+  await expect(price).not.toHaveClass(/flash-/);
+  await updateBook(0.2, 0.5);
+  await expect(price).toHaveText("72%");
+  await expect(price).toHaveClass(/flash-up/);
+  await page.clock.runFor(450);
+  await updateBook(0.21, 0.6);
+  expect(await price.getAttribute("class")).not.toMatch(/flash-/);
+  trade(0.65);
+  await expect(price).toHaveText("65%");
+  await expect(price).toHaveClass(/flash-down/);
+  await page.clock.runFor(450);
+  trade(0.6501);
+  await expect(price).toHaveAttribute("title", /65\.01%/);
+  await expect(price).toHaveText("65%");
+  expect(await price.getAttribute("class")).not.toMatch(/flash-/);
+});

@@ -1570,10 +1570,10 @@ function DepositsTab({
     let running = 0;
     const enriched = asc.map((ev) => {
       running += ev.type === "DEPOSIT" ? ev.amount : -ev.amount;
-      return { ...ev, runningNet: running };
+      return { ...ev, runningNet: summary.truncated ? null : running };
     });
     return enriched.reverse();
-  }, [cashflows]);
+  }, [cashflows, summary.truncated]);
 
   const rows = useMemo(
     () =>
@@ -1590,7 +1590,7 @@ function DepositsTab({
         new Date(e.timestamp * 1000).toISOString(),
         e.type,
         e.amount,
-        Number(e.runningNet.toFixed(2)),
+        e.runningNet === null ? null : Number(e.runningNet.toFixed(2)),
         e.txHash,
       ]),
     ]);
@@ -1735,8 +1735,9 @@ function DepositsTab({
                     </span>
                   </td>
                   <td className="mono muted">
-                    {ev.runningNet > 0 ? "+" : ""}
-                    {money(ev.runningNet)}
+                    {ev.runningNet === null
+                      ? "—"
+                      : (ev.runningNet > 0 ? "+" : "") + money(ev.runningNet)}
                   </td>
                   <td>
                     {ev.txHash ? (

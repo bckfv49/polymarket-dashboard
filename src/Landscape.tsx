@@ -254,7 +254,8 @@ export function Landscape({
               onPointerCancel={() => (drag.current = null)}
               onLostPointerCapture={() => (drag.current = null)}
               onWheel={(e) => {
-                if (e.shiftKey) zoomBy(e.deltaY < 0 ? 0.1 : -0.1);
+                const delta = e.deltaY || e.deltaX;
+                if (e.shiftKey && delta) zoomBy(delta < 0 ? 0.1 : -0.1);
               }}
               onKeyDown={(e) => {
                 if (!e.key.startsWith("Arrow")) return;

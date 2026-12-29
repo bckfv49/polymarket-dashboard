@@ -41,7 +41,7 @@ import { FlowView } from "./Flow";
 import { TradersView } from "./Traders";
 import { MarketPanel, Movers } from "./MarketPanel";
 import { Controls, exportMarketsCsv, MarketTable, PresetBar } from "./Table";
-import { Close, liveFeedUrl, Modal, Thumbnail } from "./ui";
+import { Close, liveFeedUrl, Modal, shortcutKey, Thumbnail } from "./ui";
 import { useRecentTraders } from "./recentTraders";
 import {
   applyPreset,
@@ -644,7 +644,8 @@ function App() {
     },
     shortcut(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const key = shortcutKey(e);
+      if ((e.metaKey || e.ctrlKey) && key.toLowerCase() === "k") {
         e.preventDefault();
         if (
           e.repeat ||
@@ -656,20 +657,12 @@ function App() {
         return;
       }
       if (document.querySelector("dialog[open]")) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
       if (e.key === "Escape" && search.current) {
         setText("");
         search.current.blur();
       }
-      if (
-        tag !== "INPUT" &&
-        tag !== "TEXTAREA" &&
-        tag !== "SELECT" &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey
-      ) {
-        if (e.key === "/") {
+      if (key && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (key === "/") {
           const field =
             document.querySelector<HTMLInputElement>("main .search input");
           if (field) {
@@ -678,7 +671,7 @@ function App() {
           }
           return;
         }
-        const idx = Number(e.key) - 1;
+        const idx = Number(key) - 1;
         if (idx >= 0 && idx < pages.length) {
           e.preventDefault();
           navigate(pages[idx]);
