@@ -433,18 +433,18 @@ const wideBook = (bid: number, ask: number, at = Date.now()) =>
     asks: [{ price: ask, size: 10 }],
   });
 
-/** Saves a rule the way another tab would, against a quote a minute old. */
-const saveElsewhere = (page: Page) =>
+/** Saves a rule the way another tab would, by default against a quote a minute old. */
+const saveElsewhere = (page: Page, quoteAgeMs = 60000) =>
   page.evaluate(
-    ([key, rule]) => {
+    ([key, rule, quoteAgeMs]) => {
       const createdAt = Date.now();
       const rules = [
-        { ...rule, key: "a", createdAt, baselineAtMs: createdAt - 60000 },
+        { ...rule, key: "a", createdAt, baselineAtMs: createdAt - quoteAgeMs },
       ];
       localStorage.setItem(key, JSON.stringify(rules));
       window.dispatchEvent(new StorageEvent("storage", { key }));
     },
-    [storage, rule] as const,
+    [storage, rule, quoteAgeMs] as const,
   );
 // Longer than the publishing interval, so the next message is published alone.
 const published = 400;
@@ -473,6 +473,83 @@ test("a new trade does not make an earlier midpoint look new to an alert", async
   await saveElsewhere(page);
   await expect(page.locator(".alarm b")).toHaveText("1");
 
+  stream.send(trade(0.62));
+  await page.waitForTimeout(published);
+  // A wide book hands the headline to the trade, which proves it was read.
+  stream.send(wideBook(0.5, 0.9));
+  await expect(headline).toHaveText("62%");
+  await expect(toast).toHaveCount(0);
+  expect((await stored(page))[0].hit).toBeUndefined();
+
+  stream.send(book(0.76));
+  await expect(toast).toBeVisible();
+  expect((await stored(page))[0].hitPrice).toBe(0.76);
+});
+
+const priceChange = (side: "BUY" | "SELL", price: number, size: number) =>
+  JSON.stringify({
+    event_type: "price_change",
+    timestamp: String(Date.now()),
+    price_changes: [{ side, price, size }],
+  });
+
+test("a deeper level changing size does not renew the midpoint for an alert", async ({
+  page,
+  context,
+}) => {
+  const now = Math.floor(Date.now() / 1000);
+  const second = await context.newPage();
+  await second.route("https://**/*", (route) => route.abort());
+  const streams = await setup(second, { timestamp: now - 90, price: 0.6 });
+  await second.getByRole("button", { name: "Market details" }).click();
+  await expect.poll(() => streams.length).toBe(2);
+  const dialog = second.getByRole("dialog", { name: "Market details" });
+  const sizes = dialog.locator(".depth table").first().locator("tbody tr");
+  const age = dialog.locator(".quote-age").first();
+  const deep = JSON.parse(book(0.75, (now - 65) * 1000));
+  deep.bids.push({ price: 0.69, size: 3 });
+  streams[1].send(JSON.stringify(deep));
+  await expect(dialog.locator(".quote strong")).toHaveText("75%");
+  await expect(age).toHaveText("Live midpoint · 1m ago");
+  await expect(sizes.nth(1)).toContainText("69¢3");
+
+  await setup(page, { timestamp: now - 90, price: 0.6 });
+  await page.getByRole("button", { name: "Set price alert" }).click();
+  await page.getByLabel("Target probability").fill("70");
+  await page.getByRole("button", { name: "Save alert" }).click();
+  await expect(second.locator(".alarm b")).toHaveText("1");
+
+  const toast = second.locator(".alert-toast");
+  streams[1].send(priceChange("BUY", 0.69, 7));
+  await expect(sizes.nth(1)).toContainText("69¢7");
+  await expect(age).toHaveText("Live midpoint · 1m ago");
+  await expect(toast).toHaveCount(0);
+  expect((await stored(second))[0].hit).toBeUndefined();
+
+  streams[1].send(priceChange("BUY", 0.75, 5));
+  await expect(toast).toBeVisible();
+  await expect(age).toHaveText("Live midpoint · just now");
+  expect((await stored(second))[0].hitPrice).toBe(0.755);
+});
+
+test("a hidden level and a trade do not renew the midpoint for an alert", async ({
+  page,
+}) => {
+  const now = Math.floor(Date.now() / 1000);
+  const [stream] = await setup(page, { timestamp: now - 90, price: 0.6 });
+  const headline = page.locator(".quote strong");
+  const toast = page.locator(".alert-toast");
+  await saveElsewhere(page, 0);
+  await expect(page.locator(".alarm b")).toHaveText("1");
+  // A delayed book, older than the quote the rule was set against.
+  const deep = JSON.parse(book(0.75, Date.now() - 30000));
+  for (let i = 1; i < 20; i++)
+    deep.bids.push({ price: 0.74 - i / 100, size: 10 });
+  stream.send(JSON.stringify(deep));
+  await expect(headline).toHaveText("75%");
+  await expect(toast).toHaveCount(0);
+
+  stream.send(priceChange("BUY", 0.01, 5));
   stream.send(trade(0.62));
   await page.waitForTimeout(published);
   // A wide book hands the headline to the trade, which proves it was read.

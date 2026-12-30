@@ -16,6 +16,10 @@ export interface LiveQuote {
   bookUpdatedAtMs: number | null;
   /** Exchange time of the book above, in ms. */
   bookEventAtMs: number | null;
+  /** When this device published the current best bid and ask, in ms. */
+  topUpdatedAtMs: number | null;
+  /** Exchange time of the best bid and ask. Deeper changes do not renew it. */
+  topEventAtMs: number | null;
   /** When this device published the last trade, in ms. */
   tradeUpdatedAtMs: number | null;
   /** Exchange time of the last trade, in ms. */
@@ -31,6 +35,8 @@ const emptyState: LiveQuote = {
   asks: null,
   bookUpdatedAtMs: null,
   bookEventAtMs: null,
+  topUpdatedAtMs: null,
+  topEventAtMs: null,
   tradeUpdatedAtMs: null,
   tradeEventAtMs: null,
 };
@@ -66,11 +72,13 @@ export interface LiveSource {
   subscribe: (notify: () => void) => () => void;
   /** The newest book time accepted from any feed, in ms. Older books are refused. */
   floor: () => number;
+  /** Reports a book accepted from another feed. An older streamed one is dropped. */
   advanceFloor: (eventAtMs: number) => void;
 }
 
 function createSource(floor: { atMs: number }) {
   let value = emptyState;
+  let onOvertaken: (() => void) | null = null;
   const listeners = new Set<() => void>();
   return {
     get: () => value,
@@ -85,7 +93,12 @@ function createSource(floor: { atMs: number }) {
     },
     floor: () => floor.atMs,
     advanceFloor(eventAtMs: number) {
-      floor.atMs = Math.max(floor.atMs, eventAtMs);
+      if (eventAtMs <= floor.atMs) return;
+      floor.atMs = eventAtMs;
+      onOvertaken?.();
+    },
+    setOnOvertaken(callback: (() => void) | null) {
+      onOvertaken = callback;
     },
   };
 }
@@ -122,8 +135,6 @@ export function useLiveSource(
       "lastPrice" | "tradeUpdatedAtMs" | "tradeEventAtMs"
     > | null = null;
     let outdatedSnapshot = false;
-    // A higher floor in the source means another feed has shown a newer book.
-    let ownFloor = 0;
     // Keep all levels so deleting the best quote promotes the next level into the top 20.
     let book: {
       bids: [number, number][];
@@ -132,19 +143,20 @@ export function useLiveSource(
       seq: number | null;
       updatedAtMs: number | null;
       eventAtMs: number | null;
+      topUpdatedAtMs: number | null;
+      topEventAtMs: number | null;
     } | null = null;
 
-    function advanceFloor(eventAtMs: number | null) {
-      if (eventAtMs !== null) source.advanceFloor(eventAtMs);
-      ownFloor = source.floor();
+    // Another feed has shown a newer book. Changes cannot repair the old one.
+    function dropOvertakenBook() {
+      if (!book) return;
+      book = null;
+      outdatedSnapshot = true;
+      if (!trade) cancelPendingPublish();
     }
 
     function publish() {
       cancelPendingPublish();
-      if (book && source.floor() > ownFloor) {
-        book = null;
-        outdatedSnapshot = true;
-      }
       if (closed || (!book && !trade)) return;
       healthySince ??= Date.now();
       publishedAt = performance.now();
@@ -152,6 +164,7 @@ export function useLiveSource(
       let next: LiveQuote = { ...source.get(), ...trade, connected: true };
       if (book) {
         book.updatedAtMs ??= Date.now();
+        book.topUpdatedAtMs ??= Date.now();
         const bids = book.bids.slice(0, 20);
         const asks = book.asks.slice(0, 20);
         next = {
@@ -162,6 +175,8 @@ export function useLiveSource(
           ask: asks[0]?.[0] ?? null,
           bookUpdatedAtMs: book.updatedAtMs,
           bookEventAtMs: book.eventAtMs,
+          topUpdatedAtMs: book.topUpdatedAtMs,
+          topEventAtMs: book.topEventAtMs,
         };
       }
       source.set(next);
@@ -193,9 +208,14 @@ export function useLiveSource(
         if (!bids || !asks) return;
         const seq = typeof msg.seq === "number" ? msg.seq : null;
         const eventAtMs = eventTime(msg.timestamp);
-        if (book?.seq != null && seq !== null && msg.epoch === book.epoch) {
-          if (seq <= book.seq) return;
-        } else if (eventAtMs !== null && eventAtMs < source.floor()) {
+        if (
+          book?.seq != null &&
+          seq !== null &&
+          msg.epoch === book.epoch &&
+          seq <= book.seq
+        )
+          return;
+        if (eventAtMs !== null && eventAtMs < floor.atMs) {
           outdatedSnapshot = true;
           return;
         }
@@ -207,26 +227,25 @@ export function useLiveSource(
           seq,
           updatedAtMs: null,
           eventAtMs,
+          // A full book confirms the best prices even when they are the same.
+          topUpdatedAtMs: null,
+          topEventAtMs: eventAtMs,
         };
-        advanceFloor(eventAtMs);
+        floor.atMs = Math.max(floor.atMs, eventAtMs ?? 0);
         schedulePublish();
         return;
       }
 
       if (eventType === "price_change" && Array.isArray(msg.price_changes)) {
+        const eventAtMs = eventTime(msg.timestamp);
+        if (eventAtMs !== null && eventAtMs < floor.atMs) return;
         if (!book) {
           // The book moved on from a snapshot that was too old to use.
           if (outdatedSnapshot) disconnect();
           return;
         }
-        const eventAtMs = eventTime(msg.timestamp);
-        // Without sequence numbers only the exchange time tells what came first.
-        if (
-          book.seq === null &&
-          eventAtMs !== null &&
-          eventAtMs < source.floor()
-        )
-          return;
+        const bestBid = book.bids[0]?.[0];
+        const bestAsk = book.asks[0]?.[0];
         let changed = false;
         for (const item of msg.price_changes) {
           if (!item || (item.asset_id && String(item.asset_id) !== tokenId))
@@ -255,8 +274,8 @@ export function useLiveSource(
             book.seq = item.seq;
           }
           if (eventAtMs !== null) {
-            book.eventAtMs = Math.max(book.eventAtMs ?? 0, eventAtMs);
-            advanceFloor(eventAtMs);
+            book.eventAtMs = eventAtMs;
+            floor.atMs = eventAtMs;
           }
           const bid = item.side === "BUY";
           const levels: [number, number][] = bid ? book.bids : book.asks;
@@ -270,6 +289,10 @@ export function useLiveSource(
             levels.splice(index, exists ? 1 : 0, [price, size]);
           }
           if (index < 20) changed = true;
+        }
+        if (book.bids[0]?.[0] !== bestBid || book.asks[0]?.[0] !== bestAsk) {
+          book.topUpdatedAtMs = null;
+          book.topEventAtMs = eventAtMs;
         }
         if (changed) {
           book.updatedAtMs = null;
@@ -401,14 +424,16 @@ export function useLiveSource(
 
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("online", onOnline);
+    source.setOnOvertaken(dropOvertakenBook);
     connect();
     return () => {
       closed = true;
+      source.setOnOvertaken(null);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", onOnline);
       teardownSocket();
     };
-  }, [source, tokenId, enabled]);
+  }, [source, floor, tokenId, enabled]);
 
   return source;
 }

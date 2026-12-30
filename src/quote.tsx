@@ -89,11 +89,11 @@ export function useQuote({
         : sample
           ? "sample"
           : "snapshot";
-  const bookAt = live.bookEventAtMs ?? live.bookUpdatedAtMs;
+  const topAt = live.topEventAtMs ?? live.topUpdatedAtMs;
   // Each price keeps the times of the feed it came from.
   const [observed, seenAt] =
     origin === "midpoint"
-      ? [bookAt, live.bookUpdatedAtMs]
+      ? [topAt, live.topUpdatedAtMs]
       : origin === "trade"
         ? [live.tradeEventAtMs, live.tradeUpdatedAtMs]
         : [null, null];
@@ -107,7 +107,7 @@ export function useQuote({
   const streaming = !!(live.connected && live.bids && live.asks);
   const { bid, ask } = streaming ? live : m;
   const pairAt =
-    streaming && bookAt !== null ? Math.floor(bookAt / 1000) : snapshotAt;
+    streaming && topAt !== null ? Math.floor(topAt / 1000) : snapshotAt;
   /** The best bid and ask, with a source of their own. */
   const pair = useMemo(
     () => ({

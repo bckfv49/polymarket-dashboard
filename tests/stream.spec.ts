@@ -227,6 +227,118 @@ test("a stream cannot take the book back past an accepted REST snapshot", async 
   await expect(asks).toHaveText(["85¢"]);
 });
 
+/**
+ * Stops the clock while a streamed book waits to be published and lets a REST
+ * book with a 91¢ ask arrive first. Times are in ms from one shared start.
+ */
+async function overtakeStream(page: Page, streamed: string, restMs = 900) {
+  await page.clock.install();
+  const { sockets, socket, asks } = await openBook(page);
+  await expect(asks).toHaveText(["55¢", "57¢"]);
+  const start = Date.now();
+  const at = (ms: number, message: string) =>
+    JSON.stringify({ ...JSON.parse(message), timestamp: String(start + ms) });
+  let requested = false;
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  await page.route("**/api/markets/*/book", async (route) => {
+    requested = true;
+    await answered;
+    await route.fulfill({
+      json: {
+        bids: [[0.5, 5]],
+        asks: [[0.91, 5]],
+        timestamp: Math.floor((start + restMs) / 1000),
+        timestampMs: start + restMs,
+      },
+    });
+  });
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  await page.clock.runFor(15000);
+  await expect.poll(() => requested).toBe(true);
+
+  const headline = page.locator("dialog .quote strong");
+  // The first trade is published at once and holds the next update for 220 ms.
+  socket.send(lastTrade);
+  await expect(headline).toHaveText("33%");
+  socket.send(at(100, streamed));
+  await page.clock.runFor(35);
+  const response = page.waitForResponse("**/api/markets/*/book");
+  answer();
+  await (await response).finished();
+  /** Ends the publishing window. The trade proves earlier messages were read. */
+  const publishWith = async (price: number) => {
+    socket.send(JSON.stringify({ event_type: "last_trade_price", price }));
+    await page.clock.runFor(300);
+    await expect(headline).toHaveText(price * 100 + "%");
+  };
+  const showsRest = () =>
+    expect
+      .poll(async () => {
+        await page.clock.runFor(1);
+        return asks.allTextContents();
+      })
+      .toEqual(["91¢"]);
+  return { sockets, socket, asks, at, publishWith, showsRest };
+}
+
+for (const [name, late] of [
+  ["snapshot", book(5, 0.5, 0.8)],
+  ["change", change({ seq: 5, price: 0.7 })],
+])
+  test(`a numbered ${name} older than an accepted REST book is not published`, async ({
+    page,
+  }) => {
+    const { sockets, socket, asks, at, publishWith, showsRest } =
+      await overtakeStream(page, book(4, 0.5, 0.74));
+    await showsRest();
+    socket.send(at(300, late));
+    await publishWith(0.4);
+    await expect(asks).toHaveText(["91¢"]);
+    expect(sockets).toHaveLength(2);
+
+    socket.send(at(950, book(6, 0.5, 0.85)));
+    await page.clock.runFor(300);
+    await expect(asks).toHaveText(["85¢"]);
+  });
+
+test("a fresh change never revives a book overtaken by REST", async ({
+  page,
+}) => {
+  const { sockets, socket, asks, at, showsRest } = await overtakeStream(
+    page,
+    book(undefined, 0.5, 0.74),
+  );
+  await showsRest();
+  socket.send(
+    at(800, change({ price: 0.74, size: 0 }, { price: 0.91, size: 5 })),
+  );
+  socket.send(at(950, change({ side: "BUY", price: 0.51 })));
+  await page.clock.runFor(300);
+  await expect(asks).toHaveText(["91¢"]);
+  // Only a full book can restore the stream, so it subscribes again.
+  await page.clock.runFor(1000);
+  await expect.poll(() => sockets.length).toBe(3);
+  await expect(asks).toHaveText(["91¢"]);
+
+  sockets[2].send(at(950, book(undefined, 0.5, 0.85)));
+  await page.clock.runFor(300);
+  await expect(asks).toHaveText(["85¢"]);
+});
+
+test("a REST book older than a waiting streamed book leaves it alone", async ({
+  page,
+}) => {
+  const { socket, asks, at, publishWith } = await overtakeStream(
+    page,
+    book(4, 0.5, 0.74),
+    50,
+  );
+  socket.send(at(300, change({ seq: 5, price: 0.7 })));
+  await publishWith(0.4);
+  await expect(asks).toHaveText(["70¢", "74¢"]);
+});
+
 test("a change without a sequence number never predates its book", async ({
   page,
 }) => {
