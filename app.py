@@ -1,7 +1,6 @@
 """Serve the terminal and its read-only JSON endpoints from one origin."""
 
 from contextlib import asynccontextmanager
-from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -188,10 +187,19 @@ def find(market_id: MarketID):
 def history(market_id: MarketID, sample: bool = False, intraday: bool = False):
     if sample:
         return app.state.feed.sample["histories"].get(market_id, [])
-    market = find(market_id)
-    if intraday and market["token"]:
-        return read("intraday", market["token"], partial(api.fetch_price_history, intraday=True))
-    return read("history", market["token"], api.fetch_price_history) if market["token"] else []
+    name = "intraday" if intraday else "history"
+    # History stays fresh longer than its market metadata.
+    points = app.state.feed.fresh_history(name, market_id)
+    if points is not None:
+        return points
+    token = find(market_id)["token"]
+    if not token:
+        return []
+    return read(
+        name,
+        market_id,
+        lambda client, _id: api.fetch_price_history(client, token, intraday=intraday),
+    )
 
 
 @app.get("/api/markets/{market_id}/book")

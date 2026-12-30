@@ -1,4 +1,5 @@
 import asyncio
+import math
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
 
@@ -144,7 +145,7 @@ def test_book_trades_and_search(monkeypatch):
         assert len(rows) == 1 and rows[0]["event"] == "cup"
         book = client.get("/api/markets/42/book").json()
         assert book["bids"][0] == [0.4, 10] and book["asks"][0] == [0.15, 10]
-        assert book["timestamp"] == 123
+        assert book["timestamp"] == 123 and book["timestampMs"] == 123000
         trades = client.get("/api/markets/42/trades").json()
         assert len(trades) == 1 and "name" not in trades[0]
 
@@ -955,7 +956,7 @@ def test_positions_fallback_requests_only_open_positions():
     [
         ({"CLOSED", "REDEEMABLE"}, ["win-new", "loss-new", "win-old"]),
         ({"REDEEMABLE"}, ["win-new", "loss-new", "win-old", "loss-old"]),
-        (set(), ["win-new", "loss-new", "win-old", "loss-old", "loss-undated"]),
+        (set(), ["win-new", "loss-new", "win-old", "loss-old"]),
     ],
 )
 def test_closed_results_compare_wins_and_losses_over_the_same_period(truncated, expected):
@@ -972,7 +973,6 @@ def test_closed_results_compare_wins_and_losses_over_the_same_period(truncated, 
         "CLOSED": [row("win-new", 300, 5), row("win-old", 200, 5)],
         "REDEEMABLE": [
             row("loss-new", 250, -5),
-            row("loss-undated", None, -5),
             row("loss-old", 100, -5),
         ],
     }
@@ -1098,16 +1098,22 @@ def test_closed_positions_pair_each_amount_with_its_own_percentage():
     fields = ("title", "status", "pnlBasis", "pnl", "pnlPct")
     assert [tuple(p[f] for f in fields) for p in profile["closedPositions"]] == [
         ("free", "CLOSED", "total", 5, None),
-        ("realized", "CLOSED", "realized", 20, 40),
+        ("realized", "CLOSED", "realized", 20, None),
         ("total", "CLOSED", "total", -50, -25),
         ("unknown", "REDEEMABLE", "realized", None, None),
     ]
 
 
 @pytest.mark.parametrize(
-    ("dates", "since", "unknown"), [((None, None), None, True), ((300, 200), 200, False)]
+    ("dates", "since", "unknown"),
+    [
+        ((None, None), None, True),
+        ((300, 200, 0), None, True),
+        ((300, None, 200), None, True),
+        ((300, 200), 200, False),
+    ],
 )
-def test_truncated_closed_page_without_dates_has_an_unknown_period(dates, since, unknown):
+def test_truncated_closed_page_with_missing_dates_has_an_unknown_period(dates, since, unknown):
     rows = [
         {
             "title": f"m{i}",
@@ -1121,7 +1127,22 @@ def test_truncated_closed_page_without_dates_has_an_unknown_period(dates, since,
     profile = load_profile(closed={"CLOSED": {"data": rows, "pagination": {"has_more": True}}})
     assert profile["closedSince"] == since
     assert profile["closedEdgeUnknown"] is unknown
-    assert len(profile["closedPositions"]) == 2
+    assert len(profile["closedPositions"]) == len(dates)
+
+
+def test_an_undated_result_beside_a_truncated_page_leaves_the_period_unknown():
+    def row(name, last_event_at):
+        return {"title": name, "outcome": "Yes", "total_pnl": 1, "last_event_at": last_event_at}
+
+    profile = load_profile(
+        closed={
+            "CLOSED": {"data": [row("a", 300)], "pagination": {"has_more": True}},
+            "REDEEMABLE": {"data": [row("b", None)]},
+        }
+    )
+    assert profile["closedEdgeUnknown"]
+    assert profile["closedSince"] is None
+    assert [p["title"] for p in profile["closedPositions"]] == ["a", "b"]
 
 
 def test_closed_list_limit_never_prefers_large_results():
@@ -1193,6 +1214,153 @@ def test_query_flags_and_periods_match_the_worker(monkeypatch):
         assert client.get("/api/markets/leaderboard?" + params).status_code == 200
         assert client.get("/api/markets/winners?period=day").status_code == 200
         assert client.get("/api/markets/leaderboard?period=year").status_code == 422
+
+
+def test_invalid_flags_and_identifiers_are_rejected_like_in_the_worker():
+    with TestClient(app) as client:
+        app.state.feed = Feed(httpx.Client(transport=httpx.MockTransport(lambda _: None)))
+        for path in (
+            "?sample=maybe",
+            "?sample=",
+            "/1/history?sample=2",
+            "/1/history?intraday=maybe",
+            "/condition/0x12",
+            "/wallet/0x12",
+            "/wallet/0x12/profile",
+            "/abc",
+            "/abc/book",
+        ):
+            assert client.get("/api/markets" + path).status_code == 422, path
+        assert client.get("/api/markets/1/unknown").status_code == 404
+
+
+def test_fresh_history_survives_a_metadata_outage():
+    calls = []
+
+    def handle(request):
+        calls.append(request.url.path)
+        if request.url.path == "/markets":
+            return httpx.Response(200, json=[ROW]) if len(calls) == 1 else httpx.Response(503)
+        return httpx.Response(200, json={"data": [{"timestamp": 100, "price": 0.44}]})
+
+    with TestClient(app) as client:
+        app.state.feed = Feed(httpx.Client(transport=httpx.MockTransport(handle)))
+        assert client.get("/api/markets/42/history").json() == [[100, 0.44]]
+        app.state.feed.caches["market"].clear()
+        assert client.get("/api/markets/42/history").json() == [[100, 0.44]]
+        assert len(calls) == 2
+        assert client.get("/api/markets/42/history?intraday=true").status_code == 502
+
+
+@pytest.mark.parametrize(
+    ("value", "digits", "expected"),
+    [
+        (-0.03125, 4, -0.0313),
+        (0.125, 2, 0.13),
+        (-2.675, 2, -2.68),
+        (1.005, 2, 1.01),
+        (1e-7, 4, 0),
+        (-0.00001, 4, 0),
+        (123456789.125, 2, 123456789.13),
+        (1e40, 4, 1e40),
+    ],
+)
+def test_ties_round_away_from_zero(value, digits, expected):
+    result = polymarket.rounded(value, digits)
+    assert result == expected
+    assert math.copysign(1, result) == (-1 if expected < 0 else 1)
+
+
+def test_missing_pnl_or_fees_do_not_discard_the_other_metrics():
+    profile = load_profile(
+        stats={"fees_paid": None, "wallet_income": 9},
+        points=[
+            {"timestamp": 86400, "economic_pnl": 5, "fees_paid": None, "wallet_income": 2},
+            {"timestamp": 172800, "economic_pnl": None, "fees_paid": -3, "wallet_income": 4},
+        ],
+    )
+    assert profile["attribution"]["economicPnl"] == 1
+    assert profile["attribution"]["feesPaid"] is None
+    assert profile["attribution"]["walletIncome"] == 9
+    assert not profile["historyUnavailable"]
+    fields = ("economicPnl", "feesPaid", "walletIncome")
+    assert [tuple(p[f] for f in fields) for p in profile["equityCurve"]] == [
+        (5, None, 2),
+        (None, -3, 4),
+    ]
+    assert load_profile(stats={"economic_pnl": None})["attribution"]["feesPaid"] == 0
+
+
+def test_positions_without_a_title_keep_their_result():
+    condition = "0x" + "ab" * 32
+
+    def row(token, **fields):
+        return {"token_id": token, "total_pnl": -5, "last_event_at": 300, **fields}
+
+    profile = load_profile(
+        closed={
+            "OPEN": {"data": [{"token_id": "7" * 20, "current_size": 5, "current_value": 2}]},
+            "CLOSED": {
+                "data": [
+                    row("11", title="Known"),
+                    row("12", slug="fed-cut", condition_id=condition),
+                    row("13", condition_id=condition, last_event_at=299),
+                    row("123456789012345", last_event_at=298),
+                    {"total_pnl": 3, "last_event_at": 297},
+                    None,
+                ]
+            },
+            "REDEEMABLE": {"data": [row("13", condition_id=condition)]},
+        }
+    )
+    assert [p["title"] for p in profile["closedPositions"]] == [
+        "Known",
+        "fed-cut",
+        "Market 0xabab…abab",
+        "Token 123456…2345",
+    ]
+    assert [p["tokenId"] for p in profile["closedPositions"]][:3] == ["11", "12", "13"]
+    assert profile["closedSkipped"] == 2
+    assert profile["closedTruncated"]
+    assert profile["openPositions"][0]["title"] == "Token 777777…7777"
+    assert not profile["openTruncated"]
+
+
+def test_position_status_comes_from_the_row():
+    def row(name, **fields):
+        return {"title": name, "total_pnl": 5, "last_event_at": 300, **fields}
+
+    open_row = {"current_size": 5, "current_value": 2, "unrealized_pnl": 1}
+    profile = load_profile(
+        closed={
+            "OPEN": {"data": [{"title": "resolved", "redeemable": True, **open_row}]},
+            "CLOSED": {
+                "data": [
+                    row("a", redeemable=True),
+                    row("b", status="redeemable"),
+                    row("c", redeemable=False),
+                    row("d", status="OPEN"),
+                    row("e"),
+                ]
+            },
+            "REDEEMABLE": {"data": [row("f", status="CLOSED"), row("g")]},
+        }
+    )
+    assert [(p["title"], p["status"]) for p in profile["closedPositions"]] == [
+        ("a", "REDEEMABLE"),
+        ("b", "REDEEMABLE"),
+        ("c", "CLOSED"),
+        ("e", "CLOSED"),
+        ("f", "CLOSED"),
+        ("g", "REDEEMABLE"),
+    ]
+    assert {p["pnlBasis"] for p in profile["closedPositions"]} == {"total"}
+    resolved = profile["openPositions"][0]
+    assert (resolved["status"], resolved["pnlBasis"], resolved["pnl"]) == (
+        "REDEEMABLE",
+        "unrealized",
+        1,
+    )
 
 
 def test_condition_lookup_opens_the_matching_contract():

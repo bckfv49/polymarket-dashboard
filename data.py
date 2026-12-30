@@ -101,6 +101,13 @@ class Feed:
             with self.lock:
                 del self.pending[request]
 
+    def fresh_history(self, name, market_id):
+        """Return stored history, unless the market is known to have closed."""
+        with self.lock:
+            if self.caches["market"].get(market_id, "unknown") is None:
+                return None
+            return self.caches[name].get(market_id)
+
     def remember(self, rows):
         with self.lock:
             for row in rows:

@@ -6,6 +6,7 @@ import re
 import ssl
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from threading import Event
 from time import monotonic
 from time import time as now
@@ -75,9 +76,14 @@ def number(value: Any) -> float | None:
 
 
 def rounded(value: Any, digits: int) -> float | None:
-    """Round a reported metric, keeping a missing one distinct from zero."""
+    """Round half away from zero, keeping a missing metric distinct from zero."""
     n = number(value)
-    return None if n is None else round(n, digits)
+    # Floats this large have no fraction left to round.
+    if n is None or abs(n) >= 1e15:
+        return n
+    # The shortest decimal form is what the feed printed, and what the Worker rounds.
+    exact = Decimal(repr(n)).quantize(Decimal(1).scaleb(-digits), ROUND_HALF_UP)
+    return float(exact) + 0.0
 
 
 def count(value: Any) -> int | None:
@@ -301,6 +307,7 @@ def fetch_book(client: httpx.Client, token_id: str) -> dict:
         "bids": levels("bids"),
         "asks": levels("asks"),
         "timestamp": int(stamp / 1000),
+        "timestampMs": int(stamp),
     }
 
 
@@ -361,14 +368,14 @@ def fetch_flow(client: httpx.Client, min_amount: int = 1000) -> list[dict]:
         if not trade or not title:
             continue
         # Compare at USDC precision to retain exact-threshold fills with rounded prices.
-        notional = round(trade["price"] * trade["size"], 6)
+        notional = rounded(trade["price"] * trade["size"], 6)
         if notional < min_amount:
             continue
         wallet = clean_wallet(row.get("proxy_wallet"))
         rows.append(
             {
                 **trade,
-                "notional": round(notional, 2),
+                "notional": rounded(notional, 2),
                 "title": title,
                 "slug": str(row.get("slug") or ""),
                 "eventSlug": str(row.get("event_slug") or ""),
@@ -488,7 +495,7 @@ def fetch_leaderboard(
                 "name": trader_label(item.get("user_name"), None, wallet),
                 "pnl": pnl,
                 "volume": volume,
-                "roi": round(pnl / volume, 4) if volume > 0 else None,
+                "roi": rounded(pnl / volume, 4) if volume > 0 else None,
                 "verified": bool(item.get("verified")),
                 "xUsername": str(item.get("x_username") or "").strip()[:32],
             }
@@ -534,7 +541,7 @@ def fetch_biggest_winners(
                 "pnl": pnl,
                 "initialValue": initial,
                 "finalValue": final,
-                "multiple": round(final / initial, 2) if initial > 0 else None,
+                "multiple": rounded(final / initial, 2) if initial > 0 else None,
                 "resolvedAt": int(number(item.get("resolved_at")) or 0),
             }
         )
@@ -571,6 +578,33 @@ def search_profiles(client: httpx.Client, term: str) -> list[dict]:
     return rows
 
 
+def _position_label(item: dict) -> str:
+    for key in ("title", "slug", "event_slug"):
+        text = str(item.get(key) or "").strip()
+        if text:
+            return text
+    for kind, key in (("Market", "condition_id"), ("Token", "token_id")):
+        text = str(item.get(key) or "").strip()
+        if text:
+            return f"{kind} {text if len(text) <= 12 else text[:6] + '…' + text[-4:]}"
+    return ""
+
+
+def _position_status(item: dict, requested: str) -> str:
+    """Prefer what the row reports. The requested page is only a fallback."""
+    status = str(item.get("status") or "").strip().upper()
+    if status in ("CLOSED", "REDEEMABLE"):
+        return status
+    redeemable = item.get("redeemable")
+    if redeemable is True:
+        return "REDEEMABLE"
+    if status == "OPEN":
+        return status
+    if redeemable is False and requested == "REDEEMABLE":
+        return "CLOSED"
+    return requested
+
+
 def _normalize_positions(payload: Any, status: str = "OPEN") -> list[dict]:
     closed = status != "OPEN"
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
@@ -579,7 +613,7 @@ def _normalize_positions(payload: Any, status: str = "OPEN") -> list[dict]:
     for item in payload["data"]:
         if not isinstance(item, dict):
             continue
-        title = str(item.get("title") or "").strip()
+        title = _position_label(item)
         if not title:
             continue
         size = number(item.get("total_size" if closed else "current_size"))
@@ -600,19 +634,20 @@ def _normalize_positions(payload: Any, status: str = "OPEN") -> list[dict]:
         elif total is not None:
             basis, pnl, pnl_pct = "total", total, None
         else:
-            basis, pnl = "realized", realized
-            pnl_pct = number(item.get("percent_realized_pnl"))
+            # The feed's percentage covers only the realized part of the cost.
+            basis, pnl, pnl_pct = "realized", realized, None
         if pnl is None:
             pnl_pct = None
-        elif pnl_pct is None and cost > 0:
-            pnl_pct = round((pnl / cost) * 100, 1)
+        elif pnl_pct is None and cost > 0 and basis != "realized":
+            pnl_pct = rounded((pnl / cost) * 100, 1)
         rows.append(
             {
                 "title": title,
-                "status": status,
+                "status": _position_status(item, status),
                 "outcome": str(item.get("outcome") or ""),
                 "eventSlug": str(item.get("event_slug") or ""),
                 "conditionId": str(item.get("condition_id") or ""),
+                "tokenId": str(item.get("token_id") or ""),
                 "icon": safe_icon(item.get("icon")),
                 "size": size or 0,
                 "avgPrice": avg_price,
@@ -639,11 +674,12 @@ def has_more(batch: Any) -> bool:
 
 
 def _loaded_since(payload: dict) -> int | None:
-    """Return the time a truncated page reaches back to, or None when it has no dates."""
-    # The last dated row in API order marks the edge. Undated rows can precede newer ones.
-    rows = [item for item in payload["data"] if isinstance(item, dict)]
-    times = [int(number(item.get("last_event_at")) or 0) for item in rows]
-    return next((t for t in reversed(times) if t > 0), None)
+    """Return the time a truncated page reaches back to, or None when a date is missing."""
+    times = [
+        int(number(item.get("last_event_at")) or 0) if isinstance(item, dict) else 0
+        for item in payload["data"]
+    ]
+    return times[-1] if times and all(t > 0 for t in times) else None
 
 
 def fetch_wallet_positions(client: httpx.Client, wallet: str) -> list[dict]:
@@ -688,10 +724,10 @@ def fetch_polygon_cash(client: httpx.Client, address: str, stopped: Event) -> di
                     raise ValueError("Missing balance in RPC batch")
                 vals.append(int(raw, 16) / 1e6)
             return {
-                "pusd": round(vals[0], 2),
-                "usdce": round(vals[1], 2),
-                "usdc": round(vals[2], 2),
-                "totalCash": round(sum(vals), 2),
+                "pusd": rounded(vals[0], 2),
+                "usdce": rounded(vals[1], 2),
+                "usdc": rounded(vals[2], 2),
+                "totalCash": rounded(sum(vals), 2),
             }
         except (httpx.HTTPError, ValueError):
             continue
@@ -826,11 +862,8 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         payload = get_json(f"{DATA_API}/user-stats", {"user": address})
         stats = payload.get("data") if isinstance(payload, dict) else None
         totals = stats.get("all_time_pnl") if isinstance(stats, dict) else None
-        if (
-            not isinstance(totals, dict)
-            or number(totals.get("economic_pnl")) is None
-            or number(totals.get("fees_paid")) is None
-        ):
+        # Single metrics may be null. A response without any of them is unusable.
+        if not isinstance(totals, dict) or all(number(v) is None for v in totals.values()):
             raise ValueError("Missing all-time wallet stats")
         return stats
 
@@ -902,16 +935,14 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             if not isinstance(pt, dict):
                 continue
             ts = number(pt.get("timestamp"))
-            econ = number(pt.get("economic_pnl"))
-            fees_paid_val = number(pt.get("fees_paid"))
-            if ts and 0 < ts < 1e11 and econ is not None and fees_paid_val is not None:
+            if ts and 0 < ts < 1e11:
                 points.append(
                     {
                         "timestamp": int(ts),
-                        "economicPnl": round(econ, 2),
+                        "economicPnl": rounded(pt.get("economic_pnl"), 2),
                         "realizedPnl": rounded(pt.get("realized_pnl"), 2),
                         "unrealizedPnl": rounded(pt.get("unrealized_pnl"), 2),
-                        "feesPaid": round(fees_paid_val, 4),
+                        "feesPaid": rounded(pt.get("fees_paid"), 4),
                         **_fee_metrics(pt),
                         "volumeUsdc": rounded(pt.get("volume_usdc"), 2),
                         "tradeCount": count(pt.get("trade_count")),
@@ -926,32 +957,41 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
     wds = [e for e in cashflows if e["type"] == "WITHDRAWAL"]
     total_dep = math.fsum(e["amount"] for e in deps)
     total_wd = math.fsum(e["amount"] for e in wds)
-    net_dep = round(total_dep - total_wd, 2)
+    net_dep = rounded(total_dep - total_wd, 2)
 
     closed_unavailable = False
+    closed_skipped = 0
     merged_closed: dict[str, dict] = {}
     # Wins and losses arrive on separate pages, so compare them over one shared period.
     # A page can end midway through a second, so statistics start after this edge.
     edges = []
     for status, raw_batch in (("CLOSED", closed_raw), ("REDEEMABLE", redeem_raw)):
         try:
-            for item in _normalize_positions(raw_batch, status):
-                key = f"{item['conditionId'] or item['title']}:{item['outcome']}"
+            batch = _normalize_positions(raw_batch, status)
+            closed_skipped += len(raw_batch["data"]) - len(batch)
+            for item in batch:
+                # A row the feed still calls open has no final result yet.
+                if item["status"] == "OPEN":
+                    continue
+                market = item["conditionId"] or item["title"]
+                key = item["tokenId"] or f"{market}:{item['outcome']}"
                 merged_closed.setdefault(key, item)
             if has_more(raw_batch):
                 edges.append(_loaded_since(raw_batch))
         except ValueError:
             closed_unavailable = True
-    closed_edge_unknown = None in edges
+    # A result without a date cannot be placed inside or outside a shorter period.
+    closed_cut = bool(edges) or len(merged_closed) > CLOSED_LIMIT
+    undated = any(item["lastEventAt"] <= 0 for item in merged_closed.values())
+    closed_edge_unknown = None in edges or (closed_cut and undated)
     closed_since = None if closed_edge_unknown else max(edges, default=None)
     closed_positions = sorted(
         (item for item in merged_closed.values() if item["lastEventAt"] >= (closed_since or 0)),
         key=lambda item: (-item["lastEventAt"], item["conditionId"], item["outcome"]),
     )
     if len(closed_positions) > CLOSED_LIMIT:
-        cut = closed_positions[CLOSED_LIMIT]["lastEventAt"]
-        closed_since = max(closed_since or 0, cut) or None
-        closed_edge_unknown = closed_edge_unknown or not cut
+        if not closed_edge_unknown:
+            closed_since = max(closed_since or 0, closed_positions[CLOSED_LIMIT]["lastEventAt"])
         closed_positions = closed_positions[:CLOSED_LIMIT]
 
     join_ts = int(number(st.get("join_date")) or timestamp(pub_dict.get("createdAt")) or 0)
@@ -988,8 +1028,8 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         },
         "balances": balances,
         "cashflowSummary": {
-            "totalDeposited": round(total_dep, 2),
-            "totalWithdrawn": round(total_wd, 2),
+            "totalDeposited": rounded(total_dep, 2),
+            "totalWithdrawn": rounded(total_wd, 2),
             "netDeposited": net_dep,
             "depositCount": len(deps),
             "withdrawalCount": len(wds),
@@ -997,7 +1037,7 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             "lastDepositAt": deps[0]["timestamp"] if deps else None,
             "largestDeposit": max((e["amount"] for e in deps), default=0.0),
             "largestWithdrawal": max((e["amount"] for e in wds), default=0.0),
-            "avgDeposit": round(total_dep / len(deps), 2) if deps else 0.0,
+            "avgDeposit": rounded(total_dep / len(deps), 2) if deps else 0.0,
             "houseMoney": len(deps) > 0 and net_dep < 0 and not cf_truncated,
             "unavailable": cf is None,
             "truncated": cf_truncated,
@@ -1020,7 +1060,8 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         "openValue": open_value,
         "openTruncated": open_truncated,
         "openUnavailable": open_unavailable,
-        "closedTruncated": bool(edges) or len(merged_closed) > CLOSED_LIMIT,
+        "closedTruncated": closed_cut or closed_skipped > 0,
+        "closedSkipped": closed_skipped,
         "closedSince": closed_since,
         "closedEdgeUnknown": closed_edge_unknown,
         "closedUnavailable": closed_unavailable,

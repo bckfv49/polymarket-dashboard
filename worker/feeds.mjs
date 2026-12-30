@@ -40,17 +40,29 @@ const num = (v) =>
   Number.isFinite(Number(v))
     ? Number(v)
     : null;
-// Round a reported metric, keeping a missing one distinct from zero.
-function rounded(v, digits) {
+// Shift the decimal point in the printed number, so 2.675 stays an exact tie.
+function shift(n, digits) {
+  const [mantissa, exponent = 0] = String(n).split("e");
+  return Number(mantissa + "e" + (Number(exponent) + digits));
+}
+// Round half away from zero, keeping a missing metric distinct from zero.
+export function rounded(v, digits) {
   const n = num(v);
-  return n === null ? null : Number(n.toFixed(digits));
+  // Numbers this large have no fraction left to round.
+  if (n === null || Math.abs(n) >= 1e15) return n;
+  const size = shift(Math.round(shift(Math.abs(n), digits)), -digits);
+  return n < 0 && size ? -size : size;
 }
 function count(v) {
   const n = num(v);
   return n === null ? null : Math.trunc(n);
 }
-// Same spellings as FastAPI's boolean query parameters.
-const flag = (v) => /^(1|true|t|yes|y|on)$/i.test(v ?? "");
+// Same spellings as FastAPI's boolean query parameters. Undefined means invalid.
+function flag(url, name) {
+  const v = url.searchParams.get(name) ?? "false";
+  if (/^(1|true|t|yes|y|on)$/i.test(v)) return true;
+  if (/^(0|false|f|no|n|off)$/i.test(v)) return false;
+}
 function list(v) {
   if (typeof v === "string") {
     try {
@@ -160,6 +172,7 @@ async function remote(path, params, signal, timeoutMs = requestTimeout) {
 const memory = new Map();
 const pending = new Map();
 let lastOverview = null;
+let overviewRetryAt = 0;
 
 function put(key, value, ttl) {
   memory.delete(key);
@@ -243,6 +256,11 @@ const sampleView = (s) => ({
   markets: s.markets,
 });
 async function overview(sample, signal) {
+  const fallback = async () =>
+    lastOverview
+      ? { ...lastOverview, source: "cached" }
+      : sampleView(await sample());
+  if (Date.now() < overviewRetryAt) return fallback();
   try {
     return await cached("overview", 120, signal, async (signal) => {
       const results = await Promise.allSettled(
@@ -289,9 +307,8 @@ async function overview(sample, signal) {
     });
   } catch {
     signal?.throwIfAborted();
-    return lastOverview
-      ? { ...lastOverview, source: "cached" }
-      : sampleView(await sample());
+    overviewRetryAt = Date.now() + 30_000;
+    return fallback();
   }
 }
 function lookup(id, signal) {
@@ -397,6 +414,7 @@ async function detail(m, kind, signal) {
       bids: levels(b.bids, -1),
       asks: levels(b.asks, 1),
       timestamp: Math.floor(timestamp / 1000),
+      timestampMs: Math.trunc(timestamp),
     };
   }
   if (kind === "holders") {
@@ -499,12 +517,12 @@ async function fetchFlow(minAmount, signal) {
       const title = String(r?.title || "").trim();
       if (!trade || !title) return null;
       // Reconstruct USDC precision before comparing a rounded execution price.
-      const notional = Number((trade.price * trade.size).toFixed(6));
+      const notional = rounded(trade.price * trade.size, 6);
       if (notional < minAmount) return null;
       const wallet = cleanWallet(r?.proxy_wallet);
       return {
         ...trade,
-        notional: Number(notional.toFixed(2)),
+        notional: rounded(notional, 2),
         title,
         slug: String(r?.slug || ""),
         eventSlug: String(r?.event_slug || ""),
@@ -537,7 +555,7 @@ async function fetchLeaderboard(period, category, sortBy, signal) {
         name: traderLabel(item?.user_name, null, wallet),
         pnl,
         volume,
-        roi: volume > 0 ? Number((pnl / volume).toFixed(4)) : null,
+        roi: volume > 0 ? rounded(pnl / volume, 4) : null,
         verified: Boolean(item?.verified),
         xUsername: String(item?.x_username || "")
           .trim()
@@ -570,9 +588,7 @@ async function fetchBiggestWinners(period, category, signal) {
         initialValue,
         finalValue,
         multiple:
-          initialValue > 0
-            ? Number((finalValue / initialValue).toFixed(2))
-            : null,
+          initialValue > 0 ? rounded(finalValue / initialValue, 2) : null,
         resolvedAt: Math.trunc(num(item?.resolved_at) ?? 0),
       };
     })
@@ -606,12 +622,40 @@ async function searchProfiles(q, signal) {
   return rows;
 }
 
+function positionLabel(item) {
+  for (const key of ["title", "slug", "event_slug"]) {
+    const text = String(item?.[key] || "").trim();
+    if (text) return text;
+  }
+  for (const [kind, key] of [
+    ["Market", "condition_id"],
+    ["Token", "token_id"],
+  ]) {
+    const text = String(item?.[key] || "").trim();
+    if (text)
+      return `${kind} ${text.length <= 12 ? text : text.slice(0, 6) + "…" + text.slice(-4)}`;
+  }
+  return "";
+}
+
+// Prefer what the row reports. The requested page is only a fallback.
+function positionStatus(item, requested) {
+  const status = String(item.status || "")
+    .trim()
+    .toUpperCase();
+  if (status === "CLOSED" || status === "REDEEMABLE") return status;
+  if (item.redeemable === true) return "REDEEMABLE";
+  if (status === "OPEN") return status;
+  if (item.redeemable === false && requested === "REDEEMABLE") return "CLOSED";
+  return requested;
+}
+
 function normalizePositions(payload, status = "OPEN") {
   const closed = status !== "OPEN";
   if (!Array.isArray(payload?.data)) throw Error("Invalid positions response");
   const rows = payload.data
     .map((item) => {
-      const title = String(item?.title || "").trim();
+      const title = positionLabel(item);
       if (!title) return null;
       const size = num(closed ? item?.total_size : item?.current_size);
       const value = num(item?.current_value);
@@ -625,18 +669,19 @@ function normalizePositions(payload, status = "OPEN") {
         ? ["unrealized", num(item?.unrealized_pnl), num(item?.percent_pnl)]
         : total !== null
           ? ["total", total, null]
-          : ["realized", realized, num(item?.percent_realized_pnl)];
+          : // The feed's percentage covers only the realized part of the cost.
+            ["realized", realized, null];
       const pnlPct =
-        pnl === null
+        pnl === null || pnlBasis === "realized"
           ? null
-          : (reportedPct ??
-            (cost > 0 ? Number(((pnl / cost) * 100).toFixed(1)) : null));
+          : (reportedPct ?? (cost > 0 ? rounded((pnl / cost) * 100, 1) : null));
       return {
         title,
-        status,
+        status: positionStatus(item, status),
         outcome: String(item?.outcome || ""),
         eventSlug: String(item?.event_slug || ""),
         conditionId: String(item?.condition_id || ""),
+        tokenId: String(item?.token_id || ""),
         icon: safeIcon(item?.icon),
         size: size ?? 0,
         avgPrice: num(item?.avg_price) ?? 0,
@@ -656,14 +701,12 @@ function normalizePositions(payload, status = "OPEN") {
   return closed ? rows : rows.sort((a, b) => b.value - a.value);
 }
 
-// The time a truncated page reaches back to, or null when it has no dates.
+// The time a truncated page reaches back to, or null when a date is missing.
 function loadedSince(payload) {
-  // The last dated row in API order marks the edge. Undated rows can precede newer ones.
-  return (
-    payload.data
-      .map((item) => Math.trunc(num(item?.last_event_at) ?? 0))
-      .findLast((t) => t > 0) ?? null
+  const times = payload.data.map((item) =>
+    Math.trunc(num(item?.last_event_at) ?? 0),
   );
+  return times.length && times.every((t) => t > 0) ? times.at(-1) : null;
 }
 
 async function fetchWalletPositions(address, signal) {
@@ -707,10 +750,10 @@ async function fetchPolygonCash(address, signal) {
         return Number(BigInt(raw)) / 1e6;
       });
       return {
-        pusd: Number(vals[0].toFixed(2)),
-        usdce: Number(vals[1].toFixed(2)),
-        usdc: Number(vals[2].toFixed(2)),
-        totalCash: Number((vals[0] + vals[1] + vals[2]).toFixed(2)),
+        pusd: rounded(vals[0], 2),
+        usdce: rounded(vals[1], 2),
+        usdc: rounded(vals[2], 2),
+        totalCash: rounded(vals[0] + vals[1] + vals[2], 2),
       };
     } catch {
       signal?.throwIfAborted();
@@ -793,7 +836,8 @@ async function fetchStats(address, signal) {
   );
   const st = statsRes?.data;
   const allPnl = st?.all_time_pnl;
-  if (num(allPnl?.economic_pnl) === null || num(allPnl?.fees_paid) === null)
+  // Single metrics may be null. A response without any of them is unusable.
+  if (!Object.values(allPnl ?? {}).some((v) => num(v) !== null))
     throw Error("Missing all-time wallet stats");
 
   return st;
@@ -905,16 +949,13 @@ async function loadWalletProfile(address, signal) {
   const equityCurve = list(rawPoints)
     .map((pt) => {
       const ts = num(pt?.timestamp);
-      const econ = num(pt?.economic_pnl);
-      const feesPaidVal = num(pt?.fees_paid);
-      if (!(ts > 0 && ts < 1e11) || econ === null || feesPaidVal === null)
-        return null;
+      if (!(ts > 0 && ts < 1e11)) return null;
       return {
         timestamp: Math.trunc(ts),
-        economicPnl: rounded(econ, 2),
+        economicPnl: rounded(pt.economic_pnl, 2),
         realizedPnl: rounded(pt.realized_pnl, 2),
         unrealizedPnl: rounded(pt.unrealized_pnl, 2),
-        feesPaid: rounded(feesPaidVal, 4),
+        feesPaid: rounded(pt.fees_paid, 4),
         ...feeMetrics(pt),
         volumeUsdc: rounded(pt.volume_usdc, 2),
         tradeCount: count(pt.trade_count),
@@ -931,13 +972,14 @@ async function loadWalletProfile(address, signal) {
   const wds = cashflows.filter((e) => e.type === "WITHDRAWAL");
   const totalDeposited = deps.reduce((acc, e) => acc + e.amount, 0);
   const totalWithdrawn = wds.reduce((acc, e) => acc + e.amount, 0);
-  const netDeposited = Number((totalDeposited - totalWithdrawn).toFixed(2));
+  const netDeposited = rounded(totalDeposited - totalWithdrawn, 2);
 
   const mergedClosed = new Map();
   // Wins and losses arrive on separate pages, so compare them over one shared period.
   // A page can end midway through a second, so statistics start after this edge.
   const edges = [];
   let closedUnavailable = false;
+  let closedSkipped = 0;
   for (const [status, batch] of [
     ["CLOSED", closedRes],
     ["REDEEMABLE", redeemRes],
@@ -946,14 +988,24 @@ async function loadWalletProfile(address, signal) {
       closedUnavailable = true;
       continue;
     }
-    for (const item of normalizePositions(batch, status)) {
-      const key = `${item.conditionId || item.title}:${item.outcome}`;
+    const rows = normalizePositions(batch, status);
+    closedSkipped += batch.data.length - rows.length;
+    for (const item of rows) {
+      // A row the feed still calls open has no final result yet.
+      if (item.status === "OPEN") continue;
+      const key =
+        item.tokenId || `${item.conditionId || item.title}:${item.outcome}`;
       if (!mergedClosed.has(key)) mergedClosed.set(key, item);
     }
     if (batch.pagination?.has_more) edges.push(loadedSince(batch));
   }
   signal?.throwIfAborted();
-  let closedEdgeUnknown = edges.includes(null);
+  // A result without a date cannot be placed inside or outside a shorter period.
+  const closedCut = edges.length > 0 || mergedClosed.size > closedLimit;
+  const closedEdgeUnknown =
+    edges.includes(null) ||
+    (closedCut &&
+      [...mergedClosed.values()].some((item) => item.lastEventAt <= 0));
   let closedSince =
     edges.length && !closedEdgeUnknown ? Math.max(...edges) : null;
   const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -966,9 +1018,11 @@ async function loadWalletProfile(address, signal) {
         byText(a.outcome, b.outcome),
     );
   if (closedPositions.length > closedLimit) {
-    const cut = closedPositions[closedLimit].lastEventAt;
-    closedSince = Math.max(closedSince ?? 0, cut) || null;
-    closedEdgeUnknown ||= !cut;
+    if (!closedEdgeUnknown)
+      closedSince = Math.max(
+        closedSince ?? 0,
+        closedPositions[closedLimit].lastEventAt,
+      );
     closedPositions.length = closedLimit;
   }
 
@@ -1018,8 +1072,8 @@ async function loadWalletProfile(address, signal) {
     },
     balances,
     cashflowSummary: {
-      totalDeposited: Number(totalDeposited.toFixed(2)),
-      totalWithdrawn: Number(totalWithdrawn.toFixed(2)),
+      totalDeposited: rounded(totalDeposited, 2),
+      totalWithdrawn: rounded(totalWithdrawn, 2),
       netDeposited,
       depositCount: deps.length,
       withdrawalCount: wds.length,
@@ -1027,9 +1081,7 @@ async function loadWalletProfile(address, signal) {
       lastDepositAt: deps.length ? deps[0].timestamp : null,
       largestDeposit: deps.reduce((m, e) => Math.max(m, e.amount), 0),
       largestWithdrawal: wds.reduce((m, e) => Math.max(m, e.amount), 0),
-      avgDeposit: deps.length
-        ? Number((totalDeposited / deps.length).toFixed(2))
-        : 0,
+      avgDeposit: deps.length ? rounded(totalDeposited / deps.length, 2) : 0,
       houseMoney: deps.length > 0 && netDeposited < 0 && !transfersIncomplete,
       truncated: transfersIncomplete,
       skipped: cfRes?.skipped ?? 0,
@@ -1055,7 +1107,8 @@ async function loadWalletProfile(address, signal) {
     openUnavailable,
     openTruncated,
     closedUnavailable,
-    closedTruncated: edges.length > 0 || mergedClosed.size > closedLimit,
+    closedTruncated: closedCut || closedSkipped > 0,
+    closedSkipped,
     closedSince,
     closedEdgeUnknown,
     openPositions,
@@ -1067,7 +1120,6 @@ export async function api(url, source, signal) {
   signal?.throwIfAborted();
   const sample = typeof source === "function" ? source : () => source;
   const path = url.pathname.slice("/api/markets".length);
-  const demo = flag(url.searchParams.get("sample"));
   const fail = (status) =>
     Response.json({ error: "Market data unavailable" }, { status });
   const json = (value, ttl = 0) =>
@@ -1075,10 +1127,13 @@ export async function api(url, source, signal) {
       headers: { "Cache-Control": ttl ? "public, max-age=" + ttl : "no-store" },
     });
   try {
-    if (!path)
+    if (!path) {
+      const demo = flag(url, "sample");
+      if (demo === undefined) return fail(422);
       return json(
         demo ? sampleView(await sample()) : await overview(sample, signal),
       );
+    }
     if (path === "/search") {
       const q = url.searchParams.get("q")?.trim();
       if (!q || q.length < 2 || q.length > 80) return fail(422);
@@ -1172,21 +1227,24 @@ export async function api(url, source, signal) {
       );
       return row ? json(row) : fail(404);
     }
-    const match = path.match(
-      /^\/(\d{1,20})(?:\/(history|book|trades|holders))?$/,
-    );
+    // A known route with a malformed identifier is invalid, not missing.
+    if (/^\/(condition\/[^/]+|wallet\/[^/]+(\/profile)?)$/.test(path))
+      return fail(422);
+    const match = path.match(/^\/([^/]+)(?:\/(history|book|trades|holders))?$/);
     if (!match) return fail(404);
     const [, id, kind] = match;
-    if (demo && kind === "history")
-      return json((await sample()).histories[id] ?? []);
-    const mode =
-      kind === "history" && flag(url.searchParams.get("intraday"))
-        ? "intraday"
-        : kind;
-    // History stays fresh longer than its market metadata.
-    if (mode === "history" && fresh("id:" + id) !== null) {
-      const history = fresh(id + ":history");
-      if (history !== undefined) return json(history, 60);
+    if (!/^\d{1,20}$/.test(id)) return fail(422);
+    let mode = kind;
+    if (kind === "history") {
+      const demo = flag(url, "sample");
+      const intraday = flag(url, "intraday");
+      if (demo === undefined || intraday === undefined) return fail(422);
+      if (demo) return json((await sample()).histories[id] ?? []);
+      if (intraday) mode = "intraday";
+      // History stays fresh longer than its market metadata.
+      const history =
+        fresh("id:" + id) === null ? undefined : fresh(id + ":" + mode);
+      if (history !== undefined) return json(history, intraday ? 0 : 60);
     }
     const market = await lookup(id, signal);
     if (!market) return fail(404);
