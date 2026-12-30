@@ -1,5 +1,5 @@
 import { mockLiveFeeds } from "./feeds";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 test.beforeEach(async ({ page }) => {
@@ -172,6 +172,7 @@ test("trigger and clear a local price alert on quote refresh", async ({
   await page.getByRole("button", { name: "Save alert" }).click();
   await expect(page.locator(".alert-toast")).toHaveCount(0);
   market.probability = 0.51;
+  demo.timestamp++;
   await page.getByRole("button", { name: "Refresh data" }).click();
   await expect(page.locator(".alert-toast")).toContainText("1 triggered");
   await page.locator(".alert-toast").click();
@@ -314,12 +315,18 @@ test("fee readout follows the actual bar across chart windows and widths", async
   await chart.locator("rect").nth(28).hover();
   await expect(head).toContainText("Apr 29, 2026");
   await dialog.getByText("vs Incentives").click();
-  await chart
+  // The hit area is the whole column, not only the bar drawn in it.
+  const area = (await chart.boundingBox())!;
+  const bar = (await chart
     .locator("g")
     .nth(28)
     .locator("rect")
-    .first()
-    .hover({ force: true });
+    .last()
+    .boundingBox())!;
+  await chart.hover({
+    position: { x: bar.x + bar.width / 2 - area.x, y: area.height / 2 },
+  });
+  await expect(head).toContainText("Apr 29, 2026");
   await expect(head).toContainText("−$119.00");
   await expect(head).toContainText("+$2.00");
   await expect(chart.locator("text").first()).toHaveCSS(
@@ -539,6 +546,28 @@ test("every loaded payout, daily fee and cashflow can be reached", async ({
   await expect(dialog.getByText("0xlast00…")).toBeVisible();
 });
 
+/** WCAG contrast between the left edge of an element and its background nearby. */
+async function edgeContrast(page: Page, target: Locator) {
+  const shot = (await target.screenshot()).toString("base64");
+  return page.evaluate(async (data) => {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes]));
+    const context = new OffscreenCanvas(image.width, image.height).getContext(
+      "2d",
+    )!;
+    context.drawImage(image, 0, 0);
+    const [edge, row] = [1, 6].map((x) => {
+      const pixel = context.getImageData(x, image.height >> 1, 1, 1).data;
+      const [r, g, b] = Array.from(pixel, (v) => {
+        const c = v / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    });
+    return (Math.max(edge, row) + 0.05) / (Math.min(edge, row) + 0.05);
+  }, shot);
+}
+
 test("tab clicks leave no caret or focus ring and Tab restores keyboard focus", async ({
   page,
 }) => {
@@ -571,6 +600,14 @@ test("tab clicks leave no caret or focus ring and Tab restores keyboard focus", 
     "aria-activedescendant",
     (await result.getAttribute("id"))!,
   );
+  for (const theme of ["light", "dark"]) {
+    await page
+      .locator("html")
+      .evaluate((el, theme) => (el.dataset.theme = theme), theme);
+    // Read from the rendered pixels: the bar at the left edge and the row beside it.
+    const contrast = await edgeContrast(page, result);
+    expect(contrast, theme).toBeGreaterThanOrEqual(3);
+  }
   await expect(result.locator("strong")).toHaveCSS(
     "caret-color",
     "rgba(0, 0, 0, 0)",

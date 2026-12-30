@@ -1,4 +1,5 @@
 import { Alerts, useRules, type MarketStatus } from "./alerts";
+import { snapshotQuote } from "./alertRules";
 import {
   useCallback,
   useEffect,
@@ -380,7 +381,12 @@ function WalletDialog({
   close: () => void;
 } & Pick<
   ComponentProps<typeof import("./WalletModal").WalletModal>,
-  "oddsFormat" | "tracked" | "toggleTracked" | "byCondition" | "openMarket"
+  | "oddsFormat"
+  | "tracked"
+  | "trackingFull"
+  | "toggleTracked"
+  | "byCondition"
+  | "openMarket"
 >) {
   const profile = useWalletProfile(selection.wallet);
   const view = useQuery({
@@ -451,7 +457,7 @@ function App() {
     preset: ScreenerPreset;
     filters: typeof defaults;
   } | null>(null);
-  const [chosen, setChosen] = useState("");
+  const [chosen, setChosen] = useState(initial.market);
   const [detail, setDetail] = useState(location.hash.slice(1));
   const search = useRef<HTMLInputElement>(null);
   const nav = useRef<HTMLElement>(null);
@@ -486,6 +492,8 @@ function App() {
   const detailId = marketIdRe.test(detail) ? detail : "";
   const hasPanel = page === "Markets" || page === "Watchlist" || !!detailId;
   const marketIds = useMemo(() => new Set(all.map((m) => m.id)), [all]);
+  // A shared comparison needs its own main market, even outside the loaded list.
+  const mainId = hasPanel && !detailId && compareId ? chosen : "";
   const settled = !!data || overview.failureCount > 0;
   const missing = useMemo(() => {
     const live = !!data && !sample;
@@ -495,7 +503,7 @@ function App() {
       ...new Set([
         ...(live && isWatch ? watch : []),
         ...(live ? alerts.rules.filter((r) => !r.hit).map((r) => r.id) : []),
-        ...(linked ? [detailId, hasPanel ? compareId : ""] : []),
+        ...(linked ? [detailId, hasPanel ? compareId : "", mainId] : []),
       ]),
     ].filter((id) => id && !marketIds.has(id));
   }, [
@@ -504,6 +512,7 @@ function App() {
     alerts.rules,
     detailId,
     compareId,
+    mainId,
     hasPanel,
     settled,
     data,
@@ -512,7 +521,7 @@ function App() {
   ]);
   const extra = useQueries({
     queries: missing.map((id) => ({
-      ...marketQuery(id, id === detailId || id === compareId),
+      ...marketQuery(id, [detailId, compareId, mainId].includes(id)),
       refetchIntervalInBackground: backgroundChecks,
     })),
   });
@@ -530,12 +539,11 @@ function App() {
   );
   const quotes = useMemo(
     () =>
-      all.concat(extraQuotes).map((m) => ({
-        id: m.id,
-        price: m.probability,
-        at: m.asOf ?? data?.timestamp ?? 0,
-        live: false,
-      })),
+      all
+        .concat(extraQuotes)
+        .map((m) =>
+          snapshotQuote(m.id, m.probability, m.asOf ?? data?.timestamp ?? 0),
+        ),
     [all, extraQuotes, data?.timestamp],
   );
   const alertStatuses = new Map<string, MarketStatus>();
@@ -585,8 +593,11 @@ function App() {
   }, [source, filters, text, category, preset, data?.timestamp]);
 
   const market = useMemo(
-    () => rows.find((m) => m.id === chosen) ?? focusMarket(rows),
-    [rows, chosen],
+    () =>
+      rows.find((m) => m.id === chosen) ??
+      extraAvailable.find((m) => m.id === mainId) ??
+      focusMarket(rows),
+    [rows, chosen, extraAvailable, mainId],
   );
   const active = available.find((m) => m.id === detailId);
   const detailFailed =
@@ -626,6 +637,7 @@ function App() {
     order,
     watchView,
     range,
+    market: chosen,
     compare: compareId,
   };
   const viewUrl = new URL(location.href);
@@ -712,7 +724,10 @@ function App() {
         setPreset(saved.preset);
         setFilters(saved.filters);
       }
-      if (next === "Markets" || next === "Watchlist") setOrder(saved.order);
+      if (next === "Markets" || next === "Watchlist") {
+        setOrder(saved.order);
+        setChosen(saved.market);
+      }
       if (next === "Watchlist") setWatchView(saved.watchView);
       if (next === "Markets" || next === "Watchlist" || marketIdRe.test(hash)) {
         setRange(saved.range);
@@ -1212,6 +1227,7 @@ function App() {
                   wallets={tracked.list}
                   sample={sampleMode}
                   inspect={inspectWallet}
+                  full={tracked.full}
                   remove={tracked.toggle}
                 />
               )}
@@ -1241,6 +1257,11 @@ function App() {
                           sample={sample && marketIds.has(market.id)}
                           paused={!!(detailId || walletInspect)}
                           choose={choose}
+                          setCompareId={(id) => {
+                            // The comparison keeps its main market when quotes change.
+                            if (id) setChosen(market.id);
+                            setCompareId(id);
+                          }}
                           open={() => open(market)}
                         />
                         <Movers
@@ -1478,6 +1499,7 @@ function App() {
           remember={recentTraders.remember}
           oddsFormat={oddsFormat}
           tracked={tracked.ids.has(walletInspect.wallet)}
+          trackingFull={tracked.full}
           toggleTracked={tracked.toggle}
           byCondition={byCondition}
           openMarket={open}

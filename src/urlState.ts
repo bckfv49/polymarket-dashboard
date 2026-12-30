@@ -37,6 +37,8 @@ export interface ViewState {
   order: TableOrder;
   watchView: WatchView;
   range: Range;
+  /** ID of the market picked for the panel. Empty while the panel picks one itself. */
+  market: string;
   /** ID of the market drawn over the open one. */
   compare: string;
 }
@@ -121,7 +123,10 @@ export function readView(params: URLSearchParams, startup: Filters): ViewState {
   const sort = oneOf(params.get("sort"), sorts) ?? defaultOrder.sort;
   const dir = params.get("dir");
   const size = Number(params.get("rows"));
-  const compare = params.get("compare") ?? "";
+  const id = (key: string) => {
+    const value = params.get(key) ?? "";
+    return marketIdRe.test(value) ? value : "";
+  };
   return {
     text: (params.get("q") ?? "").slice(0, 80),
     category: oneOf(params.get("category"), categories) ?? "",
@@ -134,7 +139,8 @@ export function readView(params: URLSearchParams, startup: Filters): ViewState {
     },
     watchView: params.get("view") === "wallets" ? "wallets" : "markets",
     range: ranges[(params.get("range") ?? "").toUpperCase()] ?? 7,
-    compare: marketIdRe.test(compare) ? compare : "",
+    market: id("market"),
+    compare: id("compare"),
   };
 }
 
@@ -174,6 +180,7 @@ export function writeView(
     page === "Watchlist" && view.watchView === "wallets" && "wallets",
   );
   put("range", chart && view.range !== 7 && (view.range === 1 ? "24H" : "30D"));
+  put("market", chart && table && view.market);
   put("compare", chart && view.compare);
 }
 
@@ -189,6 +196,7 @@ export function clearView(params: URLSearchParams) {
     "rows",
     "view",
     "range",
+    "market",
     "compare",
     "wallet",
   ])

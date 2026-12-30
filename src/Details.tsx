@@ -27,6 +27,7 @@ type Book = {
   bids: [number, number][];
   asks: [number, number][];
   timestamp: number;
+  timestampMs: number;
 };
 
 type Trade = {
@@ -245,13 +246,12 @@ function Depth({
   const live = useLive(source);
   const streamingBook = !!(live.connected && live.bids && live.asks);
   const needsBook = !paused && !streamingBook;
-  const streamedAt = live.eventAt ?? null;
   const snapshot = useQuery({
     // Switching sources detaches the old query and cancels any in-flight snapshot.
     queryKey: ["book", id, needsBook],
     queryFn: async ({ signal }) => {
       const book = await get<Book>("/" + id + "/book", signal);
-      if (streamedAt !== null && book.timestamp < Math.floor(streamedAt / 1000))
+      if (book.timestampMs < (source.get().minEventAt ?? 0))
         throw new Error("Order book is older than the last streamed quote");
       return book;
     },
@@ -272,7 +272,9 @@ function Depth({
 
   const bids = live.bids ?? data?.bids;
   const asks = live.asks ?? data?.asks;
-  const stamp = live.updatedAt ?? data?.timestamp ?? 0;
+  const stamp = live.bids
+    ? (live.bookAt ?? live.updatedAt ?? 0) / 1000
+    : (data?.timestamp ?? 0);
 
   const totals = useMemo(() => {
     const bList = bids ?? [];
@@ -332,7 +334,7 @@ function Depth({
               ? "Crossed book"
               : "Spread " + cents(askRows[0][0] - bidRows[0][0])}{" "}
           {stamp > 0 && "· " + clock(stamp) + " UTC"}
-          {live.updatedAt && (
+          {live.bids && (
             <span className="ws-pill" title="Live CLOB WebSocket feed">
               <Radio size={12} /> Stream
             </span>
@@ -838,7 +840,7 @@ function Calculator({
   oddsFormat: OddsFormat;
 }) {
   const { market } = feed;
-  const { live, price, info } = useQuote(feed);
+  const { price, info, pair } = useQuote(feed);
   const [estimate, setEstimate] = useState<number>();
   const fairPct =
     estimate ?? Math.min(99.9, Math.max(0.1, Number((price * 100).toFixed(2))));
@@ -872,10 +874,7 @@ function Calculator({
           <span>Market: {pct(price, 1)}</span>
           <span>Decimal: {formatOdds(price, "dec")}</span>
           <span>US: {formatOdds(price, "us")}</span>
-          <QuoteAge
-            quote={info}
-            warning="This price may be out of date, so treat the signal with care"
-          />
+          <QuoteAge quote={info} />
         </div>
       </label>
       <label className="calc-bank">
@@ -902,7 +901,7 @@ function Calculator({
       </div>
     );
 
-  const { bid, ask } = live.connected && live.bids && live.asks ? live : market;
+  const { bid, ask } = pair;
   const fair = Number((estimate / 100).toFixed(4));
   const calc = kellyMetrics({ bid, ask }, fair, bankroll);
   const { side, entryPrice } = calc;
@@ -912,6 +911,14 @@ function Calculator({
   return (
     <div className="calc">
       {inputs}
+      <p className="calc-note calc-source">
+        Bid {bid == null ? "—" : cents(bid)} · Ask{" "}
+        {ask == null ? "—" : cents(ask)} ·{" "}
+        <QuoteAge
+          quote={pair.info}
+          warning="These prices may be out of date, so treat the signal with care"
+        />
+      </p>
       {(calc.yesPrice === null || calc.noPrice === null) && (
         <p role="status" className="calc-note">
           {calc.crossed

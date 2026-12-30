@@ -86,12 +86,17 @@ test("a REST book older than the last streamed quote is not shown", async ({
   const now = Math.floor(Date.now() / 1000);
   socket.send(book(4, 0.6, 0.74, { timestamp: String(now * 1000) }));
   await expect(asks).toHaveText(["74¢"]);
-  let stamp = now - 5;
+  let stampMs = (now - 5) * 1000;
   let requests = 0;
   await page.route("**/api/markets/*/book", (route) => {
     requests++;
     return route.fulfill({
-      json: { bids: [[0.6, 5]], asks: [[0.91, 5]], timestamp: stamp },
+      json: {
+        bids: [[0.6, 5]],
+        asks: [[0.91, 5]],
+        timestamp: Math.floor(stampMs / 1000),
+        timestampMs: stampMs,
+      },
     });
   });
   await page.routeWebSocket(/\/ws\/market/, () => {});
@@ -100,9 +105,63 @@ test("a REST book older than the last streamed quote is not shown", async ({
   const retry = page.getByRole("button", { name: "Retry order book" });
   await expect(retry).toBeVisible();
   await expect(asks).toHaveCount(0);
-  stamp = now;
+  stampMs = now * 1000;
   await retry.click();
   await expect(asks).toHaveText(["91¢"]);
+});
+
+test("a REST book from earlier in the same second is still older", async ({
+  page,
+}) => {
+  const { sockets, socket, asks } = await openBook(page);
+  const second = Math.floor(Date.now() / 1000) * 1000;
+  socket.send(book(4, 0.6, 0.74, { timestamp: String(second + 900) }));
+  await expect(asks).toHaveText(["74¢"]);
+  let timestampMs = second + 100;
+  await page.route("**/api/markets/*/book", (route) =>
+    route.fulfill({
+      json: {
+        bids: [[0.6, 5]],
+        asks: [[0.91, 5]],
+        timestamp: second / 1000,
+        timestampMs,
+      },
+    }),
+  );
+  await page.routeWebSocket(/\/ws\/market/, () => {});
+  await sockets[1].close();
+  const retry = page.getByRole("button", { name: "Retry order book" });
+  await expect(retry).toBeVisible();
+  await expect(asks).toHaveCount(0);
+  timestampMs = second + 950;
+  await retry.click();
+  await expect(asks).toHaveText(["91¢"]);
+});
+
+test("a reconnected stream ignores a snapshot older than the last book", async ({
+  page,
+}) => {
+  const { sockets, socket, asks } = await openBook(page);
+  await page.route("**/api/markets/*/book", (route) =>
+    route.fulfill({ status: 502 }),
+  );
+  const now = Date.now();
+  const at = (ms: number, epoch: string) => ({
+    epoch,
+    timestamp: String(now + ms),
+  });
+  socket.send(book(4, 0.6, 0.74, at(500, "a")));
+  await expect(asks).toHaveText(["74¢"]);
+  await socket.close();
+  await expect.poll(() => sockets.length).toBeGreaterThan(2);
+  const next = sockets.at(-1)!;
+  next.send(book(1, 0.6, 0.91, at(100, "b")));
+  // The trade is published on its own and proves the snapshot was processed.
+  next.send(JSON.stringify({ event_type: "last_trade_price", price: 0.33 }));
+  await expect(page.locator("dialog .quote strong")).toHaveText("33%");
+  await expect(asks).toHaveCount(0);
+  next.send(book(2, 0.6, 0.8, at(900, "b")));
+  await expect(asks).toHaveText(["80¢"]);
 });
 
 test("a crossed quote gives no signal and shallow depth keeps its real size", async ({

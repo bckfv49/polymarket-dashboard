@@ -3,7 +3,7 @@ import { walletRe } from "./urlState";
 
 export type SavedWallet = { wallet: string; name: string };
 const recentLimit = 5;
-const trackedLimit = 200;
+export const trackedLimit = 200;
 
 function readWallets(key: string, limit: number): SavedWallet[] {
   const entries = new Map<string, SavedWallet>();
@@ -81,14 +81,14 @@ export function useTrackedWallets() {
     (address: string, name: string) => {
       const wallet = address.toLowerCase();
       const previous = current.current;
-      save(
-        previous.some((r) => r.wallet === wallet)
-          ? previous.filter((r) => r.wallet !== wallet)
-          : [{ wallet, name }, ...previous],
-      );
+      const rest = previous.filter((r) => r.wallet !== wallet);
+      if (rest.length < previous.length) save(rest);
+      // Adding past the limit would silently drop the oldest wallet.
+      else if (previous.length < trackedLimit)
+        save([{ wallet, name }, ...previous]);
     },
     [current, save],
   );
   const ids = useMemo(() => new Set(list.map((r) => r.wallet)), [list]);
-  return { list, ids, toggle, failed };
+  return { list, ids, toggle, failed, full: list.length >= trackedLimit };
 }

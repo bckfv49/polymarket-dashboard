@@ -284,6 +284,70 @@ test("tracked wallets reach the watchlist, Flow and other tabs", async ({
   ).toBeVisible();
 });
 
+test("a full tracked list refuses another wallet and keeps the ones it has", async ({
+  page,
+}) => {
+  const list = Array.from({ length: 200 }, (_, i) => ({
+    wallet: "0x" + (i + 1).toString(16).padStart(40, "0"),
+    name: "Desk " + i,
+  }));
+  await page.addInitScript((rows) => {
+    localStorage.getItem("bckfv.trackedWallets.v1") ??
+      localStorage.setItem("bckfv.trackedWallets.v1", JSON.stringify(rows));
+  }, list);
+  const stored = () =>
+    page.evaluate(() =>
+      JSON.parse(localStorage.getItem("bckfv.trackedWallets.v1")!),
+    );
+  await mockLiveFeeds(page);
+  await page.goto(`/?tab=traders&wallet=${sharp}`);
+  const track = wallets(page).getByRole("button", { name: "Track SharpFlow" });
+  await track.click();
+  await expect(
+    wallets(page).getByText("All 200 places for tracked wallets are taken"),
+  ).toBeVisible();
+  await expect(track).toBeVisible();
+  expect(await stored()).toEqual(list);
+
+  await page.goto("/?tab=watchlist&view=wallets");
+  await expect(page.locator(".tracked-list li")).toHaveCount(200);
+  await expect(page.getByText("All 200 places are taken")).toBeVisible();
+  await page.getByRole("button", { name: "Stop tracking Desk 199" }).click();
+  await expect(page.getByText("All 200 places are taken")).toHaveCount(0);
+  await page.goto(`/?tab=traders&wallet=${sharp}`);
+  await track.click();
+  await expect(
+    wallets(page).getByRole("button", { name: "Stop tracking SharpFlow" }),
+  ).toBeVisible();
+  const rows = await stored();
+  expect(rows).toHaveLength(200);
+  expect(rows[0].wallet).toBe(sharp);
+});
+
+test("forced colors keep the selected command and trader outlined", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+  await page.goto("/?tab=traders");
+  await page.locator(".cmd-btn").click();
+  const options = page.getByRole("dialog").getByRole("option");
+  await expect(options.first()).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowDown");
+  await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(options.nth(1)).toHaveCSS("outline-style", "solid");
+  await expect(options.nth(1)).toHaveCSS("outline-width", "2px");
+  await expect(options.first()).toHaveCSS("outline-style", "none");
+  await page.keyboard.press("Escape");
+
+  const field = page.getByLabel("Search trader by username or 0x wallet");
+  await field.fill("sharp");
+  const trader = page.getByRole("option", { name: /SharpFlow/ });
+  await expect(trader).toBeVisible();
+  await field.press("ArrowDown");
+  await expect(trader).toHaveCSS("outline-style", "solid");
+});
+
 test("changing the Flow threshold keeps matching trades on screen", async ({
   page,
 }) => {

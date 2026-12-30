@@ -1,15 +1,17 @@
 import { Star, Wallet } from "lucide-react";
-import type { SavedWallet } from "./savedWallets";
+import { trackedLimit, type SavedWallet } from "./savedWallets";
 import { shortWallet } from "./market";
 
 export function TrackedWallets({
   wallets,
   sample,
+  full,
   inspect,
   remove,
 }: {
   wallets: SavedWallet[];
   sample: boolean;
+  full: boolean;
   inspect: (wallet: string, label?: string) => void;
   remove: (wallet: string, name: string) => void;
 }) {
@@ -29,6 +31,11 @@ export function TrackedWallets({
       {sample && (
         <p className="tracked-note">
           Trader profiles are unavailable in sample mode.
+        </p>
+      )}
+      {full && (
+        <p className="tracked-note">
+          All {trackedLimit} places are taken. Remove a wallet to track another.
         </p>
       )}
       <ul className="tracked-list">

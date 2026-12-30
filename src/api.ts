@@ -75,6 +75,7 @@ export interface WalletPosition {
   outcome: string;
   eventSlug: string;
   conditionId: string;
+  tokenId?: string;
   icon: string;
   size: number;
   avgPrice: number;
@@ -91,10 +92,10 @@ export interface WalletPosition {
   lastEventAt?: number;
 }
 
-/** Every metric except the first two is null when the feed leaves it out. */
+/** Every metric is null when the feed leaves it out. */
 export interface PnlAttribution {
-  economicPnl: number;
-  feesPaid: number;
+  economicPnl: number | null;
+  feesPaid: number | null;
   realizedPnl: number | null;
   realizedLpPnl?: number | null;
   realizedComboPnl?: number | null;
@@ -159,8 +160,8 @@ export interface CashflowSummary {
 
 export interface EquityPoint {
   timestamp: number;
-  economicPnl: number;
-  feesPaid: number;
+  economicPnl: number | null;
+  feesPaid: number | null;
   realizedPnl: number | null;
   unrealizedPnl: number | null;
   feesGross?: number | null;
@@ -202,10 +203,12 @@ export interface WalletProfile {
   openTruncated?: boolean;
   openUnavailable?: boolean;
   closedTruncated?: boolean;
+  /** Closed positions dropped because nothing in them names a market. */
+  closedSkipped?: number;
   closedUnavailable?: boolean;
   /** Closed results are complete only after this second. Null covers the whole history. */
   closedSince?: number | null;
-  /** The feed cut the list off without dates, so its period is unknown. */
+  /** The feed cut the list off and some dates are missing, so its period is unknown. */
   closedEdgeUnknown?: boolean;
   equityCurve: EquityPoint[];
   openPositions: WalletPosition[];

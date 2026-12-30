@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { clock, date, relativeTime, type Market } from "./market";
 import { useLive, type LiveSource } from "./ws";
+import { snapshotQuote, type AlertQuote } from "./alertRules";
 
 export interface QuoteInfo {
-  origin: "midpoint" | "trade" | "snapshot" | "sample";
+  origin: "midpoint" | "book" | "trade" | "snapshot" | "sample";
   /** When the price was observed, in seconds. */
   at: number;
   /** The feed behind this price failed to refresh. */
@@ -12,6 +13,7 @@ export interface QuoteInfo {
 
 const names: Record<QuoteInfo["origin"], string> = {
   midpoint: "Live midpoint",
+  book: "Live order book",
   trade: "Last trade",
   snapshot: "Snapshot",
   sample: "Sample",
@@ -87,28 +89,46 @@ export function useQuote({
         : sample
           ? "sample"
           : "snapshot";
+  const bookAt = live.bookAt ?? live.updatedAt;
   const observed =
-    origin === "midpoint"
-      ? live.eventAt
-        ? Math.floor(live.eventAt / 1000)
-        : live.updatedAt
-      : origin === "trade"
-        ? live.tradeAt
-        : null;
+    origin === "midpoint" ? bookAt : origin === "trade" ? live.tradeAt : null;
   const price = mid ?? live.lastPrice ?? m.probability;
-  const at = observed ?? m.asOf ?? timestamp;
+  const snapshotAt = m.asOf ?? timestamp;
+  const at = observed === null ? snapshotAt : Math.floor(observed / 1000);
   const info = useMemo<QuoteInfo>(
     () => ({ origin, at, stale }),
     [origin, at, stale],
   );
-  const alert = useMemo(
+  const streaming = !!(live.connected && live.bids && live.asks);
+  const { bid, ask } = streaming ? live : m;
+  const pairAt =
+    streaming && bookAt !== null ? Math.floor(bookAt / 1000) : snapshotAt;
+  /** The best bid and ask, with a source of their own. */
+  const pair = useMemo(
     () => ({
-      id: m.id,
-      price,
-      at,
-      live: origin === "midpoint" || origin === "trade",
+      bid,
+      ask,
+      info: {
+        origin: streaming ? "book" : sample ? "sample" : "snapshot",
+        at: pairAt,
+        stale,
+      } satisfies QuoteInfo,
     }),
-    [m.id, price, at, origin],
+    [bid, ask, streaming, sample, pairAt, stale],
   );
-  return { live, price, info, alert };
+  const seenAt = live.updatedAt;
+  const alert = useMemo<AlertQuote>(
+    () =>
+      observed === null
+        ? snapshotQuote(m.id, price, snapshotAt)
+        : {
+            id: m.id,
+            price,
+            atMs: observed,
+            seenAt: seenAt ?? observed,
+            live: true,
+          },
+    [m.id, price, observed, snapshotAt, seenAt],
+  );
+  return { live, price, info, pair, alert };
 }

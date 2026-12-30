@@ -146,6 +146,117 @@ test("missing metrics read as unknown instead of zero", async ({ page }) => {
   await expect(row("Net fees burned").locator("dd")).toHaveText("−$10.00");
 });
 
+test("unknown all-time PnL and fees stay unknown while the rest still loads", async ({
+  page,
+}) => {
+  const point = (day: number, economicPnl: number | null) => ({
+    timestamp: Date.UTC(2026, 9, day) / 1000,
+    economicPnl,
+    realizedPnl: 5,
+    unrealizedPnl: null,
+    feesPaid: day === 3 ? null : -day,
+    walletIncome: 1,
+    volumeUsdc: 1000,
+    tradeCount: 3,
+  });
+  const dialog = await openWallet(page, {
+    attribution: {
+      economicPnl: null,
+      feesPaid: null,
+      realizedPnl: 5,
+      volumeUsdc: 1000,
+      tradeCount: 3,
+    },
+    equityCurve: [point(1, 10), point(2, 20), point(3, null), point(4, 40)],
+  });
+  await expect(dialog.getByText("Vol $1K · 3 trades")).toBeVisible();
+  const stat = (name: string) =>
+    dialog.locator(".wallet-stats > div").filter({ hasText: name });
+  await expect(stat("PnL").first().locator("dd").first()).toHaveText("—");
+  // One unknown day breaks the line instead of drawing a drop to zero.
+  const line = dialog.locator(".equity-svg path[stroke]").first();
+  expect((await line.getAttribute("d"))!.match(/M/g)).toHaveLength(2);
+  const coverage = dialog.locator(".coverage");
+  await coverage.locator("summary").click();
+  for (const gap of [
+    "all-time PnL",
+    "all-time fees",
+    "some daily PnL",
+    "some daily fees",
+  ])
+    await expect(coverage).toContainText(gap);
+  await dialog.getByRole("button", { name: "Fees & Rewards" }).click();
+  const row = dialog
+    .locator(".attrib-list > div")
+    .filter({ hasText: "Net fees burned" });
+  await expect(row.locator("dd")).toHaveText("—");
+  await expect(
+    dialog.getByText("The feed left out fees for some days"),
+  ).toBeVisible();
+});
+
+test("unreadable closed records count as missing history", async ({ page }) => {
+  const dialog = await openWallet(page, {
+    closedTruncated: true,
+    closedSkipped: 2,
+    closedSince: null,
+    closedPositions: [
+      closed(10, 300, {
+        title: "Market 0xabab…abab",
+        conditionId: "",
+        tokenId: "1",
+      }),
+      closed(-4, 200, {
+        title: "Market 0xabab…abab",
+        conditionId: "",
+        tokenId: "2",
+      }),
+    ],
+  });
+  const coverage = dialog.locator(".coverage");
+  await expect(coverage.locator("summary")).toContainText(
+    "2 positions decided · Partial history",
+  );
+  await coverage.locator("summary").click();
+  await expect(coverage).toContainText("2 unreadable closed positions");
+  await expect(dialog.getByText("Partial win rate")).toBeVisible();
+  await expect(dialog.getByText("1W–1L")).toBeVisible();
+  await dialog.getByRole("button", { name: /^Closed/ }).click();
+  await expect(dialog.locator("tbody tr")).toHaveCount(2);
+});
+
+test("the fallback summary never counts an unknown result as zero", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  await page.route("**/api/markets/wallet/*/profile", (route) =>
+    route.fulfill({ status: 502 }),
+  );
+  let pnls: (number | null)[] = [null, null];
+  await page.route(/\/api\/markets\/wallet\/0x[0-9a-f]+$/, (route) =>
+    route.fulfill({
+      json: pnls.map((pnl, i) =>
+        closed(pnl, 0, { conditionId: "c" + i, title: "Open " + i, value: 50 }),
+      ),
+    }),
+  );
+  const open = async () => {
+    await page.goto("/?tab=traders&wallet=0x" + "3".repeat(40));
+    const pnl = page
+      .locator(".wallet-stats > div")
+      .filter({ hasText: "Unrealized PnL" });
+    await expect(pnl).toBeVisible();
+    return pnl;
+  };
+  const unknown = await open();
+  await expect(unknown.locator("dd").first()).toHaveText("—");
+  await expect(unknown).toContainText("From 0 of 2 positions");
+  pnls = [12, null];
+  const partial = await open();
+  await expect(partial.locator("dd").first()).toHaveText("+$12");
+  await expect(partial).toContainText("From 1 of 2 positions");
+});
+
 test("skipped transfers explain the missing running net", async ({ page }) => {
   const dialog = await openWallet(page, {
     cashflowSummary: {

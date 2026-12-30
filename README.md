@@ -42,14 +42,14 @@ On Windows, activate the environment with `.venv\Scripts\Activate.ps1`. For fron
 - Use the command button in the header or press **⌘K / Ctrl+K** to open the command palette, jump to any market, apply screener presets, search all of Polymarket, or paste any `0x…` wallet address to inspect live positions.
 - Press `/` to focus the current search box. On **Markets**, press **Enter** to search the wider Polymarket catalog. Use `j`/`k`, `Enter`, and `s` to navigate, open, and star the focused row.
 - Press `1`–`5` to switch tabs. To type without triggering these keys, choose **Turn off single-key shortcuts** in the command palette.
-- The URL keeps the tab, search, filters, sorting, chart period, compared market and open wallet, so a reload or a shared link shows the same view. **Back** closes the top dialog first, then returns to the previous tab.
+- The URL keeps the tab, search, filters, sorting, chart period, charted market with its comparison and open wallet, so a reload or a shared link shows the same view. **Back** closes the top dialog first, then returns to the previous tab.
 - Click the empty search box in **Traders** to revisit the last five profiles you opened through that box. This list stays in your browser. Select **Clear** to remove it.
 - Use quick screener views (**Volume surge**, **Contested 35–65%**, **Tight spread ≤1¢**, **Closing ≤7d**, **Multi-outcome**) or click a category under the 24h sector volume bar to focus on it.
-- Open a table row to inspect the live WebSocket-streamed **Order book** (cumulative depth curve + VWAP slippage simulator), **Trades**, **Holders** (with open interest and clickable wallets), **Calculator** (Edge, EV and Quarter/Half/Full Kelly sizing), **Prices**, **Rules**, and **Related** sibling contracts.
+- Open a table row to inspect the live WebSocket-streamed **Order book** (cumulative depth curve + VWAP slippage simulator), **Trades**, **Holders** (with open interest and clickable wallets), **Calculator** (Edge, EV and Quarter/Half/Full Kelly sizing, with the source and age of the bid and ask it uses), **Prices**, **Rules**, and **Related** sibling contracts.
 - The line under the price names its source and age: WebSocket midpoint, last trade, snapshot or sample. It turns red when the quote stops updating.
 - Use **Compare** to plot a second market and read the gap in percentage points over the period both cover.
 - Set several probability alerts per market with the bell icon and choose the direction, **≥** or **≤**. An open market is checked against its live price, the rest against each overview refresh. Alerts run while the terminal is open. System notifications are optional.
-- Star contracts and wallets to keep them in your local **Watchlist**. In **Flow**, **Tracked** narrows the tape to your wallets.
+- Star contracts and wallets to keep them in your local **Watchlist**. It holds up to 200 wallets. In **Flow**, **Tracked** narrows the tape to your wallets.
 - Open a market from **Flow** or a wallet position without leaving the terminal. The polymarket.com link stays beside it.
 - Export filtered markets or price histories as CSV. Each watchlist row carries its own quote time and status.
 

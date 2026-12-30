@@ -19,6 +19,7 @@ import {
   kellyMetrics,
   median,
   movers,
+  openTotals,
   pct,
   percentageParts,
   rank,
@@ -917,6 +918,128 @@ test("the UTC day in progress stays out of the profitable day share", () => {
     share([...equityCurve, { timestamp: day * 4 + 60, economicPnl: 9 }]),
     75,
   );
+});
+
+test("only intervals between two closed UTC days count as profitable days", () => {
+  const share = (...points: [number, number | null][]) =>
+    analyzeTrader({
+      ...quietTrader,
+      closedPositions: [],
+      equityCurve: points.map(([days, economicPnl]) => ({
+        timestamp: day * days,
+        economicPnl,
+      })),
+    }).profitableDaysPct;
+  // The reading at noon on day 4 closes nothing, so three days up make 100%.
+  assert.equal(share([1, 1], [2, 2], [3, 3], [3.5, 1], [5, 9]), 100);
+  assert.equal(share([1, 1], [2, 2], [2.5, 1], [4, 0]), null);
+  // An unknown day leaves both of its neighbours without a comparable change.
+  assert.equal(
+    share([1, 1], [2, 2], [3, null], [4, 0], [5, 1], [6, 2], [7, 1]),
+    80,
+  );
+  assert.equal(share([1, null], [2, -9], [3, 1], [4, 2], [5, 3]), 100);
+});
+
+test("unknown PnL or fees leave the other half of the profile usable", () => {
+  const equityCurve = [
+    { timestamp: day, economicPnl: 10 },
+    { timestamp: day * 2, economicPnl: null },
+    { timestamp: day * 3, economicPnl: 4 },
+  ];
+  const trader = (attribution: object) =>
+    analyzeTrader({
+      ...quietTrader,
+      attribution: { ...quietTrader.attribution, ...attribution },
+      cashflowSummary: { ...quietTrader.cashflowSummary, totalDeposited: 100 },
+      closedPositions: Array.from({ length: 20 }, () => ({
+        avgPrice: 0.5,
+        pnl: 1,
+      })),
+      equityCurve,
+    });
+  const noFees = trader({ feesPaid: null, walletIncome: 5 });
+  assert.equal(noFees.netFeeDelta, null);
+  assert.equal(noFees.cashOnCashRoiPct, 5000);
+  assert.equal(noFees.peakEquity, 10);
+  assert.equal(noFees.maxDrawdownUsd, 6);
+  assert.notEqual(noFees.edgeScore, null);
+  const noPnl = trader({ economicPnl: null, feesPaid: -2, walletIncome: 5 });
+  assert.equal(noPnl.netFeeDelta, 3);
+  assert.equal(noPnl.cashOnCashRoiPct, null);
+  assert.equal(noPnl.edgeScore, null);
+  assert.equal(noPnl.winRatePct, 100);
+});
+
+test("a day without a fee total keeps its rewards, and the reverse", () => {
+  const point = (i: number, metrics = {}) => ({
+    timestamp: day * i,
+    economicPnl: i,
+    feesPaid: -i,
+    walletIncome: 2 * i,
+    volumeUsdc: 100 * i,
+    ...metrics,
+  });
+  const points = [
+    point(1),
+    point(2, { feesPaid: null }),
+    point(3, { economicPnl: null }),
+    point(4),
+  ];
+  const totals = {
+    feesPaid: -4,
+    makerRebate: null,
+    takerRebate: null,
+    rewardIncome: null,
+    yieldIncome: null,
+    referralIncome: null,
+    walletIncome: 8,
+    volumeUsdc: 400,
+    tradeCount: null,
+  };
+  const stats = buildDailyFeeStats(points, totals);
+  assert.deepEqual(
+    stats.days.map((d) => [d.feesBurned, d.totalIncentives, d.dailyPnl]),
+    [
+      [1, 2, 1],
+      [null, 2, 1],
+      [null, 2, null],
+      [1, 2, null],
+    ],
+  );
+  assert.equal(stats.days[1].cumFeesBurned, null);
+  assert.equal(stats.days[1].netFeeImpact, null);
+  assert.equal(stats.days[1].effectiveFeeBps, null);
+  assert.equal(stats.incentives7d, 8);
+  assert.equal(stats.burned7d, null);
+  assert.equal(stats.totalBurned, 4);
+  assert.equal(stats.activeFeeDays, 2);
+  assert.equal(stats.reconciledDiffUsd, null);
+  assert.equal(feeLedger(stats.days).length, 4);
+  const unknown = buildDailyFeeStats(points, { ...totals, feesPaid: null });
+  assert.equal(unknown.totalBurned, null);
+  assert.equal(unknown.totalGrossFees, null);
+  assert.equal(unknown.netFeeImpact, null);
+  assert.equal(unknown.feeRecoveryPct, null);
+  assert.equal(unknown.effectiveFeeBps, null);
+  assert.equal(unknown.totalIncentives, 8);
+});
+
+test("positions without PnL stay out of the total and its cost basis", () => {
+  const row = (pnl: number | null, cost: number) => ({ value: 50, cost, pnl });
+  assert.deepEqual(openTotals([row(10, 100), row(null, 900)]), {
+    value: 100,
+    pnl: 10,
+    roi: 10,
+    priced: 1,
+  });
+  assert.deepEqual(openTotals([row(null, 900)]), {
+    value: 50,
+    pnl: null,
+    roi: null,
+    priced: 0,
+  });
+  assert.equal(openTotals([]).pnl, 0);
 });
 
 test("a missing counter leaves its own deltas unknown and its neighbours intact", () => {

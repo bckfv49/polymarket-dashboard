@@ -543,6 +543,11 @@ export function windowPoints(points: Point[], range: Range, end: number) {
 }
 
 const minuteStep = 300;
+const hourStep = 3600;
+
+/** Spacing of the feed's readings. Only the live day view has five-minute ones. */
+export const rangeStep = (range: Range, sample: boolean) =>
+  range === 1 && !sample ? minuteStep : hourStep;
 
 /** Typical spacing between observations, so gaps in a sparse series don't widen it. */
 export function seriesStep(points: Point[]) {
@@ -561,12 +566,17 @@ export interface SeriesOverlap {
   tolerance: number;
 }
 
-export function seriesOverlap(a: Point[], b: Point[]): SeriesOverlap | null {
+export function seriesOverlap(
+  a: Point[],
+  b: Point[],
+  resolution: number,
+): SeriesOverlap | null {
   if (!a.length || !b.length) return null;
   const from = Math.max(a[0][0], b[0][0]);
   const to = Math.min(a.at(-1)![0], b.at(-1)![0]);
   if (from > to) return null;
-  return { from, to, tolerance: Math.max(seriesStep(a), seriesStep(b)) };
+  const spacing = Math.max(seriesStep(a), seriesStep(b));
+  return { from, to, tolerance: Math.min(resolution, spacing) };
 }
 
 export function pointNear(points: Point[], time: number, tolerance: number) {
@@ -574,17 +584,25 @@ export function pointNear(points: Point[], time: number, tolerance: number) {
   return hit && Math.abs(hit[0] - time) <= tolerance ? hit : null;
 }
 
-/** The newest moment both series describe. */
+/**
+ * The newest prices of both series inside the shared period. A common moment
+ * wins over a later pair that is only close in time.
+ */
 export function latestPair(
   a: Point[],
   b: Point[],
-  tolerance: number,
+  { from, to, tolerance }: SeriesOverlap,
 ): [Point, Point] | null {
-  for (let i = a.length - 1; i >= 0; i--) {
-    const match = pointNear(b, a[i][0], tolerance);
-    if (match) return [a[i], match];
+  const inside = ([t]: Point) => t >= from && t <= to;
+  const others = b.filter(inside);
+  let newest: [Point, Point] | null = null;
+  for (const point of a.filter(inside).reverse()) {
+    if (newest && newest[0][0] - point[0] > tolerance) break;
+    const match = pointNear(others, point[0], tolerance);
+    if (match && match[0] === point[0]) return [point, match];
+    if (match) newest ??= [point, match];
   }
-  return null;
+  return newest;
 }
 
 export function csv(rows: (string | number | null)[][]) {
@@ -645,6 +663,7 @@ export {
   dailyFeeExport,
   feeLedger,
   formatHoldTime,
+  openTotals,
   percentageParts,
   runningNet,
   type DailyFeePointInput,

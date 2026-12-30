@@ -226,6 +226,7 @@ test("a dropped stream requests fresh depth immediately and never replays the ol
         bids: [[0.71, 10000]],
         asks: [[0.73, 10000]],
         timestamp: Math.floor(Date.now() / 1000),
+        timestampMs: Date.now(),
       },
     });
   });

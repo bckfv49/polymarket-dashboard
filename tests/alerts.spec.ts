@@ -17,6 +17,7 @@ const rule = {
 async function setup(
   page: Page,
   overview: { timestamp: number; price: number },
+  others: { id: string; question: string; probability: number }[] = [],
 ) {
   await mockLiveFeeds(page);
   const demo = await (
@@ -35,17 +36,16 @@ async function setup(
         source: "live",
         timestamp: overview.timestamp,
         markets: [
-          {
-            ...demo.markets[0],
-            id: "901",
-            token: "901",
-            question: "First round",
-            outcomes: ["North", "South"],
-            probability: overview.price,
-            volume: 500000,
-            end: null,
-          },
-        ],
+          { id: "901", question: "First round", probability: overview.price },
+          ...others,
+        ].map((m) => ({
+          ...demo.markets[0],
+          ...m,
+          token: m.id,
+          outcomes: ["North", "South"],
+          volume: 500000,
+          end: null,
+        })),
       },
     }),
   );
@@ -99,7 +99,7 @@ test("one market holds several alerts with an explicit direction", async ({
   await expect(dialog).toHaveCount(0);
   const rules = await stored(page);
   expect(rules).toMatchObject([{ threshold: 0.61, above: false }, rule]);
-  expect(rules[0].baselineAt).toBeGreaterThanOrEqual(now);
+  expect(rules[0].baselineAtMs).toBeGreaterThanOrEqual(now * 1000);
   await page.reload();
   await page.getByRole("button", { name: "Price alerts" }).click();
   const list = page.getByRole("dialog", { name: "Price alerts" });
@@ -184,6 +184,176 @@ test("a tab with an older snapshot leaves a newer alert alone", async ({
   overview.timestamp = Math.floor(Date.now() / 1000) + 1;
   await second.getByRole("button", { name: "Refresh data" }).click();
   await expect(second.locator(".alert-toast")).toBeVisible();
+});
+
+test("switching markets never checks an alert against the previous market's price", async ({
+  page,
+}) => {
+  const other = { ...rule, id: "902", question: "Second round" };
+  await page.addInitScript(
+    ([key, rules]) => localStorage.setItem(key, rules),
+    [storage, JSON.stringify([other])],
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const streams = await setup(page, { timestamp: now, price: 0.6 }, [
+    { id: "902", question: "Second round", probability: 0.4 },
+  ]);
+  streams[0].send(book(0.85));
+  const headline = page.locator(".quote strong");
+  await expect(headline).toHaveText("85%");
+
+  await page.locator(".select-market").click();
+  await page.locator(".picker-list").getByText("Second round").click();
+  await expect(page.locator(".select-market")).toContainText("Second round");
+  await expect(headline).toHaveText("40%");
+  // The second stream is connected but has not sent a book yet.
+  await expect.poll(() => streams.length).toBe(2);
+  const toast = page.locator(".alert-toast");
+  await expect(toast).toHaveCount(0);
+  expect((await stored(page))[0].hit).toBeUndefined();
+
+  streams[1].send(book(0.42));
+  await expect(headline).toHaveText("42%");
+  await expect(toast).toHaveCount(0);
+  streams[1].send(book(0.72));
+  await expect(toast).toBeVisible();
+  expect((await stored(page))[0].hitPrice).toBe(0.72);
+});
+
+test("a snapshot from earlier in the same second does not trigger a new alert", async ({
+  page,
+  context,
+}) => {
+  const second = await context.newPage();
+  await second.route("https://**/*", (route) => route.abort());
+  const old = Math.floor(Date.now() / 1000) - 90;
+  const overview = { timestamp: old, price: 0.75 };
+  await setup(second, overview);
+  const streams = await setup(page, { timestamp: old, price: 0.6 });
+  const start = Math.floor(Date.now() / 1000) + 5;
+  streams[0].send(book(0.62, start * 1000 + 900));
+  await expect(page.locator(".quote strong")).toHaveText("62%");
+  await page.getByRole("button", { name: "Set price alert" }).click();
+  await page.getByLabel("Target probability").fill("70");
+  await page.getByRole("button", { name: "Save alert" }).click();
+  await expect(second.locator(".alarm b")).toHaveText("1");
+
+  Object.assign(overview, { timestamp: start, price: 0.76 });
+  await second.getByRole("button", { name: "Refresh data" }).click();
+  await expect(second.locator(".quote strong")).toHaveText("76%");
+  await expect(second.locator(".alert-toast")).toHaveCount(0);
+  expect((await stored(second))[0].hit).toBeUndefined();
+
+  Object.assign(overview, { timestamp: start + 1, price: 0.77 });
+  await second.getByRole("button", { name: "Refresh data" }).click();
+  await expect(second.locator(".alert-toast")).toBeVisible();
+});
+
+test("a tab that missed an edit uses the stored target, not its own copy", async ({
+  page,
+  context,
+}) => {
+  await page.addInitScript(
+    ([key, rules]) => {
+      localStorage.getItem(key) ?? localStorage.setItem(key, rules);
+    },
+    [storage, JSON.stringify([rule])],
+  );
+  const now = Math.floor(Date.now() / 1000);
+  await setup(page, { timestamp: now, price: 0.6 });
+  const second = await context.newPage();
+  await second.route("https://**/*", (route) => route.abort());
+  // The storage event has not reached this tab yet.
+  await second.addInitScript(() =>
+    window.addEventListener("storage", (e) => e.stopImmediatePropagation()),
+  );
+  const streams = await setup(second, { timestamp: now, price: 0.6 });
+  streams[0].send(book(0.62));
+  const headline = second.locator(".quote strong");
+  await expect(headline).toHaveText("62%");
+
+  await page.getByRole("button", { name: "Edit alert" }).click();
+  await page.getByLabel("Target probability").fill("80");
+  await page.getByRole("button", { name: "Save alert" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  streams[0].send(book(0.75));
+  await expect(headline).toHaveText("75%");
+  await expect(second.locator(".alert-toast")).toHaveCount(0);
+  const [kept] = await stored(second);
+  expect(kept.threshold).toBe(0.8);
+  expect(kept.hit).toBeUndefined();
+  expect(kept.hitPrice).toBeUndefined();
+
+  streams[0].send(book(0.82));
+  await expect(second.locator(".alert-toast")).toBeVisible();
+  expect((await stored(second))[0]).toMatchObject({
+    threshold: 0.8,
+    hitPrice: 0.82,
+  });
+});
+
+for (const inDialog of [false, true])
+  test(`a triggered alert is announced by a region that was already ${inDialog ? "in the open dialog" : "on the page"}`, async ({
+    page,
+  }) => {
+    await page.addInitScript(
+      ([key, rules]) => localStorage.setItem(key, rules),
+      [storage, JSON.stringify([rule])],
+    );
+    const now = Math.floor(Date.now() / 1000);
+    const streams = await setup(page, { timestamp: now, price: 0.6 });
+    if (inDialog) {
+      await page.getByRole("button", { name: "Market details" }).click();
+      await expect.poll(() => streams.length).toBe(2);
+    }
+    const region = page.locator(
+      `${inDialog ? "dialog" : "body"} > .alert-status`,
+    );
+    await expect(region).toHaveCount(1);
+    await expect(region).toHaveAttribute("role", "status");
+    await expect(region).toBeEmpty();
+    await region.evaluate((el) => (el.dataset.before = "yes"));
+    streams.at(-1)!.send(book(0.72));
+    await expect(region).toHaveText("1 triggered · First round");
+    await expect(region).toHaveAttribute("data-before", "yes");
+    await expect(region.getByRole("button")).toBeInViewport({ ratio: 1 });
+  });
+
+test("a phone can reach every one of a dozen alerts for one market", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const rules = Array.from({ length: 12 }, (_, i) => ({
+    ...rule,
+    key: "r" + i,
+    threshold: 0.7 + i / 100,
+  }));
+  await page.addInitScript(
+    ([key, rules]) => localStorage.setItem(key, rules),
+    [storage, JSON.stringify(rules)],
+  );
+  await setup(page, {
+    timestamp: Math.floor(Date.now() / 1000),
+    price: 0.6,
+  });
+  await page.getByRole("button", { name: "Edit alert" }).click();
+  const dialog = page.getByRole("dialog", { name: "Set price alert" });
+  const picker = dialog.getByRole("group", { name: "Alerts for this market" });
+  await expect(picker.getByRole("button")).toHaveCount(13);
+  for (const button of await picker.getByRole("button").all()) {
+    const box = (await button.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  }
+  for (const box of [dialog, picker])
+    expect(
+      await box.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThan(2);
+  const add = picker.getByRole("button", { name: "Add another" });
+  await add.click();
+  await expect(add).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByText("12 / 25")).toBeVisible();
 });
 
 test("alerts explain closed and unreachable markets", async ({ page }) => {

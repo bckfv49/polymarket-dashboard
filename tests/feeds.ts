@@ -285,6 +285,7 @@ export async function mockLiveFeeds(
             [0.54, 5000],
             [0.53, 8000],
           ],
+          timestampMs: demo.timestamp * 1000,
           asks: [
             [0.55, 4000],
             [0.57, 10000],

@@ -118,7 +118,14 @@ test("empty order book and holder feeds show no invented split", async ({
   page,
 }) => {
   await page.route("**/api/markets/*/book", (r) =>
-    r.fulfill({ json: { bids: [], asks: [], timestamp: 1800000000 } }),
+    r.fulfill({
+      json: {
+        bids: [],
+        asks: [],
+        timestamp: 1800000000,
+        timestampMs: 1800000000000,
+      },
+    }),
   );
   await page.route("**/api/markets/*/holders", (r) =>
     r.fulfill({ json: { yes: [], no: [], openInterest: null } }),

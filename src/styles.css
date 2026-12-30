@@ -1949,6 +1949,15 @@ dialog .search {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
+/* Forced colors drop the background and the inset shadow above. */
+@media (forced-colors: active) {
+  .palette-list button.active-option,
+  .profile-dropdown [aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 .palette-label {
   flex: 1;
   min-width: 0;
@@ -3075,6 +3084,10 @@ dialog .search {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.alert-picker .segments {
+  flex-wrap: wrap;
 }
 
 .alert-help {

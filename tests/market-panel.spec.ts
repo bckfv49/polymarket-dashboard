@@ -199,6 +199,7 @@ test("step depth follows the displayed liquidity and sell impact has the right s
           [0.7, 1000],
         ],
         timestamp: now,
+        timestampMs: now * 1000,
       },
     }),
   );
@@ -264,7 +265,7 @@ test("related contracts open at the top and the active detail tab is reachable o
   await expect(page).toHaveURL(/#902$/);
 });
 
-async function openCalculator(page: Page, quotes: Quotes) {
+async function openCalculator(page: Page, quotes: Quotes & { token?: string }) {
   await setupMarkets(page, quotes);
   await page.getByRole("button", { name: "Market details" }).click();
   const dialog = page.getByRole("dialog");
@@ -290,6 +291,72 @@ test("the calculator starts at the market and maps both outcome names to the rig
   await fair.press("End");
   await expect(dialog.locator(".calc-summary")).toContainText("Buy North");
   await expect(dialog.locator(".calc-summary")).toContainText("60%");
+});
+
+test("the calculator names the source and age of the prices it uses", async ({
+  page,
+}) => {
+  let stream!: WebSocketRoute;
+  await page.routeWebSocket(/\/ws\/market/, (socket) =>
+    socket.onMessage((message) => {
+      if (message === "PING") return socket.send("PONG");
+      stream = socket;
+    }),
+  );
+  const { dialog, fair } = await openCalculator(page, {
+    bid: 0.51,
+    ask: 0.62,
+    token: "123",
+  });
+  await fair.press("End");
+  const source = dialog.locator(".calc-source");
+  await expect(source).toContainText("Bid 51¢ · Ask 62¢ · Snapshot");
+  await expect(source).toContainText("These prices may be out of date");
+  stream.send(
+    JSON.stringify({
+      event_type: "book",
+      timestamp: String(Date.now()),
+      bids: [{ price: 0.55, size: 100 }],
+      asks: [{ price: 0.7, size: 100 }],
+    }),
+  );
+  // Too wide for a midpoint, so the headline stays on the snapshot.
+  await expect(source).toHaveText(
+    "Bid 55¢ · Ask 70¢ · Live order book · just now",
+  );
+  await expect(dialog.locator(".quote-line, .quote").first()).toContainText(
+    "60%",
+  );
+});
+
+test("a fresh snapshot in the calculator carries no warning", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime((now + 60) * 1000);
+  const { dialog, fair } = await openCalculator(page, { bid: 0.51, ask: 0.62 });
+  await fair.press("End");
+  await expect(dialog.locator(".calc-source")).toHaveText(
+    "Bid 51¢ · Ask 62¢ · Snapshot · 1m ago",
+  );
+});
+
+test("a reload restores both markets of an embedded comparison", async ({
+  page,
+}) => {
+  await setupMarkets(page);
+  const main = page.locator(".select-market");
+  await main.click();
+  await page.locator(".picker-list").getByText("Second round").click();
+  await page.getByRole("button", { name: "Compare markets" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /First round/ })
+    .click();
+  await expect(page).toHaveURL(/\?market=902&compare=901$/);
+  await page.reload();
+  await expect(main).toContainText("Second round");
+  await expect(page.locator(".comparison")).toContainText("First round");
+  await expect(page).toHaveURL(/\?market=902&compare=901$/);
 });
 
 test("the calculator uses the spread for both entry prices", async ({
@@ -504,7 +571,7 @@ test("saving the same alert target rearms a hit but preserves pending alerts", a
     (rules) => {
       localStorage.setItem("bckfv.rules.v1", JSON.stringify(rules));
     },
-    [pending, { ...rule, hit: Date.now(), seen: true }],
+    [pending, { ...rule, hit: Date.now(), hitPrice: 0.56, seen: true }],
   );
   await setupMarkets(page);
   const save = async (target: string) => {
@@ -516,9 +583,12 @@ test("saving the same alert target rearms a hit but preserves pending alerts", a
       JSON.parse(localStorage.getItem("bckfv.rules.v1")!),
     );
   };
-  const rearmed = { ...rule, above: false };
   const saved = await save("55");
-  expect(saved).toMatchObject([rearmed, pending]);
+  expect(saved).toMatchObject([{ ...rule, above: false }, pending]);
+  // toMatchObject ignores extra fields, so the cleared ones are checked by name.
+  expect(saved[0].hit).toBeUndefined();
+  expect(saved[0].hitPrice).toBeUndefined();
+  expect(saved[0].seen).toBeUndefined();
   await page.locator(".select-market").click();
   await page.locator(".picker-list").getByText("Second round").click();
   expect(await save("80")).toEqual(saved);

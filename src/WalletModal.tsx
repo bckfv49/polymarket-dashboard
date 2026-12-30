@@ -43,12 +43,14 @@ import {
   feeLedger,
   formatHoldTime,
   minEdgeSample,
+  openTotals,
   percentageParts,
   runningNet,
   type DailyFeeRow,
   type FeeRewardsSummary,
   type TraderAnalytics,
 } from "./traderAnalytics";
+import { trackedLimit } from "./savedWallets";
 import { chartPointer, useChartWidth } from "./chartPointer";
 import { Close, Modal, Segments } from "./ui";
 
@@ -88,19 +90,25 @@ function EquityChart({
 
   const series = useMemo(() => {
     if (mode === "pnl") {
-      return points.map((pt) => ({
-        timestamp: pt.timestamp,
-        value: pt.economicPnl,
-        sub:
-          "Realized " +
-          moneyOr(pt.realizedPnl) +
-          " · Vol " +
-          moneyOr(pt.volumeUsdc),
-      }));
+      return points.flatMap((pt, i) =>
+        pt.economicPnl === null
+          ? []
+          : {
+              timestamp: pt.timestamp,
+              value: pt.economicPnl,
+              afterGap: i > 0 && points[i - 1].economicPnl === null,
+              sub:
+                "Realized " +
+                moneyOr(pt.realizedPnl) +
+                " · Vol " +
+                moneyOr(pt.volumeUsdc),
+            },
+      );
     }
     return runningNet(cashflows).map(({ event, net }) => ({
       timestamp: event.timestamp,
       value: net,
+      afterGap: false,
       sub:
         (event.type === "DEPOSIT" ? "Deposit +" : "Withdraw −") +
         money(event.amount),
@@ -131,7 +139,7 @@ function EquityChart({
     const path = series
       .map(
         (s, i) =>
-          (i ? "L" : "M") +
+          (i && !s.afterGap ? "L" : "M") +
           x(s.timestamp).toFixed(1) +
           " " +
           y(s.value).toFixed(1),
@@ -139,9 +147,11 @@ function EquityChart({
       .join("");
     const zeroY = y(0);
     const last = series.at(-1)!;
-    const area =
-      path +
-      `L${x(last.timestamp).toFixed(1)} ${zeroY.toFixed(1)}H${x(startT).toFixed(1)}Z`;
+    // An unknown reading breaks the line, and a broken line encloses no area.
+    const area = series.some((s) => s.afterGap)
+      ? ""
+      : path +
+        `L${x(last.timestamp).toFixed(1)} ${zeroY.toFixed(1)}H${x(startT).toFixed(1)}Z`;
     return {
       W,
       H,
@@ -329,6 +339,8 @@ function amountTone(value: number | null | undefined) {
   return !value ? "muted" : value > 0 ? "up" : "down";
 }
 
+const negated = (value: number | null) => (value === null ? null : -value);
+
 function signedDollars(value: number | null | undefined) {
   if (value == null) return unknown;
   if (!value) return "$0.00";
@@ -374,22 +386,22 @@ const DailyFeesChart = memo(function DailyFeesChart({
     let maxSide = 0.01;
     let maxCum = 1;
     for (const d of visible) {
-      if (d.feesBurned < 0) hasCredits = true;
-      const absBurn = Math.abs(d.feesBurned);
+      if ((d.feesBurned ?? 0) < 0) hasCredits = true;
+      const absBurn = Math.abs(d.feesBurned ?? 0);
       const absInc = Math.abs(d.totalIncentives ?? 0);
       if (absBurn > maxBurn) maxBurn = absBurn;
       if (absBurn > maxSide) maxSide = absBurn;
       if (absInc > maxSide) maxSide = absInc;
-      if (d.cumFeesBurned > maxCum) maxCum = d.cumFeesBurned;
+      if ((d.cumFeesBurned ?? 0) > maxCum) maxCum = d.cumFeesBurned!;
       if ((d.cumIncentives ?? 0) > maxCum) maxCum = d.cumIncentives!;
     }
 
     const zeroY = padT + plotH / 2;
     const baseY = padT + plotH;
-    const burnH = (v: number) =>
-      v !== 0 ? Math.max(1.5, (Math.abs(v) / maxBurn) * plotH) : 0;
-    const sideH = (v: number) =>
-      v !== 0 ? Math.max(1.5, (Math.abs(v) / maxSide) * (plotH / 2)) : 0;
+    const burnH = (v: number | null) =>
+      v ? Math.max(1.5, (Math.abs(v) / maxBurn) * plotH) : 0;
+    const sideH = (v: number | null) =>
+      v ? Math.max(1.5, (Math.abs(v) / maxSide) * (plotH / 2)) : 0;
     const cumY = (v: number) => padT + (1 - v / maxCum) * plotH;
 
     // An unknown reading breaks the line instead of dropping it to zero.
@@ -454,13 +466,13 @@ const DailyFeesChart = memo(function DailyFeesChart({
             <strong className="mono fee-readout">
               {mode === "burn" && (
                 <>
-                  <span className={amountTone(-active.feesBurned)}>
-                    {signedDollars(-active.feesBurned)}
+                  <span className={amountTone(negated(active.feesBurned))}>
+                    {signedDollars(negated(active.feesBurned))}
                   </span>
                   <small className="muted">
                     {" "}
-                    {active.feesBurned < 0 ? "net refund" : "burned"} · Vol{" "}
-                    {moneyOr(active.volumeUsdc)}
+                    {(active.feesBurned ?? 0) < 0 ? "net refund" : "burned"} ·
+                    Vol {moneyOr(active.volumeUsdc)}
                     {active.tradeCount
                       ? ` · ${active.tradeCount.toLocaleString("en-US")} ${active.tradeCount === 1 ? "trade" : "trades"}`
                       : ""}
@@ -472,12 +484,13 @@ const DailyFeesChart = memo(function DailyFeesChart({
               )}
               {mode === "compare" && (
                 <>
-                  <span className={amountTone(-active.feesBurned)}>
-                    {signedDollars(-active.feesBurned)}
+                  <span className={amountTone(negated(active.feesBurned))}>
+                    {signedDollars(negated(active.feesBurned))}
                   </span>
                   <small className="muted">
                     {" "}
-                    {active.feesBurned < 0 ? "net refund" : "burn"} ·{" "}
+                    {(active.feesBurned ?? 0) < 0 ? "net refund" : "burn"}{" "}
+                    ·{" "}
                   </small>
                   <span className={amountTone(active.totalIncentives)}>
                     {signedDollars(active.totalIncentives)}
@@ -490,7 +503,11 @@ const DailyFeesChart = memo(function DailyFeesChart({
               )}
               {mode === "cumulative" && (
                 <>
-                  <span className="down">−{dollars(active.cumFeesBurned)}</span>
+                  <span className="down">
+                    {active.cumFeesBurned === null
+                      ? unknown
+                      : "−" + dollars(active.cumFeesBurned)}
+                  </span>
                   <small className="muted"> cum. burned · </small>
                   <span className="up">
                     {signedDollars(active.cumIncentives)}
@@ -544,12 +561,15 @@ const DailyFeesChart = memo(function DailyFeesChart({
             date(active.dayTs, true) +
             " UTC · " +
             (mode === "cumulative"
-              ? dollars(active.cumFeesBurned) +
-                " cumulative fees, " +
+              ? (active.cumFeesBurned === null
+                  ? "Cumulative fees unknown, "
+                  : dollars(active.cumFeesBurned) + " cumulative fees, ") +
                 signedDollars(active.cumIncentives) +
                 " cumulative rewards"
-              : signedDollars(-active.feesBurned) +
-                (active.feesBurned < 0 ? " net refund, " : " fees, ") +
+              : (active.feesBurned === null
+                  ? "Fees unknown, "
+                  : signedDollars(-active.feesBurned) +
+                    (active.feesBurned < 0 ? " net refund, " : " fees, ")) +
                 signedDollars(active.totalIncentives) +
                 " rewards")
           }
@@ -611,7 +631,7 @@ const DailyFeesChart = memo(function DailyFeesChart({
                     width={geom.barW.toFixed(1)}
                     height={h.toFixed(1)}
                     rx={geom.barW >= 4 ? 2 : 0.5}
-                    fill={d.feesBurned < 0 ? "var(--up)" : "var(--down)"}
+                    fill={(d.feesBurned ?? 0) < 0 ? "var(--up)" : "var(--down)"}
                     fillOpacity={
                       hoverIdx === null
                         ? isHover
@@ -670,8 +690,9 @@ const DailyFeesChart = memo(function DailyFeesChart({
               {visible.map((d, i) => {
                 const incentives = d.totalIncentives ?? 0;
                 const incentivesH = geom.sideH(incentives);
-                const feesH = geom.sideH(d.feesBurned);
-                const split = incentives * d.feesBurned < 0;
+                const fees = d.feesBurned ?? 0;
+                const feesH = geom.sideH(fees);
+                const split = incentives * fees < 0;
                 const width = split ? geom.barW / 2 : geom.barW;
                 const isHover = i === activeIndex;
                 const op =
@@ -701,13 +722,11 @@ const DailyFeesChart = memo(function DailyFeesChart({
                     {feesH > 0 && (
                       <rect
                         x={split ? x + width : x}
-                        y={d.feesBurned < 0 ? geom.zeroY - feesH : geom.zeroY}
+                        y={fees < 0 ? geom.zeroY - feesH : geom.zeroY}
                         width={width}
                         height={feesH}
                         rx={geom.barW >= 4 ? 1.5 : 0.5}
-                        fill={
-                          d.feesBurned < 0 ? "var(--accent)" : "var(--down)"
-                        }
+                        fill={fees < 0 ? "var(--accent)" : "var(--down)"}
                         fillOpacity={op}
                       />
                     )}
@@ -761,14 +780,16 @@ const DailyFeesChart = memo(function DailyFeesChart({
                   fillOpacity="0.08"
                 />
               )}
-              <path
-                d={
-                  geom.cumBurnPath +
-                  `L${geom.cx(geom.n - 1).toFixed(1)} ${geom.baseY.toFixed(1)}H${geom.cx(0).toFixed(1)}Z`
-                }
-                fill="var(--down)"
-                fillOpacity="0.08"
-              />
+              {visible.every((d) => d.cumFeesBurned !== null) && (
+                <path
+                  d={
+                    geom.cumBurnPath +
+                    `L${geom.cx(geom.n - 1).toFixed(1)} ${geom.baseY.toFixed(1)}H${geom.cx(0).toFixed(1)}Z`
+                  }
+                  fill="var(--down)"
+                  fillOpacity="0.08"
+                />
+              )}
               <path
                 d={geom.cumIncPath}
                 fill="none"
@@ -793,14 +814,16 @@ const DailyFeesChart = memo(function DailyFeesChart({
                       strokeWidth="2"
                     />
                   )}
-                  <circle
-                    cx={geom.cx(activeIndex)}
-                    cy={geom.cumY(active.cumFeesBurned)}
-                    r="3.5"
-                    fill="var(--down)"
-                    stroke="var(--panel)"
-                    strokeWidth="2"
-                  />
+                  {active.cumFeesBurned !== null && (
+                    <circle
+                      cx={geom.cx(activeIndex)}
+                      cy={geom.cumY(active.cumFeesBurned)}
+                      r="3.5"
+                      fill="var(--down)"
+                      stroke="var(--panel)"
+                      strokeWidth="2"
+                    />
+                  )}
                 </>
               )}
               <text x={geom.W - 2} y={geom.padT + 4} textAnchor="end">
@@ -844,6 +867,11 @@ const DailyFeesChart = memo(function DailyFeesChart({
         <p className="muted">
           {mode === "burn" ? "Green" : "Blue"} bars show days when refunds
           exceeded fees.
+        </p>
+      )}
+      {visible.some((d) => d.feesBurned === null) && (
+        <p className="muted">
+          The feed left out fees for some days, so they have no fee bar.
         </p>
       )}
     </div>
@@ -892,7 +920,12 @@ function FeesRewardsTab({
   const [payoutFilter, setPayoutFilter] = useState<"ALL" | PayoutType>("ALL");
 
   const hasDays = summary.days.length > 0;
-  const measuredDays = summary.days.length - summary.groupedPeriods;
+  const measuredDays = summary.days.filter(
+    (d) => d.startTs === d.dayTs && d.feesBurned !== null,
+  ).length;
+  const everyDayMeasured =
+    measuredDays > 0 && measuredDays === summary.days.length;
+  const burned = summary.totalBurned ?? 0;
   const activeDaysDesc = useMemo(() => feeLedger(summary.days), [summary.days]);
 
   const payoutCounts = useMemo(() => {
@@ -918,7 +951,7 @@ function FeesRewardsTab({
   const payoutPage = useLedgerRows(filteredPayouts);
 
   const maxDailyBurn = useMemo(
-    () => activeDaysDesc.reduce((m, d) => Math.max(m, d.feesBurned), 1),
+    () => activeDaysDesc.reduce((m, d) => Math.max(m, d.feesBurned ?? 0), 1),
     [activeDaysDesc],
   );
   const maxPayout = useMemo(
@@ -986,10 +1019,10 @@ function FeesRewardsTab({
         <div>
           <dt>All-time fees burned</dt>
           <dd
-            className={"mono " + (summary.totalBurned > 0 ? "down" : "")}
-            title={dollars(-summary.totalBurned)}
+            className={"mono " + (burned > 0 ? "down" : "")}
+            title={signedDollars(negated(summary.totalBurned))}
           >
-            {summary.totalBurned > 0 ? "−" + money(summary.totalBurned) : "$0"}
+            {burned > 0 ? "−" + money(burned) : moneyOr(summary.totalBurned)}
           </dd>
           <dd className="stat-note">
             {hasDays
@@ -1040,14 +1073,14 @@ function FeesRewardsTab({
           >
             {summary.peakBurnDay
               ? "−" + money(summary.peakBurnDay.amount)
-              : measuredDays > 0 && !summary.groupedPeriods
+              : everyDayMeasured
                 ? "$0"
                 : "—"}
           </dd>
           <dd className="stat-note">
             {summary.peakBurnDay
               ? `${date(summary.peakBurnDay.dayTs, true)} · avg ${money(summary.avgBurnPerActiveDay)}/d`
-              : measuredDays > 0 && !summary.groupedPeriods
+              : everyDayMeasured
                 ? "No active fee days"
                 : "No daily data"}
           </dd>
@@ -1174,7 +1207,7 @@ function FeesRewardsTab({
                 <div>
                   <dt>Gross fees charged</dt>
                   <dd className="mono down">
-                    −{dollars(summary.totalGrossFees)}
+                    {signedDollars(negated(summary.totalGrossFees))}
                   </dd>
                 </div>
                 <div>
@@ -1185,14 +1218,8 @@ function FeesRewardsTab({
             )}
             <div>
               <dt>Net fees burned</dt>
-              <dd
-                className={
-                  "mono " + (summary.totalBurned > 0 ? "down" : "muted")
-                }
-              >
-                {summary.totalBurned > 0
-                  ? "−" + dollars(summary.totalBurned)
-                  : "$0.00"}
+              <dd className={"mono " + (burned > 0 ? "down" : "muted")}>
+                {signedDollars(negated(summary.totalBurned))}
               </dd>
             </div>
             <div className="attrib-total">
@@ -1245,7 +1272,7 @@ function FeesRewardsTab({
               >
                 {summary.avgBurnPerActiveDay > 0
                   ? "−" + money(summary.avgBurnPerActiveDay)
-                  : measuredDays > 0 && !summary.groupedPeriods
+                  : everyDayMeasured
                     ? "$0"
                     : "—"}
               </dd>
@@ -1289,8 +1316,9 @@ function FeesRewardsTab({
                   (summary.groupedPeriods
                     ? " UTC intervals · "
                     : " UTC days · ") +
-                  dollars(summary.reconciledDiffUsd) +
-                  " diff vs all-time"
+                  (summary.reconciledDiffUsd === null
+                    ? "some fees unknown"
+                    : dollars(summary.reconciledDiffUsd) + " diff vs all-time")
                 : "No daily data"}
             </span>
           </div>
@@ -1397,11 +1425,11 @@ function FeesRewardsTab({
                       className="mono notional-cell"
                       title={
                         d.feesRefunded
-                          ? `Gross ${signedDollars(d.feesGross === null ? null : -d.feesGross)} · Refunded ${signedDollars(d.feesRefunded)} · Net ${signedDollars(-d.feesBurned)}`
-                          : signedDollars(-d.feesBurned)
+                          ? `Gross ${signedDollars(negated(d.feesGross))} · Refunded ${signedDollars(d.feesRefunded)} · Net ${signedDollars(negated(d.feesBurned))}`
+                          : signedDollars(negated(d.feesBurned))
                       }
                     >
-                      {d.feesBurned > 0 && (
+                      {d.feesBurned !== null && d.feesBurned > 0 && (
                         <div
                           className="notional-bar down"
                           style={{
@@ -1413,8 +1441,8 @@ function FeesRewardsTab({
                           }}
                         />
                       )}
-                      <span className={amountTone(-d.feesBurned)}>
-                        {d.feesBurned ? signedDollars(-d.feesBurned) : "—"}
+                      <span className={amountTone(negated(d.feesBurned))}>
+                        {d.feesBurned ? signedDollars(-d.feesBurned) : unknown}
                       </span>
                     </td>
                     {[
@@ -1804,7 +1832,7 @@ function PositionsTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((pos, idx) => {
+          {rows.map((pos) => {
             const holdH =
               pos.firstEntryAt &&
               pos.lastEventAt &&
@@ -1812,7 +1840,12 @@ function PositionsTable({
                 ? (pos.lastEventAt - pos.firstEntryAt) / 3600
                 : null;
             return (
-              <tr key={pos.conditionId + ":" + pos.outcome + ":" + idx}>
+              <tr
+                key={
+                  pos.tokenId ||
+                  (pos.conditionId || pos.title) + ":" + pos.outcome
+                }
+              >
                 <td className="cell-title">
                   <MarketLink
                     condition={
@@ -1894,6 +1927,11 @@ function PositionsTable({
   );
 }
 
+/** Whether the closed list stops short of the wallet's first result. */
+const cutOff = (data: WalletProfile) =>
+  data.closedTruncated &&
+  (!data.closedSkipped || data.closedSince != null || data.closedEdgeUnknown);
+
 function DataCoverage({
   data,
   analytics,
@@ -1909,12 +1947,16 @@ function DataCoverage({
   const period = data.closedUnavailable
     ? "Closed positions unavailable"
     : data.closedEdgeUnknown
-      ? "Unknown. The feed cut the list off without dates"
+      ? "Unknown. The feed cut the list off and some dates are missing"
       : sample.from === null
         ? "No dated results"
         : `${date(sample.from, true)} – ${date(sample.to, true)}`;
+  const { attribution, equityCurve } = data;
+  const skipped = data.closedSkipped ?? 0;
   const gaps = [
-    data.closedTruncated && "older closed positions",
+    cutOff(data) && "older closed positions",
+    skipped > 0 &&
+      `${skipped} unreadable closed ${skipped === 1 ? "position" : "positions"}`,
     data.closedUnavailable && "closed positions",
     data.openTruncated && "some open positions",
     data.openUnavailable && "open positions",
@@ -1924,7 +1966,14 @@ function DataCoverage({
     data.payoutsUnavailable
       ? "payouts"
       : data.payoutsTruncated && "some payouts",
-    data.historyUnavailable && "daily PnL",
+    attribution.economicPnl === null && "all-time PnL",
+    attribution.feesPaid === null && "all-time fees",
+    data.historyUnavailable
+      ? "daily PnL"
+      : equityCurve.some((p) => p.economicPnl === null) && "some daily PnL",
+    !data.historyUnavailable &&
+      equityCurve.some((p) => p.feesPaid === null) &&
+      "some daily fees",
   ].filter(Boolean);
 
   return (
@@ -1974,8 +2023,9 @@ function DataCoverage({
       </dl>
       {edgeScore === null ? (
         <p className="muted">
-          The edge score needs {minEdgeSample} decided positions from a known
-          period. This wallet has {sample.decided}.
+          {attribution.economicPnl === null
+            ? "The edge score needs the all-time PnL, which the feed left out."
+            : `The edge score needs ${minEdgeSample} decided positions from a known period. This wallet has ${sample.decided}.`}
         </p>
       ) : (
         <>
@@ -2010,6 +2060,7 @@ export function WalletModal({
   label,
   onViewed,
   tracked,
+  trackingFull,
   toggleTracked,
   close,
   ...access
@@ -2019,10 +2070,12 @@ export function WalletModal({
   label?: string;
   onViewed?: (wallet: string, name: string) => void;
   tracked: boolean;
+  trackingFull: boolean;
   toggleTracked: (wallet: string, name: string) => void;
   close: () => void;
 } & MarketAccess) {
   const [copied, setCopied] = useState(false);
+  const [refused, setRefused] = useState(false);
   const copyTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   // The history entry remembers the tab, so Back from a market returns to it.
@@ -2071,16 +2124,10 @@ export function WalletModal({
     );
   }, [data, tab]);
 
-  const fallbackSummary = useMemo(() => {
-    const totalValue = openPositions.reduce((acc, r) => acc + r.value, 0);
-    const totalCost = openPositions.reduce((acc, r) => acc + r.cost, 0);
-    const totalPnl = openPositions.reduce((acc, r) => acc + (r.pnl ?? 0), 0);
-    return {
-      totalValue,
-      totalPnl,
-      roi: totalCost > 0 ? (totalPnl / totalCost) * 100 : null,
-    };
-  }, [openPositions]);
+  const fallbackSummary = useMemo(
+    () => openTotals(openPositions),
+    [openPositions],
+  );
 
   async function copyAddress() {
     try {
@@ -2110,6 +2157,9 @@ export function WalletModal({
   const hasOpenValue =
     data?.openValue != null || (!data?.openTruncated && !data?.openUnavailable);
   const equityBalances = hasOpenValue ? data?.balances : null;
+  const hasPnlCurve =
+    !data?.historyUnavailable &&
+    data?.equityCurve.some((point) => point.economicPnl !== null);
   const incomplete = data?.partial || profile.isRefetchError;
 
   return (
@@ -2193,11 +2243,23 @@ export function WalletModal({
             aria-label={(tracked ? "Stop tracking " : "Track ") + displayName}
             aria-pressed={tracked}
             title={tracked ? "Stop tracking" : "Track wallet"}
-            onClick={() => toggleTracked(wallet, displayName)}
+            onClick={() => {
+              setRefused(!tracked && trackingFull);
+              toggleTracked(wallet, displayName);
+            }}
           >
             <Star fill={tracked ? "currentColor" : "none"} />
           </button>
           <Close close={close} />
+        </div>
+
+        <div role="status">
+          {refused && trackingFull && (
+            <p className="notice">
+              All {trackedLimit} places for tracked wallets are taken. Remove
+              one on the Watchlist to track this wallet.
+            </p>
+          )}
         </div>
 
         {data && analytics ? (
@@ -2230,15 +2292,10 @@ export function WalletModal({
                 <dt>All-time PnL</dt>
                 <dd
                   className={
-                    attr!.economicPnl > 0
-                      ? "up"
-                      : attr!.economicPnl < 0
-                        ? "down"
-                        : ""
+                    attr!.economicPnl ? amountTone(attr!.economicPnl) : ""
                   }
                 >
-                  {(attr!.economicPnl > 0 ? "+" : "") +
-                    money(attr!.economicPnl)}
+                  {signedMoney(attr!.economicPnl)}
                 </dd>
                 <dd className="stat-note">
                   Vol {moneyOr(attr!.volumeUsdc)} ·{" "}
@@ -2284,7 +2341,11 @@ export function WalletModal({
               </div>
               <div>
                 <dt>
-                  {data.closedTruncated ? "Recent win rate" : "Closed win rate"}
+                  {cutOff(data)
+                    ? "Recent win rate"
+                    : data.closedSkipped
+                      ? "Partial win rate"
+                      : "Closed win rate"}
                 </dt>
                 <dd>
                   {!data.closedUnavailable && analytics.winRatePct != null
@@ -2431,15 +2492,13 @@ export function WalletModal({
                         <div>
                           <dt>Peak PnL</dt>
                           <dd className="mono up">
-                            {!data.historyUnavailable && data.equityCurve.length
-                              ? money(analytics.peakEquity)
-                              : "—"}
+                            {hasPnlCurve ? money(analytics.peakEquity) : "—"}
                           </dd>
                         </div>
                         <div>
                           <dt>Max drawdown</dt>
                           <dd className="mono down">
-                            {!data.historyUnavailable && data.equityCurve.length
+                            {hasPnlCurve
                               ? money(-analytics.maxDrawdownUsd)
                               : "—"}
                           </dd>
@@ -2570,7 +2629,7 @@ export function WalletModal({
                     {data.closedTruncated && (
                       <p className="muted">
                         {data.closedEdgeUnknown
-                          ? "The feed cut this list off without dates, so win rate and profit factor are unavailable."
+                          ? "The feed cut this list off and some dates are missing, so win rate and profit factor are unavailable."
                           : `Win rate and profit factor use ${analytics.closedSample.decided} decided positions from this list.`}
                       </p>
                     )}
@@ -2604,14 +2663,23 @@ export function WalletModal({
               </div>
               <div>
                 <dt>Value shown</dt>
-                <dd>{money(fallbackSummary.totalValue)}</dd>
+                <dd>{money(fallbackSummary.value)}</dd>
               </div>
               <div>
                 <dt>Unrealized PnL</dt>
-                <dd className={fallbackSummary.totalPnl >= 0 ? "up" : "down"}>
-                  {(fallbackSummary.totalPnl > 0 ? "+" : "") +
-                    money(fallbackSummary.totalPnl)}
+                <dd
+                  className={
+                    fallbackSummary.pnl ? amountTone(fallbackSummary.pnl) : ""
+                  }
+                >
+                  {signedMoney(fallbackSummary.pnl)}
                 </dd>
+                {fallbackSummary.priced < openPositions.length && (
+                  <dd className="stat-note">
+                    From {fallbackSummary.priced} of {openPositions.length}{" "}
+                    positions
+                  </dd>
+                )}
               </div>
               <div>
                 <dt>Weighted ROI</dt>

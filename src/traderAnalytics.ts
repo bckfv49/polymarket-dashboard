@@ -11,8 +11,8 @@ export interface TraderAnalyticsInput {
   joinDate: number | null;
   takerTierName: string;
   attribution: {
-    economicPnl: number;
-    feesPaid: number;
+    economicPnl: number | null;
+    feesPaid: number | null;
     makerRebate: number | null;
     walletIncome: number | null;
     volumeUsdc: number | null;
@@ -27,7 +27,7 @@ export interface TraderAnalyticsInput {
     truncated?: boolean;
     unavailable?: boolean;
   };
-  equityCurve: { timestamp: number; economicPnl: number }[];
+  equityCurve: { timestamp: number; economicPnl: number | null }[];
   historyUnavailable?: boolean;
   openValue?: number | null;
   openUnavailable?: boolean;
@@ -90,6 +90,30 @@ export interface TraderAnalytics {
 }
 
 export const minEdgeSample = 10;
+
+/** Sums the open positions. PnL and ROI cover only those whose PnL is known. */
+export function openTotals(
+  positions: { value: number; cost: number; pnl: number | null }[],
+) {
+  let value = 0;
+  let cost = 0;
+  let pnl = 0;
+  let priced = 0;
+  for (const position of positions) {
+    value += position.value;
+    if (position.pnl === null) continue;
+    cost += position.cost;
+    pnl += position.pnl;
+    priced += 1;
+  }
+  const known = priced > 0 || !positions.length;
+  return {
+    value,
+    pnl: known ? pnl : null,
+    roi: cost > 0 ? (pnl / cost) * 100 : null,
+    priced,
+  };
+}
 
 /** Running net deposits, oldest first. The feed lists transfers newest first. */
 export function runningNet<
@@ -170,7 +194,7 @@ export function analyzeTrader(
     !input.cashflowSummary.truncated && !input.cashflowSummary.unavailable;
   const houseMoney = hasFundingHistory && input.cashflowSummary.houseMoney;
   const cashOnCashRoiPct =
-    dep > 0 && hasFundingHistory
+    economicPnl !== null && dep > 0 && hasFundingHistory
       ? Number(((economicPnl / dep) * 100).toFixed(1))
       : null;
 
@@ -273,28 +297,34 @@ export function analyzeTrader(
   let upDays = 0;
   let activeDays = 0;
   const closes = dailySnapshots(history, true);
+  let latestCurve = economicPnl ?? 0;
   for (const { economicPnl: value } of history) {
+    if (value === null) continue;
+    latestCurve = value;
     peak = Math.max(peak, value);
     maxDd = Math.max(maxDd, peak - value);
   }
   for (const [i, [dayTs, point]] of closes.entries()) {
     const previous = closes[i - 1]?.[1];
+    // Only two consecutive midnight readings show how a whole UTC day ended.
     if (previous && previous.timestamp < dayTs) continue;
-    // The day in progress can still turn either way.
-    if (i === closes.length - 1 && point.timestamp < dayTs + day) continue;
-    const change = point.economicPnl - (previous?.economicPnl ?? 0);
+    if (point.timestamp < dayTs + day) continue;
+    const before = previous ? previous.economicPnl : 0;
+    if (point.economicPnl === null || before === null) continue;
+    const change = point.economicPnl - before;
     if (change !== 0) {
       activeDays += 1;
       if (change > 0) upDays += 1;
     }
   }
-  const latestCurve = closes.at(-1)?.[1].economicPnl ?? economicPnl;
   const currentDrawdownUsd = Math.max(0, peak - latestCurve);
   const profitableDaysPct =
     activeDays >= 3 ? Number(((upDays / activeDays) * 100).toFixed(1)) : null;
 
   const netFeeDelta =
-    walletIncome === null ? null : Number((walletIncome + feesPaid).toFixed(2));
+    walletIncome === null || feesPaid === null
+      ? null
+      : Number((walletIncome + feesPaid).toFixed(2));
   const accountAgeDays =
     input.joinDate && input.joinDate > 0
       ? Math.max(1, Math.floor((nowSec - input.joinDate) / day))
@@ -303,15 +333,16 @@ export function analyzeTrader(
   // A short record says little, so its ratios count for less.
   const damped = (points: number, sample: number, half: number) =>
     points * (sample / (sample + half));
+  const pnl = economicPnl ?? 0;
   const edgeParts = [
     { label: "Starting score", points: 20 },
     {
       label: "All-time PnL",
       points:
-        economicPnl > 0
-          ? Math.min(25, Math.log10(economicPnl + 10) * 4)
-          : economicPnl < 0
-            ? -Math.min(18, Math.log10(Math.abs(economicPnl) + 10) * 3)
+        pnl > 0
+          ? Math.min(25, Math.log10(pnl + 10) * 4)
+          : pnl < 0
+            ? -Math.min(18, Math.log10(Math.abs(pnl) + 10) * 3)
             : 0,
     },
     {
@@ -340,11 +371,11 @@ export function analyzeTrader(
     { label: "50 or more trades", points: (tradeCount ?? 0) >= 50 ? 4 : 0 },
     {
       label: "PnL above 5% of volume",
-      points: volumeUsdc && economicPnl / volumeUsdc > 0.05 ? 4 : 0,
+      points: volumeUsdc && pnl / volumeUsdc > 0.05 ? 4 : 0,
     },
   ].map(({ label, points }) => ({ label, points: Number(points.toFixed(1)) }));
   const edgeScore =
-    comparable && closedDecided >= minEdgeSample
+    economicPnl !== null && comparable && closedDecided >= minEdgeSample
       ? Math.max(
           0,
           Math.min(
@@ -405,8 +436,8 @@ type Metric = number | null;
 
 export interface DailyFeePointInput {
   timestamp: number;
-  economicPnl: number;
-  feesPaid: number;
+  economicPnl: Metric;
+  feesPaid: Metric;
   feesGross?: Metric;
   feesRefunded?: Metric;
   makerRebate?: Metric;
@@ -420,7 +451,7 @@ export interface DailyFeePointInput {
 }
 
 export interface FeeAttributionInput {
-  feesPaid: number;
+  feesPaid: Metric;
   feesGross?: Metric;
   feesRefunded?: Metric;
   makerRebate: Metric;
@@ -440,7 +471,7 @@ export interface DailyFeeRow {
   startTs: number;
   endTs: number;
   isPartialDay: boolean;
-  feesBurned: number;
+  feesBurned: Metric;
   feesGross: Metric;
   feesRefunded: Metric;
   makerRebate: Metric;
@@ -452,23 +483,25 @@ export interface DailyFeeRow {
   netFeeImpact: Metric;
   volumeUsdc: Metric;
   tradeCount: Metric;
-  dailyPnl: number;
+  dailyPnl: Metric;
   effectiveFeeBps: number | null;
-  cumFeesBurned: number;
+  cumFeesBurned: Metric;
   cumIncentives: Metric;
 }
 
 export function feeLedger(days: DailyFeeRow[]) {
   return days
-    .filter((d) =>
-      [
-        d.feesBurned,
-        d.feesGross,
-        d.feesRefunded,
-        d.totalIncentives,
-        d.volumeUsdc,
-        d.tradeCount,
-      ].some(Boolean),
+    .filter(
+      (d) =>
+        d.feesBurned === null ||
+        [
+          d.feesBurned,
+          d.feesGross,
+          d.feesRefunded,
+          d.totalIncentives,
+          d.volumeUsdc,
+          d.tradeCount,
+        ].some(Boolean),
     )
     .reverse();
 }
@@ -520,8 +553,8 @@ export function dailyFeeExport(rows: DailyFeeRow[]) {
 
 export interface FeeRewardsSummary {
   days: DailyFeeRow[];
-  totalBurned: number;
-  totalGrossFees: number;
+  totalBurned: number | null;
+  totalGrossFees: number | null;
   totalRefunded: number | null;
   burned7d: number | null;
   burned30d: number | null;
@@ -537,7 +570,8 @@ export interface FeeRewardsSummary {
   avgBurnPerActiveDay: number;
   peakBurnDay: { dayTs: number; amount: number; volumeUsdc: Metric } | null;
   peakIncentiveDay: { dayTs: number; amount: number } | null;
-  reconciledDiffUsd: number;
+  /** Null when a missing fee reading leaves nothing to compare. */
+  reconciledDiffUsd: number | null;
 }
 
 function round4(n: number) {
@@ -556,24 +590,24 @@ function feeCents(amount: number) {
   );
 }
 
+const plus = (sum: Metric, value: Metric) =>
+  sum === null || value === null ? null : sum + value;
+
 function feeWindow(rows: DailyFeeRow[], length: number) {
   const last = rows.at(-1);
   if (!last) return null;
   const start = last.dayTs - (length - 1) * day;
-  let burn = 0;
+  let burn: Metric = 0;
   let incentives: Metric = 0;
   for (let i = rows.length - 1; i >= 0 && rows[i].dayTs >= start; i--) {
     const row = rows[i];
     // A missing closing snapshot leaves no way to split this interval.
     if (row.startTs < start) return null;
-    burn += row.feesBurned;
-    incentives =
-      incentives === null || row.totalIncentives === null
-        ? null
-        : incentives + row.totalIncentives;
+    burn = plus(burn, row.feesBurned);
+    incentives = plus(incentives, row.totalIncentives);
   }
   return {
-    burn: feeCents(burn) / 100,
+    burn: burn === null ? null : feeCents(burn) / 100,
     incentives: incentives === null ? null : feeCents(incentives) / 100,
   };
 }
@@ -592,14 +626,14 @@ export function buildDailyFeeStats(
     const since = (key: Exclude<keyof DailyFeePointInput, "timestamp">) =>
       change(pt[key], prev ? prev[key] : 0);
 
-    const burn = round4((prev?.feesPaid ?? 0) - pt.feesPaid);
-    const grossChange =
-      pt.feesGross === undefined ? 0 - burn : since("feesGross");
+    const paid = since("feesPaid");
+    const burn = paid === null ? null : 0 - paid;
+    const grossChange = pt.feesGross === undefined ? paid : since("feesGross");
     const refunded = since("feesRefunded");
     const incentives = since("walletIncome");
     const volume = since("volumeUsdc");
     const tradeCount = since("tradeCount");
-    const dailyPnl = pt.economicPnl - (prev?.economicPnl ?? 0);
+    const dailyPnl = since("economicPnl");
 
     // Ignore an empty checkpoint before the first active day.
     if (
@@ -607,7 +641,7 @@ export function buildDailyFeeStats(
       ![burn, grossChange, refunded, incentives, volume, tradeCount].some(
         Boolean,
       ) &&
-      Math.abs(dailyPnl) < 1e-6
+      !dailyPnl
     ) {
       continue;
     }
@@ -627,32 +661,35 @@ export function buildDailyFeeStats(
       yieldIncome: since("yieldIncome"),
       referralIncome: since("referralIncome"),
       totalIncentives: incentives,
-      netFeeImpact: incentives === null ? null : round4(incentives - burn),
+      netFeeImpact:
+        incentives === null || burn === null ? null : round4(incentives - burn),
       volumeUsdc: vol,
       tradeCount,
-      dailyPnl: Number(dailyPnl.toFixed(2)),
-      effectiveFeeBps: vol ? Number(((burn / vol) * 10000).toFixed(2)) : null,
-      cumFeesBurned: round4(Math.max(0, -pt.feesPaid)),
+      dailyPnl: dailyPnl === null ? null : Number(dailyPnl.toFixed(2)),
+      effectiveFeeBps:
+        vol && burn !== null ? Number(((burn / vol) * 10000).toFixed(2)) : null,
+      cumFeesBurned:
+        pt.feesPaid === null ? null : round4(Math.max(0, -pt.feesPaid)),
       cumIncentives: pt.walletIncome === null ? null : round4(pt.walletIncome),
     });
   }
 
   const totals = attribution ?? closes.at(-1)?.[1];
-  const sumBurned = days.reduce((sum, row) => sum + row.feesBurned, 0);
-  const totalBurnedCents = Math.max(0, feeCents(-(totals?.feesPaid ?? 0)));
-  const totalBurned = totalBurnedCents / 100;
+  const sumBurned = days.reduce<Metric>(
+    (sum, row) => plus(sum, row.feesBurned),
+    0,
+  );
+  const paidTotal = totals ? totals.feesPaid : 0;
+  const totalBurnedCents =
+    paidTotal === null ? null : Math.max(0, feeCents(-paidTotal));
+  const totalBurned = totalBurnedCents === null ? null : totalBurnedCents / 100;
   const totalRefunded =
     totals?.feesRefunded == null ? null : feeCents(totals.feesRefunded) / 100;
+  const grossTotal =
+    totals?.feesGross ??
+    (paidTotal === null ? null : paidTotal - (totals?.feesRefunded ?? 0));
   const totalGrossFees =
-    Math.max(
-      0,
-      feeCents(
-        -(
-          totals?.feesGross ??
-          (totals?.feesPaid ?? 0) - (totals?.feesRefunded ?? 0)
-        ),
-      ),
-    ) / 100;
+    grossTotal === null ? null : Math.max(0, feeCents(-grossTotal)) / 100;
   const totalIncentives =
     totals?.walletIncome == null ? null : feeCents(totals.walletIncome) / 100;
   const totalVolume = totals?.volumeUsdc ?? 0;
@@ -674,11 +711,11 @@ export function buildDailyFeeStats(
       groupedPeriods++;
       continue;
     }
-    if (r.feesBurned > 0) {
+    if (r.feesBurned !== null && r.feesBurned > 0) {
       burnOnActiveDays += r.feesBurned;
       activeFeeDays += 1;
     }
-    if (r.feesBurned > (peakBurnDay?.amount ?? 0)) {
+    if (r.feesBurned !== null && r.feesBurned > (peakBurnDay?.amount ?? 0)) {
       peakBurnDay = {
         dayTs: r.dayTs,
         amount: r.feesBurned,
@@ -704,19 +741,19 @@ export function buildDailyFeeStats(
     incentives30d: month?.incentives ?? null,
     totalIncentives,
     netFeeImpact:
-      totalIncentives === null
+      totalIncentives === null || totalBurned === null
         ? null
         : Number((totalIncentives - totalBurned).toFixed(2)),
     feeRecoveryPct:
-      totalBurned > 0 && totalIncentives !== null
+      totalBurned !== null && totalBurned > 0 && totalIncentives !== null
         ? Number(((totalIncentives / totalBurned) * 100).toFixed(1))
         : null,
     effectiveFeeBps:
-      totalVolume > 0
+      totalVolume > 0 && totalBurned !== null
         ? Number(((totalBurned / totalVolume) * 10000).toFixed(2))
         : null,
     grossFeeBps:
-      totalVolume > 0
+      totalVolume > 0 && totalGrossFees !== null
         ? Number(((totalGrossFees / totalVolume) * 10000).toFixed(2))
         : null,
     activeFeeDays,
@@ -725,6 +762,9 @@ export function buildDailyFeeStats(
       activeFeeDays > 0 ? round4(burnOnActiveDays / activeFeeDays) : 0,
     peakBurnDay,
     peakIncentiveDay,
-    reconciledDiffUsd: Math.abs(feeCents(sumBurned) - totalBurnedCents) / 100,
+    reconciledDiffUsd:
+      sumBurned === null || totalBurnedCents === null
+        ? null
+        : Math.abs(feeCents(sumBurned) - totalBurnedCents) / 100,
   };
 }

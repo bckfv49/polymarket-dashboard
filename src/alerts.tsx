@@ -11,29 +11,15 @@ import { createPortal } from "react-dom";
 import { Bell, BellPlus, Trash2 } from "lucide-react";
 import { Close, Modal, Segments, Thumbnail, useTopDialog } from "./ui";
 import { clock, date, pct, relativeTime, type Market } from "./market";
+import {
+  baselineOf,
+  fires,
+  forgetUnused,
+  reached,
+  type AlertQuote,
+  type Rule,
+} from "./alertRules";
 
-type Rule = {
-  /** Market id. Older versions kept one rule per market and used it as the key. */
-  id: string;
-  key: string;
-  question: string;
-  outcome: string;
-  threshold: number;
-  above: boolean;
-  createdAt?: number;
-  /** Time of the quote the rule was set against, in seconds. */
-  baselineAt?: number;
-  hit?: number;
-  hitPrice?: number;
-  seen?: boolean;
-};
-export type AlertQuote = {
-  id: string;
-  price: number;
-  /** When the price was observed, in seconds. */
-  at: number;
-  live: boolean;
-};
 export type MarketStatus = "closed" | "ended" | "failed";
 type NotificationState = "unsupported" | "off" | "blocked" | "on";
 
@@ -77,9 +63,6 @@ function readRules(): Rule[] {
 const target = (r: Pick<Rule, "above" | "threshold">) =>
   `${r.above ? "≥" : "≤"} ${pct(r.threshold, 2)}`;
 
-const reached = (r: Pick<Rule, "above" | "threshold">, price: number) =>
-  r.above ? price >= r.threshold : price <= r.threshold;
-
 function notificationState(): NotificationState {
   if (!("Notification" in window)) return "unsupported";
   if (Notification.permission === "denied") return "blocked";
@@ -113,47 +96,49 @@ export function useRules() {
   const reviewing = useRef(false);
   const checked = useRef(new Map<string, AlertQuote>());
 
-  const update = useCallback((change: (rules: Rule[]) => Rule[]) => {
-    // Another tab may have written since the last storage event.
-    const next = change(persistent.current ? readRules() : current.current);
+  const accept = useCallback((next: Rule[]) => {
     current.current = next;
+    forgetUnused(checked.current, next);
     setState(next);
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-      persistent.current = true;
-    } catch {
-      persistent.current = false;
-    }
-    setError(!persistent.current);
   }, []);
+
+  const update = useCallback(
+    (change: (rules: Rule[]) => Rule[]) => {
+      // Another tab may have written since the last storage event.
+      const next = change(persistent.current ? readRules() : current.current);
+      accept(next);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+        persistent.current = true;
+      } catch {
+        persistent.current = false;
+      }
+      setError(!persistent.current);
+    },
+    [accept],
+  );
 
   const check = useCallback(
     (quotes: AlertQuote[]) => {
-      const hits = new Map<string, number>();
       for (const quote of quotes) {
-        for (const rule of current.current) {
-          if (rule.id !== quote.id) continue;
-          const last = checked.current.get(rule.id);
-          if (!last || quote.at >= last.at) checked.current.set(rule.id, quote);
-          // A tab can hold a snapshot from before the rule was set.
-          if (
-            !rule.hit &&
-            quote.at >= (rule.baselineAt ?? 0) &&
-            reached(rule, quote.price)
-          )
-            hits.set(rule.key, quote.price);
-        }
+        if (!current.current.some((rule) => rule.id === quote.id)) continue;
+        const last = checked.current.get(quote.id);
+        if (!last || quote.atMs >= last.atMs)
+          checked.current.set(quote.id, quote);
       }
-      if (!hits.size) return;
+      const hitOf = (rule: Rule) => quotes.find((quote) => fires(rule, quote));
+      if (!current.current.some(hitOf)) return;
       const fired: Rule[] = [];
+      // Another tab may have moved the target since this one last read the rules,
+      // so the stored rule decides, not the copy that raised the suspicion.
       update((rows) =>
         rows.map((rule) => {
-          const hitPrice = hits.get(rule.key);
-          if (hitPrice === undefined || rule.hit) return rule;
+          const quote = hitOf(rule);
+          if (!quote) return rule;
           const next = {
             ...rule,
             hit: Date.now(),
-            hitPrice,
+            hitPrice: quote.price,
             seen: reviewing.current,
           };
           fired.push(next);
@@ -180,15 +165,14 @@ export function useRules() {
   useEffect(() => {
     function sync(e: StorageEvent) {
       if (e.key === storageKey || e.key === null) {
-        current.current = readRules();
-        setState(current.current);
+        accept(readRules());
       }
       if (e.key === notifyKey || e.key === null)
         setNotifications(notificationState());
     }
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
-  }, []);
+  }, [accept]);
 
   return {
     rules,
@@ -206,23 +190,32 @@ type Store = ReturnType<typeof useRules>;
 
 const popoverSupported = "showPopover" in HTMLElement.prototype;
 
+/**
+ * The live region exists before any alert, so screen readers announce the text
+ * put into it. A modal dialog makes everything outside it inert, so the region
+ * follows the top dialog.
+ */
 function Toast({ text, review }: { text: string; review: () => void }) {
   const ref = useRef<HTMLButtonElement>(null);
-  // A modal dialog makes everything outside it inert, so the toast moves inside.
   const host = useTopDialog() ?? document.body;
+  const shown = !!text;
   useLayoutEffect(() => {
     // The top layer keeps it clear of the dialog's own clipping and animation.
-    if (popoverSupported) ref.current?.showPopover();
-  }, [host]);
+    if (shown && popoverSupported) ref.current?.showPopover();
+  }, [host, shown]);
   return createPortal(
-    <button
-      ref={ref}
-      popover={popoverSupported ? "manual" : undefined}
-      className="alert-toast"
-      onClick={review}
-    >
-      {text}
-    </button>,
+    <div role="status" className="alert-status">
+      {shown && (
+        <button
+          ref={ref}
+          popover={popoverSupported ? "manual" : undefined}
+          className="alert-toast"
+          onClick={review}
+        >
+          {text}
+        </button>
+      )}
+    </div>,
     host,
   );
 }
@@ -251,7 +244,7 @@ function RuleStatus({
     return (
       <>
         {pct(last.price, 2)} {last.live ? "live" : "snapshot"},{" "}
-        {relativeTime(last.at)} ago
+        {relativeTime(last.atMs / 1000)} ago
         {status === "ended" && ". Ended, awaiting resolution"}
       </>
     );
@@ -313,14 +306,14 @@ export function Alerts({
           </b>
         )}
       </button>
-      <div role="status">
-        {!!unread.length && !show && (
-          <Toast
-            text={`${unread.length} triggered · ${unread[0].question}`}
-            review={review}
-          />
-        )}
-      </div>
+      <Toast
+        text={
+          unread.length && !show
+            ? `${unread.length} triggered · ${unread[0].question}`
+            : ""
+        }
+        review={review}
+      />
       {show && (
         <Modal label="Price alerts" close={() => set(false)}>
           <div className="dialog-heading">
@@ -453,7 +446,7 @@ function AlertForm({
       threshold,
       above,
       createdAt: Date.now(),
-      baselineAt: quote.at,
+      baselineAtMs: baselineOf(quote),
     };
     update((rows) => [
       next,
@@ -576,18 +569,20 @@ export function AlarmButton({
             </span>
           </div>
           {!!rules.length && (
-            <Segments
-              label="Alerts for this market"
-              items={[
-                ...rules.map((r): [string, string] => [
-                  r.key,
-                  target(r) + (r.hit ? " · Triggered" : ""),
-                ]),
-                ["", "Add another"],
-              ]}
-              selected={rule?.key ?? ""}
-              select={select}
-            />
+            <div className="alert-picker">
+              <Segments
+                label="Alerts for this market"
+                items={[
+                  ...rules.map((r): [string, string] => [
+                    r.key,
+                    target(r) + (r.hit ? " · Triggered" : ""),
+                  ]),
+                  ["", "Add another"],
+                ]}
+                selected={rule?.key ?? ""}
+                select={select}
+              />
+            </div>
           )}
           <AlertForm
             key={rule?.key ?? "new"}

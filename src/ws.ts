@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 
 const CLOB_WS = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
 const IDLE_TIMEOUT_MS = 25_000;
@@ -12,11 +12,14 @@ export interface LiveQuote {
   lastPrice: number | null;
   bids: [number, number][] | null;
   asks: [number, number][] | null;
+  /** When this device published the state, in ms. */
   updatedAt: number | null;
-  /** Time of the last trade, in seconds. */
+  /** Exchange time of the last trade, in ms. */
   tradeAt: number | null;
-  /** Latest exchange timestamp in ms. Survives a disconnect to reject older snapshots. */
-  eventAt: number | null;
+  /** Exchange time of the book above, in ms. */
+  bookAt: number | null;
+  /** The newest book time seen, in ms. Survives a disconnect to reject older snapshots. */
+  minEventAt: number | null;
 }
 
 const emptyState: LiveQuote = {
@@ -28,12 +31,18 @@ const emptyState: LiveQuote = {
   asks: null,
   updatedAt: null,
   tradeAt: null,
-  eventAt: null,
+  bookAt: null,
+  minEventAt: null,
 };
 
 function quoteNumber(value: unknown): number {
   if (typeof value === "number") return value;
   return typeof value === "string" && value.trim() ? Number(value) : NaN;
+}
+
+function eventTime(value: unknown) {
+  const stamp = quoteNumber(value);
+  return stamp > 0 && stamp < 1e14 ? stamp : null;
 }
 
 function parseLevels(rows: unknown, desc: boolean): [number, number][] | null {
@@ -83,10 +92,11 @@ export function useLiveSource(
   tokenId: string | null | undefined,
   enabled: boolean,
 ): LiveSource {
-  const [source] = useState(createSource);
+  // A source belongs to one contract. Switching starts from an empty one in the
+  // same render, so no price can be read under another market's name.
+  const source = useMemo(createSource, [tokenId, enabled]);
 
   useLayoutEffect(() => {
-    source.set(emptyState);
     if (!enabled || !tokenId || typeof WebSocket === "undefined") return;
 
     let closed = false;
@@ -99,13 +109,15 @@ export function useLiveSource(
     let publishTimer: number | undefined;
     let publishedAt = -Infinity;
     let trade: Pick<LiveQuote, "lastPrice" | "tradeAt"> | null = null;
-    let eventAt: number | null = null;
+    let minEventAt: number | null = null;
+    let outdatedSnapshot = false;
     // Keep all levels so deleting the best quote promotes the next level into the top 20.
     let book: {
       bids: [number, number][];
       asks: [number, number][];
       epoch: unknown;
       seq: number | null;
+      at: number | null;
     } | null = null;
 
     function publish() {
@@ -113,7 +125,12 @@ export function useLiveSource(
       if (closed || (!book && !trade)) return;
       healthySince ??= Date.now();
       publishedAt = performance.now();
-      let next: LiveQuote = { ...source.get(), ...trade, connected: true };
+      let next: LiveQuote = {
+        ...source.get(),
+        ...trade,
+        connected: true,
+        updatedAt: Date.now(),
+      };
       if (book) {
         const bids = book.bids.slice(0, 20);
         const asks = book.asks.slice(0, 20);
@@ -123,8 +140,8 @@ export function useLiveSource(
           asks,
           bid: bids[0]?.[0] ?? null,
           ask: asks[0]?.[0] ?? null,
-          updatedAt: Math.floor(Date.now() / 1000),
-          eventAt,
+          bookAt: book.at,
+          minEventAt,
         };
       }
       source.set(next);
@@ -142,11 +159,6 @@ export function useLiveSource(
       publishTimer = undefined;
     }
 
-    function noteEventTime(value: unknown) {
-      const stamp = quoteNumber(value);
-      if (stamp > 0 && stamp < 1e14) eventAt = Math.max(eventAt ?? 0, stamp);
-    }
-
     function applyEvent(msg: Record<string, unknown>) {
       const asset = msg.asset_id ?? msg.assetId;
       if (asset && String(asset) !== tokenId) return;
@@ -160,24 +172,27 @@ export function useLiveSource(
         const asks = parseLevels(msg.asks, false);
         if (!bids || !asks) return;
         const seq = typeof msg.seq === "number" ? msg.seq : null;
-        if (
-          book?.seq != null &&
-          seq !== null &&
-          msg.epoch === book.epoch &&
-          seq <= book.seq
-        )
+        const at = eventTime(msg.timestamp);
+        if (book?.seq != null && seq !== null && msg.epoch === book.epoch) {
+          if (seq <= book.seq) return;
+        } else if (at !== null && at < (minEventAt ?? 0)) {
+          outdatedSnapshot = true;
           return;
-        book = { bids, asks, epoch: msg.epoch, seq };
-        noteEventTime(msg.timestamp);
+        }
+        outdatedSnapshot = false;
+        book = { bids, asks, epoch: msg.epoch, seq, at };
+        if (at !== null) minEventAt = Math.max(minEventAt ?? 0, at);
         schedulePublish();
         return;
       }
 
-      if (
-        eventType === "price_change" &&
-        Array.isArray(msg.price_changes) &&
-        book
-      ) {
+      if (eventType === "price_change" && Array.isArray(msg.price_changes)) {
+        if (!book) {
+          // The book moved on from a snapshot that was too old to use.
+          if (outdatedSnapshot) disconnect();
+          return;
+        }
+        const stamp = eventTime(msg.timestamp);
         let changed = false;
         for (const item of msg.price_changes) {
           if (!item || (item.asset_id && String(item.asset_id) !== tokenId))
@@ -205,7 +220,10 @@ export function useLiveSource(
             book.epoch = item.epoch;
             book.seq = item.seq;
           }
-          noteEventTime(msg.timestamp);
+          if (stamp !== null) {
+            book.at = Math.max(book.at ?? 0, stamp);
+            minEventAt = Math.max(minEventAt ?? 0, stamp);
+          }
           const bid = item.side === "BUY";
           const levels: [number, number][] = bid ? book.bids : book.asks;
           const at = levels.findIndex(([p]) => (bid ? p <= price : p >= price));
@@ -225,13 +243,10 @@ export function useLiveSource(
 
       if (eventType === "last_trade_price") {
         const p = quoteNumber(msg.price);
-        const stamp = quoteNumber(msg.timestamp);
         if (Number.isFinite(p) && p >= 0 && p <= 1) {
           trade = {
             lastPrice: p,
-            tradeAt: Math.floor(
-              (stamp > 0 && stamp < 1e14 ? stamp : Date.now()) / 1000,
-            ),
+            tradeAt: eventTime(msg.timestamp) ?? Date.now(),
           };
           schedulePublish();
         }
@@ -249,6 +264,7 @@ export function useLiveSource(
       ws = null;
       book = null;
       trade = null;
+      outdatedSnapshot = false;
       if (
         socket &&
         (socket.readyState === WebSocket.OPEN ||
@@ -263,7 +279,7 @@ export function useLiveSource(
       if (healthySince !== null && Date.now() - healthySince >= 30000)
         retryDelay = 1000;
       teardownSocket();
-      source.set({ ...emptyState, eventAt });
+      source.set({ ...emptyState, minEventAt });
       if (closed || document.hidden) return;
       retryTimer = window.setTimeout(connect, retryDelay);
       retryDelay = Math.min(30000, retryDelay * 2);
@@ -332,7 +348,7 @@ export function useLiveSource(
       if (closed) return;
       if (document.hidden) {
         teardownSocket();
-        source.set({ ...emptyState, eventAt });
+        source.set({ ...emptyState, minEventAt });
       } else if (!ws) {
         retryDelay = 1000;
         connect();

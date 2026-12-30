@@ -31,6 +31,7 @@ import {
   money,
   movers,
   pct,
+  rangeStep,
   seriesOverlap,
   surgeMovers,
   velocity,
@@ -186,10 +187,10 @@ function StreamPill({ source }: { source: LiveSource }) {
 
 function LiveAlarm({ feed, alerts }: { feed: QuoteFeed; alerts: AlertStore }) {
   const { alert } = useQuote(feed);
-  const { check } = alerts;
+  const { check, rules } = alerts;
   useEffect(() => {
     if (alert.live) check([alert]);
-  }, [alert, check]);
+  }, [alert, check, rules]);
   return <AlarmButton market={feed.market} store={alerts} quote={alert} />;
 }
 
@@ -315,11 +316,10 @@ export function MarketPanel({
   const pair = useMemo(() => {
     if (!history.data || historyEnd === undefined) return null;
     const main = windowPoints(history.data, range, historyEnd);
-    const shared = seriesOverlap(main, comparison);
+    const shared = seriesOverlap(main, comparison, rangeStep(range, sample));
     if (!shared) return null;
-    const latest = latestPair(main, comparison, shared.tolerance);
-    return { ...shared, latest };
-  }, [history.data, comparison, range, historyEnd]);
+    return { ...shared, latest: latestPair(main, comparison, shared) };
+  }, [history.data, comparison, range, historyEnd, sample]);
 
   const vel = velocity(m);
   // Recorded samples keep the clock of the day they were taken.
