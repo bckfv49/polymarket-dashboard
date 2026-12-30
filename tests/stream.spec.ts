@@ -227,11 +227,20 @@ test("a stream cannot take the book back past an accepted REST snapshot", async 
   await expect(asks).toHaveText(["85¢"]);
 });
 
+const tradeAt = (price: number) =>
+  JSON.stringify({ event_type: "last_trade_price", price });
+
 /**
  * Stops the clock while a streamed book waits to be published and lets a REST
  * book with a 91¢ ask arrive first. Times are in ms from one shared start.
+ * A trade given here also waits before the REST book arrives.
  */
-async function overtakeStream(page: Page, streamed: string, restMs = 900) {
+async function overtakeStream(
+  page: Page,
+  streamed: string,
+  restMs = 900,
+  waitingTrade?: number,
+) {
   await page.clock.install();
   const { sockets, socket, asks } = await openBook(page);
   await expect(asks).toHaveText(["55¢", "57¢"]);
@@ -262,13 +271,14 @@ async function overtakeStream(page: Page, streamed: string, restMs = 900) {
   socket.send(lastTrade);
   await expect(headline).toHaveText("33%");
   socket.send(at(100, streamed));
+  if (waitingTrade !== undefined) socket.send(at(870, tradeAt(waitingTrade)));
   await page.clock.runFor(35);
   const response = page.waitForResponse("**/api/markets/*/book");
   answer();
   await (await response).finished();
   /** Ends the publishing window. The trade proves earlier messages were read. */
   const publishWith = async (price: number) => {
-    socket.send(JSON.stringify({ event_type: "last_trade_price", price }));
+    socket.send(tradeAt(price));
     await page.clock.runFor(300);
     await expect(headline).toHaveText(price * 100 + "%");
   };
@@ -279,7 +289,7 @@ async function overtakeStream(page: Page, streamed: string, restMs = 900) {
         return asks.allTextContents();
       })
       .toEqual(["91¢"]);
-  return { sockets, socket, asks, at, publishWith, showsRest };
+  return { sockets, socket, asks, at, headline, publishWith, showsRest };
 }
 
 for (const [name, late] of [
@@ -325,6 +335,58 @@ test("a fresh change never revives a book overtaken by REST", async ({
   await page.clock.runFor(300);
   await expect(asks).toHaveText(["85¢"]);
 });
+
+for (const when of ["before", "after"])
+  test(`a trade waiting since ${when} the REST book survives the resubscription`, async ({
+    page,
+  }) => {
+    const { sockets, socket, asks, at, headline, showsRest } =
+      await overtakeStream(
+        page,
+        book(undefined, 0.5, 0.74),
+        900,
+        when === "before" ? 0.62 : undefined,
+      );
+    const demo = await (
+      await page.request.get("/api/markets?sample=true")
+    ).json();
+    const shown = await page.locator(".select-market").first().textContent();
+    const { id, question } = demo.markets.find((m: { question: string }) =>
+      shown!.includes(m.question),
+    );
+    await page.evaluate(
+      (rule) => {
+        const key = "bckfv.rules.v1";
+        localStorage.setItem(key, JSON.stringify([rule]));
+        window.dispatchEvent(new StorageEvent("storage", { key }));
+      },
+      { id, key: id, question, outcome: "Yes", threshold: 0.6, above: true },
+    );
+    const hitPrice = () =>
+      page.evaluate(
+        () => JSON.parse(localStorage.getItem("bckfv.rules.v1")!)[0].hitPrice,
+      );
+    await showsRest();
+    if (when === "after") socket.send(at(920, tradeAt(0.62)));
+    await expect(headline).toHaveText("33%");
+    expect(await hitPrice()).toBeUndefined();
+
+    socket.send(
+      at(800, change({ price: 0.74, size: 0 }, { price: 0.91, size: 5 })),
+    );
+    socket.send(at(950, change({ side: "BUY", price: 0.51 })));
+    // The publishing window is still open, so only the resubscription shows it.
+    await expect(headline).toHaveText("62%");
+    await expect.poll(hitPrice).toBe(0.62);
+    await expect(asks).toHaveText(["91¢"]);
+
+    await page.clock.runFor(1000);
+    await expect.poll(() => sockets.length).toBe(3);
+    sockets[2].send(at(960, book(undefined, 0.5, 0.85)));
+    await page.clock.runFor(300);
+    await expect(asks).toHaveText(["85¢"]);
+    await expect(headline).toHaveText("62%");
+  });
 
 test("a REST book older than a waiting streamed book leaves it alone", async ({
   page,

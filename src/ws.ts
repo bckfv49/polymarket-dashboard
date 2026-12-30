@@ -241,7 +241,7 @@ export function useLiveSource(
         if (eventAtMs !== null && eventAtMs < floor.atMs) return;
         if (!book) {
           // The book moved on from a snapshot that was too old to use.
-          if (outdatedSnapshot) disconnect();
+          if (outdatedSnapshot) resubscribe();
           return;
         }
         const bestBid = book.bids[0]?.[0];
@@ -259,7 +259,7 @@ export function useLiveSource(
               item.epoch !== book.epoch ||
               item.seq !== book.seq + 1
             ) {
-              disconnect();
+              resubscribe();
               return;
             }
           }
@@ -335,12 +335,19 @@ export function useLiveSource(
       }
     }
 
-    function disconnect() {
+    // Only the book is unusable. The last trade is shown now, published or not.
+    function resubscribe() {
+      if (trade) trade.tradeUpdatedAtMs ??= Date.now();
+      disconnect(trade);
+    }
+
+    function disconnect(lastTrade: typeof trade = null) {
       // A handshake alone does not mean the stream has recovered.
       if (healthySince !== null && Date.now() - healthySince >= 30000)
         retryDelay = 1000;
       teardownSocket();
-      source.set(emptyState);
+      trade = lastTrade;
+      source.set(trade ? { ...emptyState, ...trade } : emptyState);
       if (closed || document.hidden) return;
       retryTimer = window.setTimeout(connect, retryDelay);
       retryDelay = Math.min(30000, retryDelay * 2);
