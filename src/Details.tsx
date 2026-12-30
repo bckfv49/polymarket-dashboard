@@ -78,18 +78,18 @@ function DepthChart({
     const pad = Math.max(0.005, (maxP - minP) * 0.06);
     const lo = Math.max(0, minP - pad);
     const hi = Math.min(1, maxP + pad);
-    const maxUsd = Math.max(
-      1,
+    const peakUsd = Math.max(
       bidPts.at(-1)?.cumUsd ?? 0,
       askPts.at(-1)?.cumUsd ?? 0,
     );
+    const scaleUsd = Math.max(peakUsd, 1);
 
     const H = 120;
     const padB = 20;
     const plotH = H - padB;
     const x = (p: number) =>
       hi === lo ? W / 2 : ((p - lo) / (hi - lo)) * (W - 8) + 4;
-    const y = (u: number) => 8 + (1 - u / maxUsd) * (plotH - 12);
+    const y = (u: number) => 8 + (1 - u / scaleUsd) * (plotH - 12);
 
     const buildStep = (
       levels: { price: number; cumUsd: number }[],
@@ -116,7 +116,7 @@ function DepthChart({
       plotH,
       lo,
       hi,
-      maxUsd,
+      peakUsd,
       mid,
       x,
       levels: [
@@ -222,7 +222,7 @@ function DepthChart({
           </span>
         ) : (
           <span>
-            Cumulative liquidity curve · Peak depth {money(chart.maxUsd)}
+            Cumulative liquidity curve · Peak depth {money(chart.peakUsd)}
           </span>
         )}
       </div>
@@ -243,10 +243,16 @@ function Depth({
 }) {
   const streamingBook = Boolean(live?.connected && live?.bids && live?.asks);
   const needsBook = !paused && !streamingBook;
+  const streamedAt = live?.eventAt ?? null;
   const snapshot = useQuery({
     // Switching sources detaches the old query and cancels any in-flight snapshot.
     queryKey: ["book", id, needsBook],
-    queryFn: ({ signal }) => get<Book>("/" + id + "/book", signal),
+    queryFn: async ({ signal }) => {
+      const book = await get<Book>("/" + id + "/book", signal);
+      if (streamedAt !== null && book.timestamp < Math.floor(streamedAt / 1000))
+        throw new Error("Order book is older than the last streamed quote");
+      return book;
+    },
     enabled: needsBook,
     gcTime: 0,
     refetchInterval: needsBook ? 15000 : false,
@@ -903,11 +909,13 @@ function Calculator({
       {inputs}
       {(calc.yesPrice === null || calc.noPrice === null) && (
         <p role="status" className="calc-note">
-          {calc.yesPrice === null && calc.noPrice === null
-            ? "Calculation unavailable for both outcomes. No valid bid or ask."
-            : calc.yesPrice === null
-              ? `${market.outcomes[0]} calculation unavailable. No valid ask.`
-              : `${market.outcomes[1]} calculation unavailable. No valid bid.`}
+          {calc.crossed
+            ? "Calculation unavailable. The best bid is above the best ask, so this quote is unreliable."
+            : calc.yesPrice === null && calc.noPrice === null
+              ? "Calculation unavailable for both outcomes. No valid bid or ask."
+              : calc.yesPrice === null
+                ? `${market.outcomes[0]} calculation unavailable. No valid ask.`
+                : `${market.outcomes[1]} calculation unavailable. No valid bid.`}
         </p>
       )}
       <dl className="calc-summary">

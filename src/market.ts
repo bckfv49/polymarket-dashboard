@@ -418,6 +418,8 @@ export function simulateExecution(
 }
 
 export interface KellyResult {
+  /** The best bid is above the best ask, so neither price can be trusted. */
+  crossed: boolean;
   side: "Yes" | "No" | "Pass" | "Unavailable";
   yesPrice: number | null;
   noPrice: number | null;
@@ -441,12 +443,15 @@ export function kellyMetrics(
 ): KellyResult {
   const f = Math.min(1, Math.max(0, fairProb));
   const bank = Math.max(0, bankroll);
-  const yesPrice = ask != null && ask > 0 && ask < 1 ? ask : null;
-  const noPrice = bid != null && bid > 0 && bid < 1 ? 1 - bid : null;
+  const crossed = bid != null && ask != null && bid > ask;
+  const yesPrice = !crossed && ask != null && ask > 0 && ask < 1 ? ask : null;
+  const noPrice =
+    !crossed && bid != null && bid > 0 && bid < 1 ? 1 - bid : null;
   const buyYes = yesPrice !== null && f > yesPrice;
   const price = buyYes ? yesPrice : bid != null && f < bid ? noPrice : null;
   if (price === null) {
     return {
+      crossed,
       side: yesPrice === null || noPrice === null ? "Unavailable" : "Pass",
       yesPrice,
       noPrice,
@@ -471,6 +476,7 @@ export function kellyMetrics(
   const quarterKelly = fullKelly / 4;
   const stakeHalf = bank * halfKelly;
   return {
+    crossed,
     side: buyYes ? "Yes" : "No",
     yesPrice,
     noPrice,
@@ -581,6 +587,7 @@ export {
   feeLedger,
   formatHoldTime,
   percentageParts,
+  runningNet,
   type DailyFeePointInput,
   type DailyFeeRow,
   type FeeAttributionInput,

@@ -2168,6 +2168,48 @@ dialog .search {
   fill: var(--muted);
 }
 
+.coverage {
+  margin: 0 0 16px;
+  padding: 12px 0;
+  border-block: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.coverage summary {
+  cursor: pointer;
+}
+
+.coverage summary span:first-child {
+  margin-right: 8px;
+  font-weight: 600;
+}
+
+.coverage dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 20px;
+  margin: 12px 0;
+}
+
+.coverage dt {
+  color: var(--muted);
+}
+
+.edge-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--secondary);
+}
+
+.position-status {
+  display: block;
+  color: var(--muted);
+}
+
 .dossier-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

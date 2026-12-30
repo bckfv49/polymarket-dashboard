@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as Param
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
+from pydantic import BeforeValidator, TypeAdapter
 from starlette.datastructures import MutableHeaders
 
 import polymarket as api
@@ -46,6 +47,17 @@ class ResponseHeaders:
         await self.app(scope, receive, send_with_headers)
 
 
+query_flag = TypeAdapter(bool)
+
+
+def flag(request: Request, name: str) -> bool:
+    """Read a flag exactly as the route parameters do."""
+    try:
+        return query_flag.validate_python(request.query_params.get(name, "false"))
+    except ValueError:
+        return False
+
+
 def cache_control(request: Request) -> str | None:
     path = request.url.path
     if path.startswith("/assets/"):
@@ -55,9 +67,7 @@ def cache_control(request: Request) -> str | None:
     if not path.startswith("/api/markets"):
         return None
     if path in ("/api/markets/leaderboard", "/api/markets/winners") or (
-        path.endswith("/history")
-        and request.query_params.get("intraday") != "true"
-        and request.query_params.get("sample") != "true"
+        path.endswith("/history") and not flag(request, "intraday") and not flag(request, "sample")
     ):
         return "public, max-age=60"
     return "no-store"
@@ -70,6 +80,14 @@ app.add_middleware(ResponseHeaders)
 
 MarketID = Annotated[str, Param(pattern=r"^[0-9]{1,20}$")]
 WalletAddress = Annotated[str, Param(pattern=r"^0x[0-9a-fA-F]{40}$")]
+Upper = BeforeValidator(str.upper)
+Period = Annotated[str, Upper, Query(pattern=r"^(DAY|WEEK|MONTH|ALL)$")]
+Category = Annotated[
+    str,
+    Upper,
+    Query(pattern=r"^(OVERALL|POLITICS|SPORTS|CRYPTO|CULTURE|ECONOMICS|TECH|FINANCE|WEATHER)$"),
+]
+SortBy = Annotated[str, Upper, Query(pattern=r"^(PNL|VOLUME)$")]
 
 
 @app.get("/api/markets")
@@ -112,12 +130,9 @@ def flow(min: Annotated[int, Query(ge=100, le=1_000_000)] = 1000):
 
 @app.get("/api/markets/leaderboard")
 def leaderboard(
-    period: Annotated[str, Query(pattern=r"^(DAY|WEEK|MONTH|ALL)$")] = "WEEK",
-    category: Annotated[
-        str,
-        Query(pattern=r"^(OVERALL|POLITICS|SPORTS|CRYPTO|CULTURE|ECONOMICS|TECH|FINANCE|WEATHER)$"),
-    ] = "OVERALL",
-    sort_by: Annotated[str, Query(pattern=r"^(PNL|VOLUME)$")] = "PNL",
+    period: Period = "WEEK",
+    category: Category = "OVERALL",
+    sort_by: SortBy = "PNL",
 ):
     return read(
         "leaderboard",
@@ -128,11 +143,8 @@ def leaderboard(
 
 @app.get("/api/markets/winners")
 def winners(
-    period: Annotated[str, Query(pattern=r"^(DAY|WEEK|MONTH|ALL)$")] = "WEEK",
-    category: Annotated[
-        str,
-        Query(pattern=r"^(OVERALL|POLITICS|SPORTS|CRYPTO|CULTURE|ECONOMICS|TECH|FINANCE|WEATHER)$"),
-    ] = "OVERALL",
+    period: Period = "WEEK",
+    category: Category = "OVERALL",
 ):
     return read(
         "winners",

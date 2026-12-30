@@ -70,11 +70,14 @@ class Feed:
         }
 
     def cached(self, name, key, fetch):
-        # Share in-flight book requests, but never replay a pre-disconnect quote.
-        cache = None if name == "book" else self.caches[name]
+        # A request already in flight can predate the reader's disconnect.
+        if name == "book":
+            with self.limit:
+                return fetch(self.client, key)
+        cache = self.caches[name]
         request = (name, key)
         with self.lock:
-            if cache is not None and key in cache:
+            if key in cache:
                 return cache[key]
             future = self.pending.get(request)
             owner = future is None
@@ -85,7 +88,7 @@ class Feed:
         try:
             with self.limit:
                 value = fetch(self.client, key)
-            if cache is not None and (name != "profile" or not value.get("partial")):
+            if name != "profile" or not value.get("partial"):
                 with self.lock:
                     cache[key] = value
             future.set_result(value)

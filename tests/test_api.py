@@ -1,6 +1,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Barrier, Event
 
 import httpx
 import pytest
@@ -23,6 +23,8 @@ ROW = {
     "volume24hr": "99.5",
     "tags": [{"label": "Sports"}],
 }
+
+STATS = {"data": {"all_time_pnl": {"economic_pnl": 1, "fees_paid": 0}}}
 
 
 def test_named_outcome_and_string_fields():
@@ -862,17 +864,55 @@ def test_wallet_profile_fails_fast_when_mandatory_stats_missing():
 
 
 @pytest.mark.parametrize("status", [200, 502])
-def test_unusable_wallet_stats_never_start_optional_requests(status):
+def test_unusable_wallet_stats_start_no_follow_up_requests(status):
     paths = []
+    failed = Event()
 
     def handle(request):
-        paths.append(request.url.path)
-        return httpx.Response(status, json={"data": None})
+        path = request.url.path
+        paths.append(path)
+        if path == "/v2/user-stats":
+            return httpx.Response(status, json={"data": None})
+        failed.wait(2)
+        # Each of these would normally lead to another request.
+        if path == "/v2/activity":
+            page = {"has_more": True, "next_cursor": "next"}
+            row = {"type": "DEPOSIT", "usdc_size": 1, "timestamp": 1}
+            return httpx.Response(200, json={"data": [row], "pagination": page})
+        return httpx.Response(503)
+
+    pools = []
+
+    class Pool(ThreadPoolExecutor):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            pools.append(self)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(polymarket, "ThreadPoolExecutor", Pool)
+        with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+            with pytest.raises((ValueError, httpx.HTTPStatusError)):
+                polymarket.fetch_wallet_profile(client, "0x" + "1" * 40)
+            failed.set()
+            for pool in pools:
+                pool.shutdown(wait=True)
+    assert "/v2/value" not in paths
+    assert paths.count("/v2/activity") <= 2
+    assert paths.count("/") <= 1
+
+
+def test_wallet_stats_load_alongside_optional_feeds():
+    optional = Event()
+
+    def handle(request):
+        if request.url.path == "/v2/user-stats":
+            assert optional.wait(2)
+            return httpx.Response(200, json=STATS)
+        optional.set()
+        return httpx.Response(503)
 
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        with pytest.raises((ValueError, httpx.HTTPStatusError)):
-            polymarket.fetch_wallet_profile(client, "0x" + "1" * 40)
-    assert paths == ["/v2/user-stats"]
+        assert polymarket.fetch_wallet_profile(client, "0x" + "2" * 40)["partial"]
 
 
 def test_order_book_recovery_does_not_replay_an_earlier_snapshot(monkeypatch):
@@ -982,3 +1022,174 @@ def test_client_leaving_during_a_file_response_is_not_an_error(monkeypatch):
         pass
 
     asyncio.run(app(scope, receive, send))
+
+
+def load_profile(stats=(), points=(), closed=None, activity=()):
+    def handle(request):
+        path = request.url.path
+        if path == "/v2/user-stats":
+            totals = {"economic_pnl": 1, "fees_paid": 0, **dict(stats)}
+            return httpx.Response(200, json={"data": {"all_time_pnl": totals}})
+        if path == "/v2/user-pnl":
+            return httpx.Response(200, json={"data": {"points": list(points)}})
+        if path == "/v2/positions":
+            status = request.url.params["status"]
+            return httpx.Response(200, json=(closed or {}).get(status, {"data": []}))
+        if path == "/v2/activity" and "DEPOSIT" in request.url.params["type"]:
+            return httpx.Response(200, json={"data": list(activity)})
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        return polymarket.fetch_wallet_profile(client, "0x" + "c" * 40)
+
+
+def test_missing_wallet_metrics_stay_null_beside_valid_neighbours():
+    profile = load_profile(
+        stats={"maker_rebate": 0},
+        points=[{"timestamp": 86400, "economic_pnl": 5, "fees_paid": -1, "maker_rebate": 0}],
+    )
+    assert profile["attribution"]["makerRebate"] == 0
+    assert profile["attribution"]["walletIncome"] is None
+    assert profile["attribution"]["tradeCount"] is None
+    assert profile["biggestWin"] is None
+    assert profile["equityCurve"][0]["makerRebate"] == 0
+    assert profile["equityCurve"][0]["rewardIncome"] is None
+    assert profile["equityCurve"][0]["volumeUsdc"] is None
+    assert not profile["historyUnavailable"]
+
+
+def test_fee_history_and_totals_share_precision_at_the_rounding_edge():
+    profile = load_profile(
+        stats={"fees_paid": -2.675},
+        points=[{"timestamp": 86400, "economic_pnl": 0, "fees_paid": -2.675}],
+    )
+    assert profile["attribution"]["feesPaid"] == -2.675
+    assert profile["equityCurve"][0]["feesPaid"] == -2.675
+
+
+def test_closed_positions_pair_each_amount_with_its_own_percentage():
+    def row(name, **fields):
+        return {
+            "title": name,
+            "condition_id": name,
+            "outcome": "Yes",
+            "last_event_at": 300,
+            **fields,
+        }
+
+    total = {
+        "total_pnl": -50,
+        "realized_pnl": 20,
+        "percent_realized_pnl": 40,
+        "total_cost_usdc": 200,
+    }
+    profile = load_profile(
+        closed={
+            "CLOSED": {
+                "data": [
+                    row("total", **total),
+                    row("realized", realized_pnl=20, percent_realized_pnl=40),
+                    row("free", total_pnl=5, total_cost_usdc=0, entry_cost_usdc=10),
+                ]
+            },
+            "REDEEMABLE": {"data": [row("unknown")]},
+        }
+    )
+    fields = ("title", "status", "pnlBasis", "pnl", "pnlPct")
+    assert [tuple(p[f] for f in fields) for p in profile["closedPositions"]] == [
+        ("free", "CLOSED", "total", 5, None),
+        ("realized", "CLOSED", "realized", 20, 40),
+        ("total", "CLOSED", "total", -50, -25),
+        ("unknown", "REDEEMABLE", "realized", None, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("dates", "since", "unknown"), [((None, None), None, True), ((300, 200), 200, False)]
+)
+def test_truncated_closed_page_without_dates_has_an_unknown_period(dates, since, unknown):
+    rows = [
+        {
+            "title": f"m{i}",
+            "condition_id": f"m{i}",
+            "outcome": "Yes",
+            "total_pnl": i,
+            "last_event_at": date,
+        }
+        for i, date in enumerate(dates)
+    ]
+    profile = load_profile(closed={"CLOSED": {"data": rows, "pagination": {"has_more": True}}})
+    assert profile["closedSince"] == since
+    assert profile["closedEdgeUnknown"] is unknown
+    assert len(profile["closedPositions"]) == 2
+
+
+def test_closed_list_limit_never_prefers_large_results():
+    rows = [
+        {
+            "title": "m",
+            "condition_id": f"{i:03}",
+            "outcome": "Yes",
+            "total_pnl": i,
+            "last_event_at": 500 if i < 100 else 400,
+        }
+        for i in range(160)
+    ]
+    profile = load_profile(closed={"CLOSED": {"data": rows}})
+    assert len(profile["closedPositions"]) == 150
+    assert profile["closedPositions"][-1]["conditionId"] == "149"
+    assert profile["closedSince"] == 400
+    assert profile["closedTruncated"]
+
+
+def test_unreadable_transfers_mark_the_funding_history_incomplete():
+    def deposit(**fields):
+        return {"type": "DEPOSIT", "usdc_size": 10, "timestamp": 100, **fields}
+
+    profile = load_profile(
+        activity=[
+            deposit(transaction_hash="b"),
+            deposit(transaction_hash="a", type="WITHDRAWAL", usdc_size=90),
+            deposit(usdc_size="n/a", size=None),
+            deposit(timestamp=None),
+            deposit(usdc_size=0),
+            {"type": "TRADE", "usdc_size": "n/a"},
+        ]
+    )
+    summary = profile["cashflowSummary"]
+    assert summary["skipped"] == 2
+    assert summary["truncated"]
+    assert not summary["houseMoney"]
+    assert [event["txHash"] for event in profile["cashflows"]] == ["b", "a"]
+
+
+def test_concurrent_book_readers_never_share_a_request():
+    started = Barrier(2, timeout=2)
+
+    def fetch(_client, _key):
+        started.wait()
+        return object()
+
+    with httpx.Client() as client, ThreadPoolExecutor(2) as pool:
+        feed = Feed(client)
+        first, second = pool.map(lambda _: feed.cached("book", "11", fetch), range(2))
+    assert first is not second
+
+
+def test_query_flags_and_periods_match_the_worker(monkeypatch):
+    def handle(request):
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(
+        polymarket, "make_client", lambda: httpx.Client(transport=httpx.MockTransport(handle))
+    )
+    with TestClient(app) as client:
+        for flag in ("1", "true"):
+            res = client.get(f"/api/markets?sample={flag}")
+            assert res.json()["source"] == "sample"
+            history = client.get(f"/api/markets/1/history?sample={flag}")
+            assert history.headers["cache-control"] == "no-store"
+        params = "period=week&category=crypto&sort_by=volume"
+        assert client.get("/api/markets/leaderboard?" + params).status_code == 200
+        assert client.get("/api/markets/winners?period=day").status_code == 200
+        assert client.get("/api/markets/leaderboard?period=year").status_code == 422

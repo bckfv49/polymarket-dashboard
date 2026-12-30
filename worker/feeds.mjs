@@ -25,6 +25,7 @@ const leaderboardCategories = new Set([
   "FINANCE",
   "WEATHER",
 ]);
+const closedLimit = 150;
 const leaderboardSorts = new Set(["PNL", "VOLUME"]);
 const categories = {
   Sports: ["sports", "esports"],
@@ -39,6 +40,17 @@ const num = (v) =>
   Number.isFinite(Number(v))
     ? Number(v)
     : null;
+// Round a reported metric, keeping a missing one distinct from zero.
+function rounded(v, digits) {
+  const n = num(v);
+  return n === null ? null : Number(n.toFixed(digits));
+}
+function count(v) {
+  const n = num(v);
+  return n === null ? null : Math.trunc(n);
+}
+// Same spellings as FastAPI's boolean query parameters.
+const flag = (v) => /^(1|true|t|yes|y|on)$/i.test(v ?? "");
 function list(v) {
   if (typeof v === "string") {
     try {
@@ -110,9 +122,9 @@ export function summarize(raw, parent = raw?.events?.[0]) {
     probability,
     category,
     image: safeIcon(raw.icon || raw.image),
-    event: parent?.slug ?? "",
-    condition: raw.conditionId ?? "",
-    rules: typeof raw.description === "string" ? raw.description : "",
+    event: String(parent?.slug || ""),
+    condition: String(raw.conditionId || ""),
+    rules: String(raw.description || ""),
     token: /^\d+$/.test(token) ? token : null,
     end: Number.isFinite(end) ? Math.floor(end / 1000) : null,
     volume: num(raw.volumeNum) ?? num(raw.volume) ?? 0,
@@ -187,7 +199,8 @@ async function cached(key, ttl, signal, load) {
   }
 
   // Only Pages supplies subscriber signals. Worker requests must never share live I/O.
-  if (!signal) return read();
+  // An uncached feed isn't shared either: a request in flight can predate the reader's disconnect.
+  if (!signal || !ttl) return read(signal);
   let job = pending.get(key);
   if (!job) {
     const controller = new AbortController();
@@ -421,7 +434,7 @@ async function detail(m, kind, signal) {
   );
   if (!Array.isArray(payload?.data)) throw Error("Invalid trades response");
   return payload.data
-    .filter((r) => r?.condition_id === m.condition)
+    .filter((r) => String(r?.condition_id) === m.condition)
     .map(normalizeTrade)
     .filter(Boolean)
     .sort((a, b) => b.timestamp - a.timestamp);
@@ -570,7 +583,8 @@ async function searchProfiles(q, signal) {
   return rows;
 }
 
-function normalizePositions(payload, closed = false) {
+function normalizePositions(payload, status = "OPEN") {
+  const closed = status !== "OPEN";
   if (!Array.isArray(payload?.data)) throw Error("Invalid positions response");
   const rows = payload.data
     .map((item) => {
@@ -579,19 +593,24 @@ function normalizePositions(payload, closed = false) {
       const size = num(closed ? item?.total_size : item?.current_size);
       const value = num(item?.current_value);
       if (!closed && (!(size > 0) || value === null)) return null;
-      const unrealized = num(item?.unrealized_pnl) ?? 0;
-      const realized = num(item?.realized_pnl) ?? 0;
-      const totalPnl = num(item?.total_pnl);
+      const realized = num(item?.realized_pnl);
+      const total = num(item?.total_pnl);
       const cost =
         num(item?.total_cost_usdc) ?? num(item?.entry_cost_usdc) ?? 0;
-      const pnl = closed ? (totalPnl ?? realized) : unrealized;
-      let pnlPct =
-        num(closed ? item?.percent_realized_pnl : item?.percent_pnl) ?? 0;
-      if (closed && pnlPct === 0 && cost > 0) {
-        pnlPct = Number(((pnl / cost) * 100).toFixed(1));
-      }
+      // The amount and its percentage must always describe the same metric.
+      const [pnlBasis, pnl, reportedPct] = !closed
+        ? ["unrealized", num(item?.unrealized_pnl), num(item?.percent_pnl)]
+        : total !== null
+          ? ["total", total, null]
+          : ["realized", realized, num(item?.percent_realized_pnl)];
+      const pnlPct =
+        pnl === null
+          ? null
+          : (reportedPct ??
+            (cost > 0 ? Number(((pnl / cost) * 100).toFixed(1)) : null));
       return {
         title,
+        status,
         outcome: String(item?.outcome || ""),
         eventSlug: String(item?.event_slug || ""),
         conditionId: String(item?.condition_id || ""),
@@ -603,6 +622,7 @@ function normalizePositions(payload, closed = false) {
         value: value ?? 0,
         pnl,
         pnlPct,
+        pnlBasis,
         realizedPnl: realized,
         endDate: String(item?.end_date || ""),
         firstEntryAt: Math.trunc(num(item?.first_entry_at) ?? 0),
@@ -610,19 +630,16 @@ function normalizePositions(payload, closed = false) {
       };
     })
     .filter(Boolean);
-  return closed
-    ? rows.sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl))
-    : rows.sort((a, b) => b.value - a.value);
+  return closed ? rows : rows.sort((a, b) => b.value - a.value);
 }
 
-// The time a truncated page reaches back to, or 0 when it is complete.
+// The time a truncated page reaches back to, or null when it has no dates.
 function loadedSince(payload) {
-  if (!payload?.pagination?.has_more) return 0;
   // The last dated row in API order marks the edge. Undated rows can precede newer ones.
   return (
     payload.data
       .map((item) => Math.trunc(num(item?.last_event_at) ?? 0))
-      .findLast((t) => t > 0) ?? 0
+      .findLast((t) => t > 0) ?? null
   );
 }
 
@@ -632,7 +649,7 @@ async function fetchWalletPositions(address, signal) {
     { user: address, status: "OPEN", limit: 50 },
     signal,
   );
-  return normalizePositions(payload, false);
+  return normalizePositions(payload);
 }
 
 async function fetchPolygonCash(address, signal) {
@@ -691,6 +708,7 @@ async function fetchActivity(address, signal, transfers) {
   const cursors = new Set();
   let truncated = false;
   let interrupted = false;
+  let skipped = 0;
   const deadline = Date.now() + requestTimeout;
   for (let page = 0; page < maxPages; page++) {
     let body;
@@ -713,7 +731,15 @@ async function fetchActivity(address, signal, transfers) {
       if (!kinds.includes(row?.type)) continue;
       const amount = num(row.usdc_size) ?? num(row.size);
       const timestamp = num(row.timestamp);
-      if (!(amount > 0) || !(timestamp > 0 && timestamp < 1e11)) continue;
+      if (
+        amount === null ||
+        amount < 0 ||
+        !(timestamp > 0 && timestamp < 1e11)
+      ) {
+        skipped++;
+        continue;
+      }
+      if (amount === 0) continue;
       events.push({
         timestamp: Math.trunc(timestamp),
         type: row.type,
@@ -731,8 +757,9 @@ async function fetchActivity(address, signal, transfers) {
     cursors.add(cursor);
     params.cursor = cursor;
   }
+  // Stable sort: transfers in the same second keep the feed's newest-first order.
   events.sort((a, b) => b.timestamp - a.timestamp);
-  return { events, truncated, interrupted };
+  return { events, truncated, interrupted, skipped };
 }
 
 async function fetchStats(address, signal) {
@@ -773,7 +800,36 @@ async function fetchOpenPortfolio(address, signal) {
   return { openPositions, openValue, openUnavailable, openTruncated };
 }
 
-async function fetchWalletProfile(address, signal) {
+// History and all-time totals share one precision so the audit compares like with like.
+const feeMetrics = (row) => ({
+  feesGross: rounded(row.fees, 4),
+  feesRefunded: rounded(row.fees_refunded, 4),
+  makerRebate: rounded(row.maker_rebate, 4),
+  takerRebate: rounded(row.taker_rebate, 4),
+  rewardIncome: rounded(row.reward_income, 4),
+  yieldIncome: rounded(row.yield_income, 4),
+  referralIncome: rounded(row.referral_income, 4),
+  walletIncome: rounded(row.wallet_income, 4),
+});
+
+async function fetchWalletProfile(address, subscriber) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const forward = () => controller.abort(subscriber.reason);
+  if (subscriber?.aborted) forward();
+  subscriber?.addEventListener("abort", forward, { once: true });
+  try {
+    return await loadWalletProfile(address, signal);
+  } catch (error) {
+    // Without the mandatory stats every other response would be thrown away.
+    controller.abort();
+    throw error;
+  } finally {
+    subscriber?.removeEventListener("abort", forward);
+  }
+}
+
+async function loadWalletProfile(address, signal) {
   const [
     pubRes,
     st,
@@ -830,23 +886,15 @@ async function fetchWalletProfile(address, signal) {
       const feesPaidVal = num(pt?.fees_paid);
       if (!(ts > 0 && ts < 1e11) || econ === null || feesPaidVal === null)
         return null;
-      const feesGrossVal = num(pt?.fees);
       return {
         timestamp: Math.trunc(ts),
-        economicPnl: Number(econ.toFixed(2)),
-        realizedPnl: Number((num(pt?.realized_pnl) ?? 0).toFixed(2)),
-        unrealizedPnl: Number((num(pt?.unrealized_pnl) ?? 0).toFixed(2)),
-        feesPaid: Number(feesPaidVal.toFixed(4)),
-        feesGross: Number((feesGrossVal ?? feesPaidVal).toFixed(4)),
-        feesRefunded: Number((num(pt?.fees_refunded) ?? 0).toFixed(4)),
-        makerRebate: Number((num(pt?.maker_rebate) ?? 0).toFixed(4)),
-        takerRebate: Number((num(pt?.taker_rebate) ?? 0).toFixed(4)),
-        rewardIncome: Number((num(pt?.reward_income) ?? 0).toFixed(4)),
-        yieldIncome: Number((num(pt?.yield_income) ?? 0).toFixed(4)),
-        referralIncome: Number((num(pt?.referral_income) ?? 0).toFixed(4)),
-        walletIncome: Number((num(pt?.wallet_income) ?? 0).toFixed(4)),
-        volumeUsdc: Number((num(pt?.volume_usdc) ?? 0).toFixed(2)),
-        tradeCount: Math.trunc(num(pt?.trade_count) ?? 0),
+        economicPnl: rounded(econ, 2),
+        realizedPnl: rounded(pt.realized_pnl, 2),
+        unrealizedPnl: rounded(pt.unrealized_pnl, 2),
+        feesPaid: rounded(feesPaidVal, 4),
+        ...feeMetrics(pt),
+        volumeUsdc: rounded(pt.volume_usdc, 2),
+        tradeCount: count(pt.trade_count),
       };
     })
     .filter(Boolean)
@@ -855,6 +903,7 @@ async function fetchWalletProfile(address, signal) {
   const historyUnavailable =
     !Array.isArray(rawPoints) || equityCurve.length !== rawPoints.length;
   const cashflows = cfRes?.events ?? [];
+  const transfersIncomplete = Boolean(cfRes?.truncated || cfRes?.skipped);
   const deps = cashflows.filter((e) => e.type === "DEPOSIT");
   const wds = cashflows.filter((e) => e.type === "WITHDRAWAL");
   const totalDeposited = deps.reduce((acc, e) => acc + e.amount, 0);
@@ -862,34 +911,49 @@ async function fetchWalletProfile(address, signal) {
   const netDeposited = Number((totalDeposited - totalWithdrawn).toFixed(2));
 
   const mergedClosed = new Map();
-  const closedBatches = [closedRes, redeemRes];
   // Wins and losses arrive on separate pages, so compare them over one shared period.
-  let since = 0;
-  for (const batch of closedBatches) {
-    if (!Array.isArray(batch?.data)) continue;
-    for (const item of normalizePositions(batch, true)) {
-      const key = `${item.conditionId}:${item.outcome}`;
+  // A page can end midway through a second, so statistics start after this edge.
+  const edges = [];
+  let closedUnavailable = false;
+  for (const [status, batch] of [
+    ["CLOSED", closedRes],
+    ["REDEEMABLE", redeemRes],
+  ]) {
+    if (!Array.isArray(batch?.data)) {
+      closedUnavailable = true;
+      continue;
+    }
+    for (const item of normalizePositions(batch, status)) {
+      const key = `${item.conditionId || item.title}:${item.outcome}`;
       if (!mergedClosed.has(key)) mergedClosed.set(key, item);
     }
-    since = Math.max(since, loadedSince(batch));
+    if (batch.pagination?.has_more) edges.push(loadedSince(batch));
   }
   signal?.throwIfAborted();
+  let closedEdgeUnknown = edges.includes(null);
+  let closedSince =
+    edges.length && !closedEdgeUnknown ? Math.max(...edges) : null;
+  const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const closedPositions = [...mergedClosed.values()]
-    .filter((item) => item.lastEventAt >= since)
+    .filter((item) => item.lastEventAt >= (closedSince ?? 0))
     .sort(
       (a, b) =>
-        b.lastEventAt - a.lastEventAt || Math.abs(b.pnl) - Math.abs(a.pnl),
-    )
-    .slice(0, 150);
+        b.lastEventAt - a.lastEventAt ||
+        byText(a.conditionId, b.conditionId) ||
+        byText(a.outcome, b.outcome),
+    );
+  if (closedPositions.length > closedLimit) {
+    const cut = closedPositions[closedLimit].lastEventAt;
+    closedSince = Math.max(closedSince ?? 0, cut) || null;
+    closedEdgeUnknown ||= !cut;
+    closedPositions.length = closedLimit;
+  }
 
-  const closedUnavailable = closedBatches.some((b) => !Array.isArray(b?.data));
   const createdSec = Date.parse(pub.createdAt);
   const joinDate =
     Math.trunc(num(st.join_date) ?? 0) ||
     (Number.isFinite(createdSec) ? Math.floor(createdSec / 1000) : null);
   const rawTier = num(pub.takerTier);
-  const feesPaidAll = num(allPnl.fees_paid) ?? 0;
-  const feesGrossAll = num(allPnl.fees);
 
   return {
     wallet: address,
@@ -908,35 +972,26 @@ async function fetchWalletProfile(address, signal) {
     takerTierName: String(pub.takerTierName || "")
       .trim()
       .slice(0, 24),
-    weightedVolume: Number((num(pub.weightedVolume) ?? 0).toFixed(2)),
+    weightedVolume: rounded(pub.weightedVolume, 2),
     joinDate,
-    views: Math.trunc(num(st.views) ?? 0),
-    marketsTraded: Math.trunc(num(st.trades) ?? 0),
-    biggestWin: Number((num(st.biggest_win) ?? 0).toFixed(2)),
+    views: count(st.views),
+    marketsTraded: count(st.trades),
+    biggestWin: rounded(st.biggest_win, 2),
     attribution: {
-      economicPnl: Number((num(allPnl.economic_pnl) ?? 0).toFixed(2)),
-      realizedPnl: Number((num(allPnl.realized_pnl) ?? 0).toFixed(2)),
-      realizedLpPnl: Number((num(allPnl.realized_lp_pnl) ?? 0).toFixed(2)),
-      realizedComboPnl: Number(
-        (num(allPnl.realized_combo_pnl) ?? 0).toFixed(2),
-      ),
-      unrealizedPnl: Number((num(allPnl.unrealized_pnl) ?? 0).toFixed(2)),
-      positionPnl: Number((num(allPnl.position_pnl) ?? 0).toFixed(2)),
-      settledPnl: Number((num(allPnl.settled_pnl) ?? 0).toFixed(2)),
-      tradePnl: Number((num(allPnl.trade_pnl) ?? 0).toFixed(2)),
-      feesPaid: Number(feesPaidAll.toFixed(2)),
-      feesGross: Number((feesGrossAll ?? feesPaidAll).toFixed(2)),
-      feesRefunded: Number((num(allPnl.fees_refunded) ?? 0).toFixed(2)),
-      makerRebate: Number((num(allPnl.maker_rebate) ?? 0).toFixed(2)),
-      takerRebate: Number((num(allPnl.taker_rebate) ?? 0).toFixed(2)),
-      rewardIncome: Number((num(allPnl.reward_income) ?? 0).toFixed(2)),
-      yieldIncome: Number((num(allPnl.yield_income) ?? 0).toFixed(2)),
-      referralIncome: Number((num(allPnl.referral_income) ?? 0).toFixed(2)),
-      sponsoredIncome: Number((num(allPnl.sponsored_income) ?? 0).toFixed(2)),
-      walletIncome: Number((num(allPnl.wallet_income) ?? 0).toFixed(2)),
-      volumeUsdc: Number((num(allPnl.volume_usdc) ?? 0).toFixed(2)),
-      shareVolume: Number((num(allPnl.volume) ?? 0).toFixed(2)),
-      tradeCount: Math.trunc(num(allPnl.trade_count) ?? 0),
+      economicPnl: rounded(allPnl.economic_pnl, 2),
+      realizedPnl: rounded(allPnl.realized_pnl, 2),
+      realizedLpPnl: rounded(allPnl.realized_lp_pnl, 2),
+      realizedComboPnl: rounded(allPnl.realized_combo_pnl, 2),
+      unrealizedPnl: rounded(allPnl.unrealized_pnl, 2),
+      positionPnl: rounded(allPnl.position_pnl, 2),
+      settledPnl: rounded(allPnl.settled_pnl, 2),
+      tradePnl: rounded(allPnl.trade_pnl, 2),
+      feesPaid: rounded(allPnl.fees_paid, 4),
+      ...feeMetrics(allPnl),
+      sponsoredIncome: rounded(allPnl.sponsored_income, 4),
+      volumeUsdc: rounded(allPnl.volume_usdc, 2),
+      shareVolume: rounded(allPnl.volume, 2),
+      tradeCount: count(allPnl.trade_count),
     },
     balances,
     cashflowSummary: {
@@ -952,13 +1007,14 @@ async function fetchWalletProfile(address, signal) {
       avgDeposit: deps.length
         ? Number((totalDeposited / deps.length).toFixed(2))
         : 0,
-      houseMoney: deps.length > 0 && netDeposited < 0 && !cfRes?.truncated,
-      truncated: cfRes?.truncated ?? false,
+      houseMoney: deps.length > 0 && netDeposited < 0 && !transfersIncomplete,
+      truncated: transfersIncomplete,
+      skipped: cfRes?.skipped ?? 0,
       unavailable: !cfRes,
     },
     cashflows,
     payouts: payoutRes?.events ?? [],
-    payoutsTruncated: payoutRes?.truncated ?? false,
+    payoutsTruncated: Boolean(payoutRes?.truncated || payoutRes?.skipped),
     partial:
       !payoutRes ||
       payoutRes.interrupted ||
@@ -976,9 +1032,9 @@ async function fetchWalletProfile(address, signal) {
     openUnavailable,
     openTruncated,
     closedUnavailable,
-    closedTruncated:
-      closedBatches.some((b) => b?.pagination?.has_more) ||
-      mergedClosed.size > 150,
+    closedTruncated: edges.length > 0 || mergedClosed.size > closedLimit,
+    closedSince,
+    closedEdgeUnknown,
     openPositions,
     closedPositions,
   };
@@ -988,7 +1044,7 @@ export async function api(url, source, signal) {
   signal?.throwIfAborted();
   const sample = typeof source === "function" ? source : () => source;
   const path = url.pathname.slice("/api/markets".length);
-  const demo = url.searchParams.get("sample") === "true";
+  const demo = flag(url.searchParams.get("sample"));
   const fail = (status) =>
     Response.json({ error: "Market data unavailable" }, { status });
   const json = (value, ttl = 0) =>
@@ -1004,7 +1060,7 @@ export async function api(url, source, signal) {
       const q = url.searchParams.get("q")?.trim();
       if (!q || q.length < 2 || q.length > 80) return fail(422);
       return json(
-        await cached("q:" + q.toLowerCase(), 90, signal, (s) => search(q, s)),
+        await cached("q:" + q.toLowerCase(), 120, signal, (s) => search(q, s)),
       );
     }
     if (path === "/profiles/search") {
@@ -1093,7 +1149,7 @@ export async function api(url, source, signal) {
     if (demo && kind === "history")
       return json((await sample()).histories[id] ?? []);
     const mode =
-      kind === "history" && url.searchParams.get("intraday") === "true"
+      kind === "history" && flag(url.searchParams.get("intraday"))
         ? "intraday"
         : kind;
     // History stays fresh longer than its market metadata.

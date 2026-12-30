@@ -71,6 +71,7 @@ export interface ProfileSearchHit {
 
 export interface WalletPosition {
   title: string;
+  status?: "OPEN" | "CLOSED" | "REDEEMABLE";
   outcome: string;
   eventSlug: string;
   conditionId: string;
@@ -80,36 +81,39 @@ export interface WalletPosition {
   currentPrice: number;
   cost: number;
   value: number;
-  pnl: number;
-  pnlPct: number;
-  realizedPnl: number;
+  pnl: number | null;
+  pnlPct: number | null;
+  /** Which metric both pnl and pnlPct describe. */
+  pnlBasis?: "unrealized" | "total" | "realized";
+  realizedPnl: number | null;
   endDate: string;
   firstEntryAt?: number;
   lastEventAt?: number;
 }
 
+/** Every metric except the first two is null when the feed leaves it out. */
 export interface PnlAttribution {
   economicPnl: number;
-  realizedPnl: number;
-  realizedLpPnl?: number;
-  realizedComboPnl?: number;
-  unrealizedPnl: number;
-  positionPnl?: number;
-  settledPnl?: number;
-  tradePnl: number;
   feesPaid: number;
-  feesGross?: number;
-  feesRefunded?: number;
-  makerRebate: number;
-  takerRebate: number;
-  rewardIncome: number;
-  yieldIncome: number;
-  referralIncome: number;
-  sponsoredIncome?: number;
-  walletIncome: number;
-  volumeUsdc: number;
-  shareVolume?: number;
-  tradeCount: number;
+  realizedPnl: number | null;
+  realizedLpPnl?: number | null;
+  realizedComboPnl?: number | null;
+  unrealizedPnl: number | null;
+  positionPnl?: number | null;
+  settledPnl?: number | null;
+  tradePnl: number | null;
+  feesGross?: number | null;
+  feesRefunded?: number | null;
+  makerRebate: number | null;
+  takerRebate: number | null;
+  rewardIncome: number | null;
+  yieldIncome: number | null;
+  referralIncome: number | null;
+  sponsoredIncome?: number | null;
+  walletIncome: number | null;
+  volumeUsdc: number | null;
+  shareVolume?: number | null;
+  tradeCount: number | null;
 }
 
 export interface CashBalances {
@@ -148,25 +152,27 @@ export interface CashflowSummary {
   avgDeposit: number;
   houseMoney: boolean;
   truncated: boolean;
+  /** Transfers dropped because their amount or date was unreadable. */
+  skipped?: number;
   unavailable?: boolean;
 }
 
 export interface EquityPoint {
   timestamp: number;
   economicPnl: number;
-  realizedPnl: number;
-  unrealizedPnl: number;
   feesPaid: number;
-  feesGross?: number;
-  feesRefunded?: number;
-  makerRebate?: number;
-  takerRebate?: number;
-  rewardIncome?: number;
-  yieldIncome?: number;
-  referralIncome?: number;
-  walletIncome: number;
-  volumeUsdc: number;
-  tradeCount?: number;
+  realizedPnl: number | null;
+  unrealizedPnl: number | null;
+  feesGross?: number | null;
+  feesRefunded?: number | null;
+  makerRebate?: number | null;
+  takerRebate?: number | null;
+  rewardIncome?: number | null;
+  yieldIncome?: number | null;
+  referralIncome?: number | null;
+  walletIncome: number | null;
+  volumeUsdc: number | null;
+  tradeCount?: number | null;
 }
 
 export interface WalletProfile {
@@ -178,11 +184,11 @@ export interface WalletProfile {
   xUsername: string;
   takerTier?: number | null;
   takerTierName: string;
-  weightedVolume?: number;
+  weightedVolume?: number | null;
   joinDate: number | null;
-  views: number;
-  marketsTraded: number;
-  biggestWin: number;
+  views: number | null;
+  marketsTraded: number | null;
+  biggestWin: number | null;
   attribution: PnlAttribution;
   balances: CashBalances | null;
   cashflowSummary: CashflowSummary;
@@ -197,6 +203,10 @@ export interface WalletProfile {
   openUnavailable?: boolean;
   closedTruncated?: boolean;
   closedUnavailable?: boolean;
+  /** Closed results are complete only after this second. Null covers the whole history. */
+  closedSince?: number | null;
+  /** The feed cut the list off without dates, so its period is unknown. */
+  closedEdgeUnknown?: boolean;
   equityCurve: EquityPoint[];
   openPositions: WalletPosition[];
   closedPositions: WalletPosition[];

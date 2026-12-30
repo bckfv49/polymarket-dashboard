@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { buildDailyFeeStats } from "../src/traderAnalytics.ts";
 import { api, summarize, normalizeHistory } from "../worker/feeds.mjs";
 
 const market = {
@@ -879,6 +880,9 @@ test("Transfer pages share one timeout budget", async (t) => {
     timeouts.set(signal, ms);
     return signal;
   });
+  t.mock.method(AbortSignal, "any", (signals) =>
+    signals.find((signal) => timeouts.has(signal)),
+  );
   t.mock.method(globalThis, "fetch", async (input, { signal }) => {
     const url = new URL(input);
     if (url.pathname === "/v2/user-stats")
@@ -1023,4 +1027,240 @@ test("closed results compare wins and losses over the same period", async (t) =>
   ]);
   truncated = {};
   assert.equal((await titles("0x" + "b3".repeat(20))).length, 5);
+});
+
+const profileFeed = (t, { stats = {}, points = [], closed, activity }) => {
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: { all_time_pnl: { economic_pnl: 1, fees_paid: 0, ...stats } },
+      });
+    if (url.pathname === "/v2/user-pnl")
+      return Response.json({ data: { points } });
+    if (url.pathname === "/v2/positions")
+      return Response.json(
+        closed?.[url.searchParams.get("status")] ?? { data: [] },
+      );
+    if (
+      url.pathname === "/v2/activity" &&
+      url.searchParams.get("type").includes("DEPOSIT")
+    )
+      return Response.json({ data: activity ?? [] });
+    return new Response(null, { status: 503 });
+  });
+};
+async function profileFor(suffix) {
+  const res = await api(
+    new URL(
+      `https://example.org/api/markets/wallet/0x${suffix.repeat(20)}/profile`,
+    ),
+    {},
+  );
+  return res.json();
+}
+
+test("missing wallet metrics stay null and leave the rest of the snapshot valid", async (t) => {
+  profileFeed(t, {
+    stats: { maker_rebate: 0 },
+    points: [
+      { timestamp: 86400, economic_pnl: 5, fees_paid: -1, maker_rebate: 0 },
+    ],
+  });
+  const profile = await profileFor("c1");
+  assert.equal(profile.attribution.makerRebate, 0);
+  assert.equal(profile.attribution.walletIncome, null);
+  assert.equal(profile.attribution.tradeCount, null);
+  assert.equal(profile.biggestWin, null);
+  assert.equal(profile.equityCurve[0].makerRebate, 0);
+  assert.equal(profile.equityCurve[0].rewardIncome, null);
+  assert.equal(profile.equityCurve[0].volumeUsdc, null);
+  assert.equal(profile.historyUnavailable, false);
+});
+
+test("fee history and all-time fees agree to the cent at 2.675", async (t) => {
+  profileFeed(t, {
+    stats: { fees_paid: -2.675 },
+    points: [{ timestamp: 86400, economic_pnl: 0, fees_paid: -2.675 }],
+  });
+  const profile = await profileFor("c2");
+  assert.equal(profile.attribution.feesPaid, -2.675);
+  assert.equal(profile.equityCurve[0].feesPaid, -2.675);
+  const audit = buildDailyFeeStats(profile.equityCurve, profile.attribution);
+  assert.equal(audit.reconciledDiffUsd, 0);
+  assert.equal(audit.totalBurned, 2.68);
+});
+
+test("closed positions pair each amount with its own percentage", async (t) => {
+  const row = (condition_id, fields) => ({
+    title: condition_id,
+    condition_id,
+    outcome: "Yes",
+    last_event_at: 300,
+    ...fields,
+  });
+  profileFeed(t, {
+    closed: {
+      CLOSED: {
+        data: [
+          row("total", {
+            total_pnl: -50,
+            realized_pnl: 20,
+            percent_realized_pnl: 40,
+            total_cost_usdc: 200,
+          }),
+          row("realized", { realized_pnl: 20, percent_realized_pnl: 40 }),
+          row("free", {
+            total_pnl: 5,
+            total_cost_usdc: 0,
+            entry_cost_usdc: 10,
+          }),
+        ],
+      },
+      REDEEMABLE: { data: [row("unknown", {})] },
+    },
+  });
+  const { closedPositions } = await profileFor("c3");
+  assert.deepEqual(
+    closedPositions.map((p) => [
+      p.title,
+      p.status,
+      p.pnlBasis,
+      p.pnl,
+      p.pnlPct,
+    ]),
+    [
+      ["free", "CLOSED", "total", 5, null],
+      ["realized", "CLOSED", "realized", 20, 40],
+      ["total", "CLOSED", "total", -50, -25],
+      ["unknown", "REDEEMABLE", "realized", null, null],
+    ],
+  );
+});
+
+test("a truncated list without dates reports an unknown period", async (t) => {
+  const page = (dates) => ({
+    data: dates.map((last_event_at, i) => ({
+      title: "m" + i,
+      condition_id: "m" + i,
+      outcome: "Yes",
+      total_pnl: i,
+      last_event_at,
+    })),
+    pagination: { has_more: true },
+  });
+  profileFeed(t, { closed: { CLOSED: page([null, null]) } });
+  const undated = await profileFor("c4");
+  assert.equal(undated.closedEdgeUnknown, true);
+  assert.equal(undated.closedSince, null);
+  assert.equal(undated.closedPositions.length, 2);
+  profileFeed(t, { closed: { CLOSED: page([300, 200]) } });
+  const dated = await profileFor("c5");
+  assert.equal(dated.closedEdgeUnknown, false);
+  assert.equal(dated.closedSince, 200);
+});
+
+test("the closed list limit never prefers large results", async (t) => {
+  profileFeed(t, {
+    closed: {
+      CLOSED: {
+        data: Array.from({ length: 160 }, (_, i) => ({
+          title: "m",
+          condition_id: String(i).padStart(3, "0"),
+          outcome: "Yes",
+          total_pnl: i,
+          last_event_at: i < 100 ? 500 : 400,
+        })),
+      },
+    },
+  });
+  const profile = await profileFor("c6");
+  assert.equal(profile.closedPositions.length, 150);
+  assert.equal(profile.closedPositions.at(-1).conditionId, "149");
+  assert.equal(profile.closedSince, 400);
+  assert.equal(profile.closedTruncated, true);
+});
+
+test("unreadable transfers mark the funding history incomplete", async (t) => {
+  const deposit = (fields) => ({
+    type: "DEPOSIT",
+    usdc_size: 10,
+    timestamp: 100,
+    ...fields,
+  });
+  profileFeed(t, {
+    activity: [
+      deposit({ transaction_hash: "b" }),
+      deposit({ transaction_hash: "a", type: "WITHDRAWAL", usdc_size: 90 }),
+      deposit({ usdc_size: "n/a", size: null }),
+      deposit({ timestamp: null }),
+      deposit({ usdc_size: 0 }),
+      { type: "TRADE", usdc_size: "n/a" },
+    ],
+  });
+  const profile = await profileFor("c7");
+  assert.equal(profile.cashflowSummary.skipped, 2);
+  assert.equal(profile.cashflowSummary.truncated, true);
+  assert.equal(profile.cashflowSummary.houseMoney, false);
+  assert.deepEqual(
+    profile.cashflows.map((e) => e.txHash),
+    ["b", "a"],
+  );
+});
+
+test("a failed mandatory feed cancels the others in every mode", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let cancelled = 0;
+  t.mock.method(globalThis, "fetch", (input, { signal }) => {
+    if (new URL(input).pathname === "/v2/user-stats")
+      return Promise.resolve(new Response(null, { status: 502 }));
+    return new Promise((_, reject) =>
+      signal.addEventListener("abort", () => {
+        cancelled++;
+        reject(signal.reason);
+      }),
+    );
+  });
+  const res = await api(
+    new URL(
+      `https://example.org/api/markets/wallet/0x${"c8".repeat(20)}/profile`,
+    ),
+    {},
+  );
+  assert.equal(res.status, 502);
+  assert.ok(cancelled >= 7);
+});
+
+test("concurrent readers each get their own order book", async (t) => {
+  let books = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (new URL(url).pathname === "/markets")
+      return Response.json([{ ...market, id: "99402" }]);
+    books++;
+    return Response.json({ timestamp: Date.now(), bids: [], asks: [] });
+  });
+  const url = new URL("https://example.org/api/markets/99402/book");
+  await api(url, {}, new AbortController().signal);
+  const before = books;
+  await Promise.all(
+    [1, 2].map(() => api(url, {}, new AbortController().signal)),
+  );
+  assert.equal(books - before, 2);
+});
+
+test("query flags and identifiers match the FastAPI adapter", async () => {
+  const sample = { timestamp: 1, markets: [], histories: { 7: [[1, 0.5]] } };
+  for (const value of ["1", "true", "TRUE"]) {
+    const res = await api(
+      new URL("https://example.org/api/markets/7/history?sample=" + value),
+      sample,
+    );
+    assert.deepEqual(await res.json(), [[1, 0.5]]);
+  }
+  const row = summarize(
+    { ...market, conditionId: 42, events: undefined },
+    { slug: 7 },
+  );
+  assert.equal(row.condition, "42");
+  assert.equal(row.event, "7");
 });

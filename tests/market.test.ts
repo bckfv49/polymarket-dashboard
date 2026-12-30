@@ -22,6 +22,7 @@ import {
   pct,
   percentageParts,
   rank,
+  runningNet,
   simulateExecution,
   spreadCents,
   surgeMovers,
@@ -372,7 +373,7 @@ test("trader analyzer computes edge score, drawdown, win rate, entry DNA and tag
         { avgPrice: 0.2, pnl: 30000, firstEntryAt: 1000, lastEventAt: 11800 },
         { avgPrice: 0.5, pnl: 20000, firstEntryAt: 1000, lastEventAt: 19000 },
         { avgPrice: 0.8, pnl: -10000, firstEntryAt: 1000, lastEventAt: 15400 },
-      ],
+      ].flatMap((position) => Array(10).fill(position)),
     },
     1700000000 + day * 100,
   );
@@ -383,7 +384,7 @@ test("trader analyzer computes edge score, drawdown, win rate, entry DNA and tag
   assert.equal(res.profitFactor, 5);
   assert.equal(res.maxDrawdownUsd, 10000);
   assert.equal(res.profitableDaysPct, 75);
-  assert.ok(res.edgeScore >= 70 && res.edgeScore <= 100);
+  assert.ok(res.edgeScore! >= 70 && res.edgeScore! <= 100);
   assert.ok(res.tags.includes("House money"));
   assert.ok(res.tags.includes("Diamond tier"));
   assert.ok(res.tags.includes("Market maker"));
@@ -823,4 +824,157 @@ test("analyzeTrader sorts out-of-order equity points before computing peak and d
   assert.equal(res.peakEquity, 150);
   assert.equal(res.maxDrawdownUsd, 100);
   assert.equal(res.currentDrawdownUsd, 70);
+});
+
+const quietTrader = {
+  joinDate: null,
+  takerTierName: "",
+  attribution: {
+    economicPnl: 5000,
+    feesPaid: 0,
+    makerRebate: null,
+    walletIncome: null,
+    volumeUsdc: null,
+    tradeCount: null,
+  },
+  balances: null,
+  cashflowSummary: {
+    totalDeposited: 0,
+    totalWithdrawn: 0,
+    netDeposited: 0,
+    houseMoney: false,
+  },
+  equityCurve: [],
+  openPositions: [],
+};
+
+test("edge score needs a minimum record and counts a short one for less", () => {
+  const wins = (n: number) =>
+    analyzeTrader({
+      ...quietTrader,
+      closedPositions: Array.from({ length: n }, () => ({
+        avgPrice: 0.5,
+        pnl: 10,
+      })),
+    });
+  assert.equal(wins(9).edgeScore, null);
+  assert.equal(wins(9).winRatePct, 100);
+  const short = wins(10);
+  const long = wins(150);
+  assert.ok(short.edgeScore! < long.edgeScore!);
+  assert.equal(
+    Math.round(long.edgeParts.reduce((sum, part) => sum + part.points, 0)),
+    long.edgeScore,
+  );
+});
+
+test("closed statistics skip the cut-off second, and an unknown period hides them", () => {
+  const closedPositions = [
+    { avgPrice: 0.5, pnl: 10, lastEventAt: 300 },
+    { avgPrice: 0.5, pnl: 0, lastEventAt: 260 },
+    { avgPrice: 0.5, pnl: null, lastEventAt: 255 },
+    { avgPrice: 0.5, pnl: -10, lastEventAt: 250 },
+    { avgPrice: 0.5, pnl: 10, lastEventAt: 200 },
+  ];
+  const known = analyzeTrader({
+    ...quietTrader,
+    closedPositions,
+    closedSince: 200,
+  });
+  assert.equal(known.winRatePct, 50);
+  assert.equal(known.profitFactor, 1);
+  assert.deepEqual(known.closedSample, {
+    decided: 2,
+    neutral: 1,
+    unscored: 1,
+    excluded: 1,
+    from: 250,
+    to: 300,
+  });
+  const unknown = analyzeTrader({
+    ...quietTrader,
+    closedPositions,
+    closedEdgeUnknown: true,
+  });
+  assert.equal(unknown.winRatePct, null);
+  assert.equal(unknown.profitFactor, null);
+  assert.equal(unknown.payoffRatio, null);
+  assert.equal(unknown.edgeScore, null);
+});
+
+test("the UTC day in progress stays out of the profitable day share", () => {
+  const equityCurve = [
+    { timestamp: day, economicPnl: 1 },
+    { timestamp: day * 2, economicPnl: 2 },
+    { timestamp: day * 3, economicPnl: 3 },
+    { timestamp: day * 4, economicPnl: 2 },
+  ];
+  const share = (points: typeof equityCurve) =>
+    analyzeTrader({ ...quietTrader, equityCurve: points, closedPositions: [] })
+      .profitableDaysPct;
+  assert.equal(share(equityCurve), 75);
+  assert.equal(
+    share([...equityCurve, { timestamp: day * 4 + 60, economicPnl: 9 }]),
+    75,
+  );
+});
+
+test("a missing counter leaves its own deltas unknown and its neighbours intact", () => {
+  const point = (i: number, metrics = {}) => ({
+    timestamp: day * i,
+    economicPnl: i,
+    feesPaid: -i,
+    makerRebate: i,
+    walletIncome: i,
+    volumeUsdc: 100 * i,
+    tradeCount: i,
+    ...metrics,
+  });
+  const stats = buildDailyFeeStats([
+    point(1),
+    point(2, { makerRebate: null, walletIncome: null }),
+    point(3),
+    point(4),
+  ]);
+  assert.deepEqual(
+    stats.days.map((d) => d.makerRebate),
+    [1, null, null, 1],
+  );
+  assert.deepEqual(
+    stats.days.map((d) => d.totalIncentives),
+    [1, null, null, 1],
+  );
+  assert.deepEqual(
+    stats.days.map((d) => d.feesBurned),
+    [1, 1, 1, 1],
+  );
+  assert.deepEqual(
+    stats.days.map((d) => d.volumeUsdc),
+    [100, 100, 100, 100],
+  );
+  assert.equal(stats.burned7d, 4);
+  assert.equal(stats.incentives7d, null);
+  assert.equal(stats.totalIncentives, 4);
+});
+
+test("running net follows the feed order inside one second", () => {
+  const cashflows = [
+    { timestamp: 20, type: "WITHDRAWAL", amount: 30 },
+    { timestamp: 10, type: "WITHDRAWAL", amount: 70 },
+    { timestamp: 10, type: "DEPOSIT", amount: 100 },
+  ];
+  assert.deepEqual(
+    runningNet(cashflows).map(({ net }) => net),
+    [100, 30, 0],
+  );
+});
+
+test("Kelly gives no signal on a crossed quote", () => {
+  for (const fair of [0.1, 0.9]) {
+    const calc = kellyMetrics({ bid: 0.6, ask: 0.55 }, fair, 1000);
+    assert.equal(calc.crossed, true);
+    assert.equal(calc.side, "Unavailable");
+    assert.equal(calc.stakeFull, 0);
+  }
+  assert.equal(kellyMetrics({ bid: 0.55, ask: 0.55 }, 0.9, 1000).side, "Yes");
 });

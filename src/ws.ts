@@ -11,6 +11,8 @@ export interface LiveQuote {
   bids: [number, number][] | null;
   asks: [number, number][] | null;
   updatedAt: number | null;
+  /** Latest exchange timestamp in ms. Survives a disconnect to reject older snapshots. */
+  eventAt: number | null;
 }
 
 const emptyState: LiveQuote = {
@@ -21,6 +23,7 @@ const emptyState: LiveQuote = {
   bids: null,
   asks: null,
   updatedAt: null,
+  eventAt: null,
 };
 
 function quoteNumber(value: unknown): number {
@@ -62,6 +65,7 @@ export function useLiveQuote(
     let idleTimer: number | undefined;
     let retryTimer: number | undefined;
     let flushFrame: number | undefined;
+    let eventAt: number | null = null;
     // Keep all levels so deleting the best quote promotes the next level into the top 20.
     let book: {
       bids: [number, number][];
@@ -86,6 +90,7 @@ export function useLiveQuote(
         bid,
         ask,
         updatedAt: Math.floor(Date.now() / 1000),
+        eventAt,
       }));
     }
 
@@ -105,6 +110,11 @@ export function useLiveQuote(
       }
     }
 
+    function noteEventTime(value: unknown) {
+      const stamp = quoteNumber(value);
+      if (stamp > 0 && stamp < 1e14) eventAt = Math.max(eventAt ?? 0, stamp);
+    }
+
     function applyEvent(msg: Record<string, unknown>) {
       const asset = msg.asset_id ?? msg.assetId;
       if (asset && String(asset) !== tokenId) return;
@@ -117,12 +127,16 @@ export function useLiveQuote(
         const bids = parseLevels(msg.bids, true);
         const asks = parseLevels(msg.asks, false);
         if (!bids || !asks) return;
-        book = {
-          bids,
-          asks,
-          epoch: msg.epoch,
-          seq: typeof msg.seq === "number" ? msg.seq : null,
-        };
+        const seq = typeof msg.seq === "number" ? msg.seq : null;
+        if (
+          book?.seq != null &&
+          seq !== null &&
+          msg.epoch === book.epoch &&
+          seq <= book.seq
+        )
+          return;
+        book = { bids, asks, epoch: msg.epoch, seq };
+        noteEventTime(msg.timestamp);
         cancelPendingPublish();
         publishBook();
         return;
@@ -137,22 +151,30 @@ export function useLiveQuote(
         for (const item of msg.price_changes) {
           if (!item || (item.asset_id && String(item.asset_id) !== tokenId))
             continue;
-          if (typeof item.seq === "number") {
-            if (book.seq !== null) {
-              if (item.epoch === book.epoch && item.seq <= book.seq) continue;
-              if (item.epoch !== book.epoch || item.seq !== book.seq + 1) {
-                disconnect();
-                return;
-              }
+          const numbered = typeof item.seq === "number";
+          if (book.seq !== null) {
+            if (numbered && item.epoch === book.epoch && item.seq <= book.seq)
+              continue;
+            if (
+              !numbered ||
+              item.epoch !== book.epoch ||
+              item.seq !== book.seq + 1
+            ) {
+              disconnect();
+              return;
             }
-            book.epoch = item.epoch;
-            book.seq = item.seq;
           }
           const price = quoteNumber(item.price);
           const size = quoteNumber(item.size);
+          // Leave seq behind on a malformed delta. The next one then forces a resync.
           if (!(price > 0 && price <= 1) || !Number.isFinite(size) || size < 0)
             continue;
           if (item.side !== "BUY" && item.side !== "SELL") continue;
+          if (numbered) {
+            book.epoch = item.epoch;
+            book.seq = item.seq;
+          }
+          noteEventTime(msg.timestamp);
           const bid = item.side === "BUY";
           const levels: [number, number][] = bid ? book.bids : book.asks;
           const at = levels.findIndex(([p]) => (bid ? p <= price : p >= price));
@@ -206,7 +228,7 @@ export function useLiveQuote(
       if (healthySince !== null && Date.now() - healthySince >= 30000)
         retryDelay = 1000;
       teardownSocket();
-      setState(emptyState);
+      setState({ ...emptyState, eventAt });
       if (closed || document.hidden) return;
       retryTimer = window.setTimeout(connect, retryDelay);
       retryDelay = Math.min(30000, retryDelay * 2);
@@ -275,7 +297,7 @@ export function useLiveQuote(
       if (closed) return;
       if (document.hidden) {
         teardownSocket();
-        setState(emptyState);
+        setState({ ...emptyState, eventAt });
       } else if (!ws) {
         retryDelay = 1000;
         connect();
