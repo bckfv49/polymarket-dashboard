@@ -1193,3 +1193,26 @@ def test_query_flags_and_periods_match_the_worker(monkeypatch):
         assert client.get("/api/markets/leaderboard?" + params).status_code == 200
         assert client.get("/api/markets/winners?period=day").status_code == 200
         assert client.get("/api/markets/leaderboard?period=year").status_code == 422
+
+
+def test_condition_lookup_opens_the_matching_contract():
+    condition = "0x" + "aB" * 32
+    requested = []
+
+    def handle(request):
+        requested.append(request.url.params.get("condition_ids"))
+        rows = [
+            {**ROW, "id": "771", "conditionId": "0x" + "cd" * 32},
+            {**ROW, "id": "772", "conditionId": condition.lower()},
+        ]
+        return httpx.Response(200, json=rows)
+
+    with TestClient(app) as client:
+        app.state.feed = Feed(httpx.Client(transport=httpx.MockTransport(handle)))
+        found = client.get("/api/markets/condition/" + condition).json()
+        assert found["id"] == "772"
+        assert found["asOf"] > 0
+        assert client.get("/api/markets/772").json()["id"] == "772"
+        assert requested == [condition.lower()]
+        assert client.get("/api/markets/condition/0x12").status_code == 422
+        assert client.get("/api/markets/condition/0x" + "99" * 32).status_code == 404

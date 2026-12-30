@@ -1264,3 +1264,28 @@ test("query flags and identifiers match the FastAPI adapter", async () => {
   assert.equal(row.condition, "42");
   assert.equal(row.event, "7");
 });
+
+test("a condition ID opens the contract with the same identity", async (t) => {
+  const condition = "0x" + "aB".repeat(32);
+  const requested = [];
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    requested.push(url.searchParams.get("condition_ids"));
+    return Response.json([
+      { ...market, id: "771", conditionId: "0x" + "cd".repeat(32) },
+      { ...market, id: "772", conditionId: condition.toLowerCase() },
+    ]);
+  });
+  const read = (path) => api(new URL("https://example.org/api/markets" + path));
+  const found = await (await read("/condition/" + condition)).json();
+  assert.equal(found.id, "772");
+  assert.ok(found.asOf > 0);
+  await read("/772");
+  assert.deepEqual(requested, [condition.toLowerCase()]);
+  assert.equal((await read("/condition/0x12")).status, 404);
+  assert.equal(
+    (await read("/condition/0x" + "99".repeat(32))).status,
+    404,
+    "an unmatched row must not open another contract",
+  );
+});

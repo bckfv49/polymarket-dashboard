@@ -4,6 +4,7 @@ import {
   Box,
   Download,
   Flame,
+  Layers,
   LayoutGrid,
   Moon,
   Search,
@@ -25,10 +26,7 @@ import {
   type ScreenerPreset,
 } from "./market";
 import { Change, Close, Modal, Thumbnail } from "./ui";
-
-const walletRe = /^0x[0-9a-f]{40}$/i;
-
-type Page = "Markets" | "Flow" | "Traders" | "Landscape" | "Watchlist";
+import { walletRe, type Page } from "./urlState";
 
 interface PaletteProps {
   markets: Market[];
@@ -38,6 +36,7 @@ interface PaletteProps {
   onNavigate: (page: Page) => void;
   onOpenMarket: (m: Market) => void;
   onSelectPreset: (preset: ScreenerPreset) => void;
+  onSearchCatalog: (term: string) => void;
   onToggleTheme: () => void;
   onCycleOdds: () => void;
   onExportCsv?: () => void;
@@ -63,6 +62,7 @@ export function CommandPalette({
   onNavigate,
   onOpenMarket,
   onSelectPreset,
+  onSearchCatalog,
   onToggleTheme,
   onCycleOdds,
   onExportCsv,
@@ -131,7 +131,6 @@ export function CommandPalette({
         },
       }));
     list.push(...matchedMarkets);
-
     const navActions: CommandItem[] = [
       {
         id: "nav:markets",
@@ -222,6 +221,28 @@ export function CommandPalette({
         },
       },
       {
+        id: "preset:tight",
+        group: "Screener presets",
+        label: "Tight spread ≤1¢",
+        icon: <SlidersHorizontal size={16} />,
+        run: () => {
+          onNavigate("Markets");
+          onSelectPreset("tight");
+          close();
+        },
+      },
+      {
+        id: "preset:multi",
+        group: "Screener presets",
+        label: "Multi-outcome events",
+        icon: <Layers size={16} />,
+        run: () => {
+          onNavigate("Markets");
+          onSelectPreset("multi");
+          close();
+        },
+      },
+      {
         id: "action:odds",
         group: "Actions",
         label: "Switch odds format (% / ¢ / Dec / US)",
@@ -265,6 +286,18 @@ export function CommandPalette({
         list.push(action);
       }
     }
+    const searchable = q.length >= 2 && !walletRe.test(q);
+    if (!sample && (searchable || !q))
+      list.push({
+        id: "action:catalog",
+        group: "Markets",
+        label: "Search all Polymarket" + (q ? ` for “${q}”` : ""),
+        icon: <Search size={16} />,
+        run: () => {
+          close();
+          onSearchCatalog(q);
+        },
+      });
     return list;
   }, [
     term,
@@ -279,15 +312,18 @@ export function CommandPalette({
     onOpenMarket,
     onNavigate,
     onSelectPreset,
+    onSearchCatalog,
     onCycleOdds,
     onToggleTheme,
     onExportCsv,
   ]);
 
-  const activeIdx = Math.max(
-    0,
-    items.findIndex((item) => item.id === selectedId),
-  );
+  let activeIdx = items.findIndex((item) => item.id === selectedId);
+  if (activeIdx < 0 && items.length) {
+    // Hold the selection by ID. Late trader matches are inserted above it.
+    activeIdx = 0;
+    setSelectedId(items[0].id);
+  }
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     selected.current?.scrollIntoView({ block: "nearest" });

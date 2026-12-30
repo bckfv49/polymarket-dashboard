@@ -36,13 +36,30 @@ import {
   X,
 } from "lucide-react";
 import { get, marketQuery, MissingMarketError, useWalletProfile } from "./api";
+import { Catalog } from "./Catalog";
 import { CommandPalette } from "./CommandPalette";
 import { FlowView } from "./Flow";
 import { TradersView } from "./Traders";
 import { MarketPanel, Movers } from "./MarketPanel";
 import { Controls, exportMarketsCsv, MarketTable, PresetBar } from "./Table";
-import { Close, liveFeedUrl, Modal, shortcutKey, Thumbnail } from "./ui";
-import { useRecentTraders } from "./recentTraders";
+import { Close, liveFeedUrl, Modal, Segments, shortcutKey } from "./ui";
+import { useRecentTraders, useTrackedWallets } from "./savedWallets";
+import { TrackedWallets } from "./TrackedWallets";
+import {
+  categories,
+  clearView,
+  isScreener,
+  marketIdRe,
+  pageOf,
+  pages,
+  readView,
+  validFilters,
+  walletOf,
+  writeView,
+  type Page,
+  type ViewState,
+  type WatchView,
+} from "./urlState";
 import {
   applyPreset,
   clock,
@@ -50,7 +67,6 @@ import {
   defaults,
   filterMarkets,
   focusMarket,
-  formatOdds,
   median,
   money,
   pct,
@@ -59,6 +75,7 @@ import {
   type Market,
   type OddsFormat,
   type Overview,
+  type Range,
   type ScreenerPreset,
 } from "./market";
 import "@fontsource-variable/geist";
@@ -93,23 +110,8 @@ function useStableArray<T>(items: T[]): T[] {
 
 const sampleMode = new URLSearchParams(location.search).get("sample") === "1";
 const repo = "https://github.com/bckfv49/polymarket-dashboard";
-const pages = ["Markets", "Flow", "Traders", "Landscape", "Watchlist"] as const;
-type Page = (typeof pages)[number];
+const urlParams = () => new URLSearchParams(location.search);
 
-function pageFromUrl(): Page {
-  const tab = new URLSearchParams(location.search).get("tab")?.toLowerCase();
-  return pages.find((name) => name.toLowerCase() === tab) ?? "Markets";
-}
-
-const categories = [
-  "Politics",
-  "Crypto",
-  "Sports",
-  "Tech",
-  "Economy",
-  "Culture",
-  "Other",
-];
 const oddsOrder: OddsFormat[] = ["pct", "cents", "dec", "us"];
 const oddsLabels: Record<OddsFormat, string> = {
   pct: "%",
@@ -274,17 +276,7 @@ function Stats({
 function loadFilters() {
   try {
     const f = JSON.parse(localStorage.getItem("bckfv.filters") ?? "null");
-    if (
-      f &&
-      [f.min, f.max, f.volume, f.days, f.liquidity].every(Number.isFinite) &&
-      f.min >= 0 &&
-      f.min <= f.max &&
-      f.max <= 100 &&
-      f.volume >= 0 &&
-      f.liquidity >= 0 &&
-      f.days >= 0
-    )
-      return f as typeof defaults;
+    if (validFilters(f)) return f;
   } catch {
     /* Storage is optional */
   }
@@ -322,63 +314,16 @@ function savedList(): string[] {
   }
 }
 
-function Catalog({
-  term,
-  oddsFormat,
-  open,
-  close,
-}: {
-  term: string;
-  oddsFormat: OddsFormat;
-  open: (m: Market) => void;
-  close: () => void;
-}) {
-  const { data, isError, refetch } = useQuery({
-    queryKey: ["catalog", term],
-    queryFn: ({ signal }) =>
-      get<Market[]>("/search?q=" + encodeURIComponent(term), signal),
-    staleTime: 120000,
-  });
-  return (
-    <Modal label="Search Polymarket" close={close}>
-      <div className="dialog-heading">
-        <h2>Search Polymarket</h2>
-        <Close close={close} />
-      </div>
-      <p className="query-title">
-        Active contracts for “{term}” · Sorted by 24h volume
-      </p>
-      <div className="picker-list">
-        {data?.map((m) => (
-          <button
-            key={m.id}
-            onClick={() => {
-              client.setQueryData(["market", m.id], m);
-              open(m);
-            }}
-          >
-            <Thumbnail m={m} lazy />
-            <span>{m.question}</span>
-            <b>{formatOdds(m.probability, oddsFormat)}</b>
-          </button>
-        ))}
-        {isError ? (
-          <button onClick={() => refetch()}>Search failed · Retry</button>
-        ) : !data ? (
-          <p>Searching…</p>
-        ) : !data.length ? (
-          <p>No active contracts found</p>
-        ) : null}
-      </div>
-    </Modal>
-  );
-}
-
 type WalletSelection = {
   wallet: string;
   label?: string;
   fromSearch?: boolean;
 };
+
+function walletFromUrl(): WalletSelection | null {
+  const wallet = sampleMode ? "" : walletOf(urlParams());
+  return wallet ? { wallet, label: history.state?.label } : null;
+}
 
 function LazyFallback({ isError, label }: { isError: boolean; label: string }) {
   if (isError)
@@ -417,11 +362,15 @@ function WalletDialog({
   selection,
   remember,
   close,
+  ...links
 }: {
   selection: WalletSelection;
   remember: (wallet: string, name: string) => void;
   close: () => void;
-}) {
+} & Pick<
+  ComponentProps<typeof import("./WalletModal").WalletModal>,
+  "oddsFormat" | "tracked" | "toggleTracked" | "byCondition" | "openMarket"
+>) {
   const profile = useWalletProfile(selection.wallet);
   const view = useQuery({
     queryKey: ["wallet-view"],
@@ -454,6 +403,7 @@ function WalletDialog({
       label={selection.label}
       onViewed={selection.fromSearch ? remember : undefined}
       close={close}
+      {...links}
     />
   );
 }
@@ -465,21 +415,24 @@ function App() {
   const [oddsFormat, setOddsFormat] = useState<OddsFormat>(loadOdds);
   const alerts = useRules();
   const recentTraders = useRecentTraders();
+  const tracked = useTrackedWallets();
+  const [initial] = useState(() => readView(urlParams(), loadFilters()));
   const [watch, setWatch] = useState(savedList);
   const [storageError, setStorageError] = useState(false);
-  const [page, setPage] = useState(pageFromUrl);
+  const [page, setPage] = useState(() => pageOf(urlParams()));
   const isWatch = page === "Watchlist";
-  const [text, setText] = useState("");
-  const [catalog, setCatalog] = useState(false);
+  const [text, setText] = useState(initial.text);
+  const [catalog, setCatalog] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
-  const [walletInspect, setWalletInspect] = useState<WalletSelection | null>(
-    null,
-  );
-  const [category, setCategory] = useState("");
-  const [preset, setPreset] = useState<ScreenerPreset>("");
-  const [filters, setFilters] = useState(() =>
-    isWatch ? unlimited : loadFilters(),
-  );
+  const [walletInspect, setWalletInspect] = useState(walletFromUrl);
+  const [category, setCategory] = useState(initial.category);
+  const [preset, setPreset] = useState<ScreenerPreset>(initial.preset);
+  const [filters, setFilters] = useState(initial.filters);
+  const [order, setOrder] = useState(initial.order);
+  const [watchView, setWatchView] = useState<WatchView>(initial.watchView);
+  const showWallets = isWatch && watchView === "wallets";
+  const [range, setRange] = useState<Range>(initial.range);
+  const [compareId, setCompareId] = useState(initial.compare);
   const screener = useRef<{
     text: string;
     category: string;
@@ -501,8 +454,7 @@ function App() {
     else if (item.left < bounds.left)
       strip.scrollLeft -= bounds.left - item.left;
   }, [page, watch.length]);
-  const isScreenerPage =
-    page === "Markets" || page === "Landscape" || page === "Watchlist";
+  const isScreenerPage = isScreener(page);
 
   const backgroundChecks =
     alerts.notifications === "on" && alerts.rules.some((r) => !r.hit);
@@ -519,19 +471,33 @@ function App() {
   const sample = data?.source === "sample";
   const canSearch = !sample && text.trim().length >= 2;
   const all = useMemo(() => data?.markets ?? [], [data?.markets]);
-  const detailId = /^\d{1,20}$/.test(detail) ? detail : "";
+  const detailId = marketIdRe.test(detail) ? detail : "";
+  const hasPanel = page === "Markets" || page === "Watchlist" || !!detailId;
   const marketIds = useMemo(() => new Set(all.map((m) => m.id)), [all]);
-  const missing = useMemo(
-    () =>
-      [
-        ...new Set([
-          ...(isWatch ? watch : []),
-          ...alerts.rules.filter((r) => !r.hit).map((r) => r.id),
-          detailId,
-        ]),
-      ].filter((id) => id && data && !sample && !marketIds.has(id)),
-    [isWatch, watch, alerts.rules, detailId, data, sample, marketIds],
-  );
+  const settled = !!data || overview.failureCount > 0;
+  const missing = useMemo(() => {
+    const live = !!data && !sample;
+    // A shared link must open even when the overview cannot be loaded.
+    const linked = settled && !sampleMode;
+    return [
+      ...new Set([
+        ...(live && isWatch ? watch : []),
+        ...(live ? alerts.rules.filter((r) => !r.hit).map((r) => r.id) : []),
+        ...(linked ? [detailId, hasPanel ? compareId : ""] : []),
+      ]),
+    ].filter((id) => id && !marketIds.has(id));
+  }, [
+    isWatch,
+    watch,
+    alerts.rules,
+    detailId,
+    compareId,
+    hasPanel,
+    settled,
+    data,
+    sample,
+    marketIds,
+  ]);
   const extra = useQueries({
     queries: missing.map((id) => ({
       ...marketQuery(id),
@@ -594,6 +560,7 @@ function App() {
     (q, i) => isWatch && watchIds.has(missing[i]) && q.isPending,
   );
   const detailQuery = extra[missing.indexOf(detailId)];
+  const compareQuery = extra[missing.indexOf(compareId)];
   const rows = useMemo(() => {
     const base = filterMarkets(
       source,
@@ -613,7 +580,60 @@ function App() {
   const detailFailed =
     detailQuery?.isError && !(detailQuery.error instanceof MissingMarketError);
   const stale = overview.isError || data?.source === "cached";
+  const byCondition = useMemo(
+    () =>
+      new Map(
+        (sample ? extraAvailable : available).flatMap((m) =>
+          m.condition ? [[m.condition.toLowerCase(), m] as const] : [],
+        ),
+      ),
+    [sample, extraAvailable, available],
+  );
+  function isStale(m: Market) {
+    return marketIds.has(m.id)
+      ? stale
+      : !!extra[missing.indexOf(m.id)]?.isError;
+  }
+  function exportRows() {
+    if (!data) return;
+    exportMarketsCsv(rows, data.timestamp, (m) =>
+      sample && marketIds.has(m.id)
+        ? "sample"
+        : isStale(m)
+          ? "stale"
+          : "current",
+    );
+  }
   const emptyList = isWatch && !watch.length;
+
+  const view: ViewState = {
+    text,
+    category,
+    preset,
+    filters,
+    order,
+    watchView,
+    range,
+    compare: compareId,
+  };
+  const viewUrl = new URL(location.href);
+  writeView(viewUrl.searchParams, view, {
+    startup: loadFilters(),
+    chart: hasPanel,
+  });
+  const viewSearch = viewUrl.search;
+  useEffect(() => {
+    if (viewSearch === location.search) return;
+    try {
+      history.replaceState(
+        history.state,
+        "",
+        location.pathname + viewSearch + location.hash,
+      );
+    } catch {
+      // Safari limits how often the address may change. The next edit retries.
+    }
+  }, [viewSearch]);
 
   useEffect(() => {
     function sync(e: StorageEvent) {
@@ -667,10 +687,28 @@ function App() {
   handlers.current = {
     sync() {
       goingBack.current = false;
-      const next = pageFromUrl();
+      const params = urlParams();
+      const next = pageOf(params);
       if (next !== page) selectPage(next);
-      if (location.hash.slice(1) !== detail) setWalletInspect(null);
-      setDetail(location.hash.slice(1));
+      const hash = location.hash.slice(1);
+      setDetail(hash);
+      setWalletInspect((current) => {
+        const linked = walletFromUrl();
+        return current?.wallet === linked?.wallet ? current : linked;
+      });
+      const saved = readView(params, loadFilters());
+      if (isScreener(next)) {
+        setText(saved.text);
+        setCategory(saved.category);
+        setPreset(saved.preset);
+        setFilters(saved.filters);
+      }
+      if (next === "Markets" || next === "Watchlist") setOrder(saved.order);
+      if (next === "Watchlist") setWatchView(saved.watchView);
+      if (next === "Markets" || next === "Watchlist" || marketIdRe.test(hash)) {
+        setRange(saved.range);
+        setCompareId(saved.compare);
+      }
     },
     shortcut(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing) return;
@@ -762,13 +800,14 @@ function App() {
       screener.current = null;
     }
     setWalletInspect(null);
-    setCatalog(false);
+    setCatalog(null);
     setPalette(false);
     setPage(next);
   }
   function navigate(next: Page) {
     if (next !== page || detail) {
       const url = new URL(location.href);
+      clearView(url.searchParams);
       if (next === "Markets") url.searchParams.delete("tab");
       else url.searchParams.set("tab", next.toLowerCase());
       url.hash = "";
@@ -778,13 +817,25 @@ function App() {
     }
     window.scrollTo(0, 0);
   }
+  const focusId = useRef<string>(undefined);
+  focusId.current = hasPanel ? market?.id : undefined;
+  // Every opened dialog is a history entry, so Back closes the top one.
   const openMarket = useCallback((id: string) => {
     const url = new URL(location.href);
-    const hasDetail = /^\d{1,20}$/.test(location.hash.slice(1));
+    const over = url.searchParams.has("wallet");
+    const replace = marketIdRe.test(location.hash.slice(1)) && !over;
+    const compared = url.searchParams.get("compare");
+    // A comparison belongs to the market it was made for.
+    if (compared && (compared === id || (!replace && focusId.current !== id))) {
+      url.searchParams.delete("compare");
+      setCompareId("");
+    }
+    url.searchParams.delete("wallet");
     url.hash = id;
-    if (hasDetail) history.replaceState(history.state, "", url);
-    else history.pushState({ marketDialog: true }, "", url);
+    if (replace) history.replaceState(history.state, "", url);
+    else history.pushState({ dialog: true }, "", url);
     setDetail(id);
+    setWalletInspect(null);
   }, []);
   const open = useCallback(
     (m: Market) => {
@@ -792,22 +843,42 @@ function App() {
     },
     [openMarket],
   );
+  const inspectWallet = useCallback(
+    (wallet: string, label?: string, fromSearch?: boolean) => {
+      const url = new URL(location.href);
+      url.searchParams.set("wallet", wallet.toLowerCase());
+      if (url.href !== location.href)
+        history.pushState({ dialog: true, label }, "", url);
+      setWalletInspect({ wallet: wallet.toLowerCase(), label, fromSearch });
+    },
+    [],
+  );
   const choose = useCallback((m: Market) => {
     setChosen(m.id);
+    setCompareId((current) => (current === m.id ? "" : current));
     if (window.innerWidth <= 940)
       document
         .querySelector(".market-panel")
         ?.scrollIntoView({ block: "start" });
   }, []);
   function close() {
-    if (history.state?.marketDialog && history.length > 1) {
+    if (history.state?.dialog && history.length > 1) {
       // The dialog stays until popstate. A second close must not go back twice.
       if (!goingBack.current) history.back();
       goingBack.current = true;
       return;
     }
-    history.replaceState(null, "", location.pathname + location.search);
-    setDetail("");
+    // A shared link has no entry behind it, so remove only the top dialog.
+    const url = new URL(location.href);
+    if (walletInspect) url.searchParams.delete("wallet");
+    else {
+      url.hash = "";
+      url.searchParams.delete("compare");
+      setDetail("");
+      setCompareId("");
+    }
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+    setWalletInspect(null);
   }
   function cycleOdds() {
     const idx = oddsOrder.indexOf(oddsFormat);
@@ -853,6 +924,22 @@ function App() {
     }
     setLight(next);
   }
+  const panel = (m: Market) => ({
+    alerts,
+    market: m,
+    timestamp: data?.timestamp ?? 0,
+    stale: isStale(m),
+    saved: watchIds.has(m.id),
+    oddsFormat,
+    toggle: () => toggle(m.id),
+    range,
+    setRange,
+    compareId,
+    setCompareId,
+    compared: available.find((item) => item.id === compareId),
+    compareQuery,
+    onInspectWallet: inspectWallet,
+  });
   const themeLabel = light ? "Use dark theme" : "Use light theme";
   const navIcons = [LayoutGrid, Activity, Trophy, Box, Star];
 
@@ -990,7 +1077,19 @@ function App() {
       </header>
       <main className="wrap">
         <h1 className="sr-only">bckfv Terminal · {page}</h1>
-        {!data && isScreenerPage ? (
+        {isWatch &&
+          (watch.length > 0 || tracked.list.length > 0 || showWallets) && (
+            <Segments<WatchView>
+              label="Watchlist section"
+              items={[
+                ["markets", `Markets ${watch.length}`],
+                ["wallets", `Wallets ${tracked.list.length}`],
+              ]}
+              selected={watchView}
+              select={setWatchView}
+            />
+          )}
+        {!data && isScreenerPage && !showWallets ? (
           <div className="empty big" role="status">
             {overview.isPending ? (
               <div className="skeleton-stack pad" aria-busy="true">
@@ -1028,7 +1127,7 @@ function App() {
                 markets.
               </div>
             )}
-            {storageError && (
+            {(storageError || tracked.failed) && (
               <p>
                 Browser storage unavailable. Your watchlist will reset on
                 reload.
@@ -1066,12 +1165,11 @@ function App() {
               {page === "Flow" && (
                 <FlowView
                   sample={sampleMode}
-                  markets={sample ? [] : available}
+                  byCondition={byCondition}
+                  tracked={tracked.ids}
                   oddsFormat={oddsFormat}
                   onOpenMarket={open}
-                  onInspectWallet={(wallet, label) =>
-                    setWalletInspect({ wallet, label })
-                  }
+                  onInspectWallet={inspectWallet}
                 />
               )}
 
@@ -1081,15 +1179,22 @@ function App() {
                   recent={recentTraders.recent}
                   clearRecent={recentTraders.clear}
                   onSearchResult={(wallet, label) =>
-                    setWalletInspect({ wallet, label, fromSearch: true })
+                    inspectWallet(wallet, label, true)
                   }
-                  onInspectWallet={(wallet, label) =>
-                    setWalletInspect({ wallet, label })
-                  }
+                  onInspectWallet={inspectWallet}
                 />
               )}
 
-              {data && isScreenerPage && (
+              {showWallets && (
+                <TrackedWallets
+                  wallets={tracked.list}
+                  sample={sampleMode}
+                  inspect={inspectWallet}
+                  remove={tracked.toggle}
+                />
+              )}
+
+              {data && isScreenerPage && !showWallets && (
                 <>
                   {!emptyList && (
                     <Stats
@@ -1110,20 +1215,12 @@ function App() {
                     ) : (
                       <div className="split">
                         <MarketPanel
-                          alerts={alerts}
-                          market={market}
-                          timestamp={data.timestamp}
+                          {...panel(market)}
                           rows={rows}
-                          sample={sample}
-                          paused={Boolean(detailId || walletInspect)}
-                          saved={watchIds.has(market.id)}
-                          oddsFormat={oddsFormat}
-                          toggle={() => toggle(market.id)}
+                          sample={sample && marketIds.has(market.id)}
+                          paused={!!(detailId || walletInspect)}
                           choose={choose}
                           open={() => open(market)}
-                          onInspectWallet={(wallet, label) =>
-                            setWalletInspect({ wallet, label })
-                          }
                         />
                         <Movers
                           rows={rows}
@@ -1149,7 +1246,7 @@ function App() {
                                 !e.nativeEvent.isComposing
                               ) {
                                 e.preventDefault();
-                                setCatalog(true);
+                                setCatalog(text.trim());
                               }
                             }}
                             value={text}
@@ -1161,7 +1258,7 @@ function App() {
                               className="catalog"
                               title="Search all of Polymarket (Enter)"
                               aria-label="Search all of Polymarket"
-                              onClick={() => setCatalog(true)}
+                              onClick={() => setCatalog(text.trim())}
                             >
                               <CornerDownLeft />
                             </button>
@@ -1190,8 +1287,7 @@ function App() {
                           select={setCategory}
                           filters={filters}
                           apply={setFilters}
-                          rows={rows}
-                          timestamp={data.timestamp}
+                          onExport={rows.length ? exportRows : undefined}
                         />
                       </div>
                       <PresetBar preset={preset} select={setPreset} />
@@ -1211,6 +1307,8 @@ function App() {
                       sample={sample}
                       watchIds={watchIds}
                       oddsFormat={oddsFormat}
+                      order={order}
+                      setOrder={setOrder}
                       toggle={toggle}
                       open={open}
                     />
@@ -1242,7 +1340,7 @@ function App() {
                           {canSearch && (
                             <button
                               className="control primary"
-                              onClick={() => setCatalog(true)}
+                              onClick={() => setCatalog(text.trim())}
                             >
                               Search all of Polymarket
                             </button>
@@ -1258,100 +1356,6 @@ function App() {
               )}
             </div>
 
-            {catalog && (
-              <Catalog
-                term={text.trim()}
-                oddsFormat={oddsFormat}
-                close={() => setCatalog(false)}
-                open={(m) => {
-                  setCatalog(false);
-                  setText("");
-                  open(m);
-                }}
-              />
-            )}
-
-            {palette && data && (
-              <CommandPalette
-                markets={available}
-                oddsFormat={oddsFormat}
-                light={light}
-                sample={sample}
-                onNavigate={navigate}
-                onOpenMarket={open}
-                onSelectPreset={setPreset}
-                onToggleTheme={() => toggleTheme()}
-                onCycleOdds={cycleOdds}
-                onExportCsv={
-                  rows.length
-                    ? () => exportMarketsCsv(rows, data.timestamp)
-                    : undefined
-                }
-                onInspectWallet={(wallet, label) =>
-                  setWalletInspect({ wallet, label })
-                }
-                close={() => setPalette(false)}
-              />
-            )}
-
-            {walletInspect && (
-              <WalletDialog
-                key={walletInspect.wallet}
-                selection={walletInspect}
-                remember={recentTraders.remember}
-                close={() => setWalletInspect(null)}
-              />
-            )}
-
-            {detailId && (
-              <Modal wide label="Market details" close={close}>
-                {active ? (
-                  <MarketPanel
-                    alerts={alerts}
-                    key={active.id}
-                    market={active}
-                    timestamp={data?.timestamp ?? 0}
-                    rows={available}
-                    sample={sample}
-                    paused={Boolean(walletInspect)}
-                    saved={watchIds.has(active.id)}
-                    oddsFormat={oddsFormat}
-                    toggle={() => toggle(active.id)}
-                    choose={open}
-                    close={close}
-                    onInspectWallet={(wallet, label) =>
-                      setWalletInspect({ wallet, label })
-                    }
-                  />
-                ) : (
-                  <div className="dialog-heading">
-                    <h2>
-                      {detailQuery?.isPending || (!data && overview.isPending)
-                        ? "Loading market…"
-                        : detailFailed || !data
-                          ? "Unable to load market"
-                          : "Market closed or unavailable"}
-                    </h2>
-                    {(detailFailed || (!data && overview.isError)) && (
-                      <button
-                        className="control"
-                        disabled={
-                          detailQuery?.isFetching || overview.isFetching
-                        }
-                        onClick={() =>
-                          detailQuery
-                            ? detailQuery.refetch()
-                            : overview.refetch()
-                        }
-                      >
-                        Retry market
-                      </button>
-                    )}
-                    <Close close={close} />
-                  </div>
-                )}
-              </Modal>
-            )}
             <footer>
               <span>
                 Built by{" "}
@@ -1367,7 +1371,7 @@ function App() {
                 Unofficial project. Not financial advice.
               </span>
               <span>
-                {isScreenerPage
+                {isScreenerPage && !showWallets
                   ? `${rows.length} of ${source.length} markets · `
                   : ""}
                 All times UTC · <kbd>⌘K</kbd> commands
@@ -1376,6 +1380,86 @@ function App() {
           </>
         )}
       </main>
+      {catalog !== null && (
+        <Catalog
+          initial={catalog}
+          oddsFormat={oddsFormat}
+          close={() => setCatalog(null)}
+          open={(m) => {
+            setCatalog(null);
+            open(m);
+          }}
+        />
+      )}
+
+      {palette && data && (
+        <CommandPalette
+          markets={available}
+          oddsFormat={oddsFormat}
+          light={light}
+          sample={sample}
+          onNavigate={navigate}
+          onOpenMarket={open}
+          onSelectPreset={setPreset}
+          onSearchCatalog={setCatalog}
+          onToggleTheme={() => toggleTheme()}
+          onCycleOdds={cycleOdds}
+          onExportCsv={rows.length ? exportRows : undefined}
+          onInspectWallet={inspectWallet}
+          close={() => setPalette(false)}
+        />
+      )}
+
+      {detailId && (
+        <Modal wide label="Market details" close={close}>
+          {active ? (
+            <MarketPanel
+              key={active.id}
+              {...panel(active)}
+              rows={available}
+              sample={sample && marketIds.has(active.id)}
+              paused={!!walletInspect}
+              choose={open}
+              close={close}
+            />
+          ) : (
+            <div className="dialog-heading">
+              <h2>
+                {detailQuery?.isPending || !settled
+                  ? "Loading market…"
+                  : detailFailed || !data
+                    ? "Unable to load market"
+                    : "Market closed or unavailable"}
+              </h2>
+              {(detailFailed || (!data && !detailQuery)) && settled && (
+                <button
+                  className="control"
+                  disabled={(detailQuery ?? overview).isFetching}
+                  onClick={() => (detailQuery ?? overview).refetch()}
+                >
+                  Retry market
+                </button>
+              )}
+              <Close close={close} />
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* A profile always opens above the market it was reached from. */}
+      {walletInspect && (
+        <WalletDialog
+          key={walletInspect.wallet}
+          selection={walletInspect}
+          remember={recentTraders.remember}
+          oddsFormat={oddsFormat}
+          tracked={tracked.ids.has(walletInspect.wallet)}
+          toggleTracked={tracked.toggle}
+          byCondition={byCondition}
+          openMarket={open}
+          close={close}
+        />
+      )}
     </>
   );
 }

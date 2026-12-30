@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Star,
   Wallet,
 } from "lucide-react";
 import {
@@ -27,10 +28,14 @@ import {
   day,
   dollars,
   download,
+  formatOdds,
   money,
   pct,
   shortWallet,
+  type Market,
+  type OddsFormat,
 } from "./market";
+import { MarketLink, type OpenMarket } from "./MarketLink";
 import {
   analyzeTrader,
   buildDailyFeeStats,
@@ -1750,13 +1755,22 @@ function DepositsTab({
   );
 }
 
+type MarketAccess = {
+  oddsFormat: OddsFormat;
+  byCondition: ReadonlyMap<string, Market>;
+  openMarket: OpenMarket;
+};
+
 function PositionsTable({
   rows,
   closed = false,
+  oddsFormat,
+  byCondition,
+  openMarket,
 }: {
   rows: WalletPosition[];
   closed?: boolean;
-}) {
+} & MarketAccess) {
   if (!rows.length) {
     return (
       <div className="empty">
@@ -1798,20 +1812,18 @@ function PositionsTable({
             return (
               <tr key={pos.conditionId + ":" + pos.outcome + ":" + idx}>
                 <td className="cell-title">
-                  {pos.eventSlug ? (
-                    <a
-                      href={
-                        "https://polymarket.com/event/" +
-                        encodeURIComponent(pos.eventSlug)
-                      }
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {pos.title}
-                    </a>
-                  ) : (
-                    pos.title
-                  )}
+                  <MarketLink
+                    condition={
+                      // A redeemable position belongs to a resolved market.
+                      pos.status === "REDEEMABLE" ? "" : pos.conditionId
+                    }
+                    event={pos.eventSlug}
+                    title={pos.title}
+                    local={byCondition.get(pos.conditionId.toLowerCase())}
+                    open={openMarket}
+                  >
+                    {pos.title}
+                  </MarketLink>
                   {pos.status === "REDEEMABLE" && (
                     <small
                       className="position-status"
@@ -1836,9 +1848,11 @@ function PositionsTable({
                     maximumFractionDigits: 1,
                   })}
                 </td>
-                <td className="mono">{pct(pos.avgPrice, 1)}</td>
+                <td className="mono">{formatOdds(pos.avgPrice, oddsFormat)}</td>
                 <td className="mono">
-                  {closed ? formatHoldTime(holdH) : pct(pos.currentPrice, 1)}
+                  {closed
+                    ? formatHoldTime(holdH)
+                    : formatOdds(pos.currentPrice, oddsFormat)}
                 </td>
                 {!closed && (
                   <td className="mono" title={dollars(pos.value)}>
@@ -1980,25 +1994,37 @@ function DataCoverage({
   );
 }
 
+type WalletTab = "overview" | "fees" | "deposits" | "positions" | "closed";
+
 export function WalletModal({
   wallet,
   profile,
   label,
   onViewed,
+  tracked,
+  toggleTracked,
   close,
+  ...access
 }: {
   wallet: string;
   profile: ReturnType<typeof useWalletProfile>;
   label?: string;
   onViewed?: (wallet: string, name: string) => void;
+  tracked: boolean;
+  toggleTracked: (wallet: string, name: string) => void;
   close: () => void;
-}) {
+} & MarketAccess) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
-  const [tab, setTab] = useState<
-    "overview" | "fees" | "deposits" | "positions" | "closed"
-  >("overview");
+  // The history entry remembers the tab, so Back from a market returns to it.
+  const [tab, setTab] = useState<WalletTab>(
+    () => history.state?.walletTab ?? "overview",
+  );
+  function selectTab(next: WalletTab) {
+    setTab(next);
+    history.replaceState({ ...history.state, walletTab: next }, "");
+  }
   const result = profile.data;
   const data =
     result?.wallet?.toLowerCase() === wallet.toLowerCase() &&
@@ -2154,6 +2180,15 @@ export function WalletModal({
               )}
             </div>
           </div>
+          <button
+            className={"icon star " + (tracked ? "saved" : "")}
+            aria-label={(tracked ? "Stop tracking " : "Track ") + displayName}
+            aria-pressed={tracked}
+            title={tracked ? "Stop tracking" : "Track wallet"}
+            onClick={() => toggleTracked(wallet, displayName)}
+          >
+            <Star fill={tracked ? "currentColor" : "none"} />
+          </button>
           <Close close={close} />
         </div>
 
@@ -2333,7 +2368,7 @@ export function WalletModal({
                 <button
                   key={id}
                   aria-pressed={tab === id}
-                  onClick={() => setTab(id)}
+                  onClick={() => selectTab(id)}
                 >
                   {text}
                 </button>
@@ -2514,7 +2549,7 @@ export function WalletModal({
                         Showing the first {openPositions.length} open positions.
                       </p>
                     )}
-                    <PositionsTable rows={openPositions} />
+                    <PositionsTable rows={openPositions} {...access} />
                   </>
                 ))}
               {tab === "closed" &&
@@ -2529,7 +2564,7 @@ export function WalletModal({
                           : `Win rate and profit factor use ${analytics.closedSample.decided} decided positions from this list.`}
                       </p>
                     )}
-                    <PositionsTable rows={closedPositions} closed />
+                    <PositionsTable rows={closedPositions} closed {...access} />
                   </>
                 ))}
             </div>
@@ -2577,7 +2612,7 @@ export function WalletModal({
                 </dd>
               </div>
             </dl>
-            <PositionsTable rows={openPositions} />
+            <PositionsTable rows={openPositions} {...access} />
           </>
         ) : (
           <div className="empty">

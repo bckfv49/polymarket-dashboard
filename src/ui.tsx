@@ -49,7 +49,13 @@ export function shortcutKey(e: KeyboardEvent) {
   return e.key;
 }
 
-export function Thumbnail({ m, lazy = false }: { m: Market; lazy?: boolean }) {
+export function Thumbnail({
+  m,
+  lazy = false,
+}: {
+  m: Pick<Market, "image">;
+  lazy?: boolean;
+}) {
   const [failed, setFailed] = useState("");
   return m.image && failed !== m.image ? (
     <img

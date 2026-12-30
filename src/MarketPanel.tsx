@@ -1,6 +1,10 @@
 import { AlarmButton, type useRules } from "./alerts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import {
   ChevronDown,
   CirclePlus,
@@ -16,12 +20,18 @@ import {
 import { Chart } from "./Chart";
 import { Change, Close, Picker, Segments, StarButton, Thumbnail } from "./ui";
 import {
+  clock,
   date,
+  delta,
+  endStatus,
   eventClusters,
   formatOdds,
+  hasEnded,
+  latestPair,
   money,
   movers,
   pct,
+  seriesOverlap,
   surgeMovers,
   velocity,
   windowPoints,
@@ -30,7 +40,8 @@ import {
   type Point,
   type Range,
 } from "./market";
-import { useHistory } from "./api";
+import { MissingMarketError, useHistory } from "./api";
+import { QuoteAge, type QuoteInfo } from "./quote";
 import { useLiveQuote, type LiveQuote } from "./ws";
 
 const loadDetails = () => import("./Details");
@@ -166,9 +177,18 @@ type PanelProps = {
   rows: Market[];
   /** When the overview was read. Markets loaded separately carry their own time. */
   timestamp: number;
+  /** The feed behind this market failed to refresh. */
+  stale: boolean;
   sample: boolean;
   paused?: boolean;
   saved: boolean;
+  range: Range;
+  setRange: (range: Range) => void;
+  compareId: string;
+  setCompareId: (id: string) => void;
+  compared?: Market;
+  /** Set while the compared market has to be loaded separately. */
+  compareQuery?: UseQueryResult<Market>;
   oddsFormat?: OddsFormat;
   toggle: () => void;
   choose: (m: Market) => void;
@@ -182,9 +202,16 @@ export function MarketPanel({
   market: m,
   rows,
   timestamp,
+  stale,
   sample,
   paused = false,
   saved,
+  range,
+  setRange,
+  compareId,
+  setCompareId,
+  compared,
+  compareQuery,
   oddsFormat = "pct",
   toggle,
   choose,
@@ -193,10 +220,9 @@ export function MarketPanel({
   onInspectWallet,
 }: PanelProps) {
   const queryClient = useQueryClient();
-  const [range, setRange] = useState<Range>(7);
   const [picker, setPicker] = useState<"main" | "compare">();
-  const [compareId, setCompareId] = useState("");
-  const other = rows.find((item) => item.id === compareId && item.id !== m.id);
+  const comparing = !!compareId && compareId !== m.id;
+  const other = comparing ? compared : undefined;
   const history = useHistory(m, sample, range === 1, !paused);
   const secondary = useHistory(other, sample, range === 1, !paused);
   const live = useLiveQuote(m.token, !sample && !paused);
@@ -217,10 +243,6 @@ export function MarketPanel({
     });
   }
 
-  useEffect(() => {
-    if (compareId && !other) setCompareId("");
-  }, [compareId, other]);
-
   // Related contracts reuse the open dialog, including its previous scroll position.
   useLayoutEffect(() => {
     const dialog = title.current?.closest("dialog");
@@ -234,6 +256,15 @@ export function MarketPanel({
     if (!secondary.data || historyEnd === undefined) return [];
     return windowPoints(secondary.data, range, historyEnd);
   }, [secondary.data, range, historyEnd]);
+
+  const pair = useMemo(() => {
+    if (!history.data || historyEnd === undefined) return null;
+    const main = windowPoints(history.data, range, historyEnd);
+    const shared = seriesOverlap(main, comparison);
+    if (!shared) return null;
+    const latest = latestPair(main, comparison, shared.tolerance);
+    return { ...shared, latest };
+  }, [history.data, comparison, range, historyEnd]);
 
   const liveMid =
     live.bid !== null &&
@@ -262,6 +293,21 @@ export function MarketPanel({
   useEffect(() => {
     if (quote.live) check([quote]);
   }, [quote, check]);
+  const quoteInfo = useMemo<QuoteInfo>(
+    () => ({
+      origin:
+        liveMid !== null
+          ? "midpoint"
+          : quoteLive
+            ? "trade"
+            : sample
+              ? "sample"
+              : "snapshot",
+      at: quoteAt,
+      stale,
+    }),
+    [liveMid === null, quoteLive, sample, quoteAt, stale],
+  );
   const priceText = formatOdds(displayProb, oddsFormat);
   const flash = usePriceFlash(
     m.id,
@@ -269,6 +315,8 @@ export function MarketPanel({
     priceText,
   );
   const vel = velocity(m);
+  // Recorded samples keep the clock of the day they were taken.
+  const now = sample ? timestamp : Date.now() / 1000;
 
   const pickerRows = useMemo(() => {
     const candidates = rows.filter((item) => item.id !== m.id);
@@ -304,7 +352,13 @@ export function MarketPanel({
           <div className="meta">
             <span>{m.category}</span>
             <span>{money(m.volume)} volume</span>
-            {m.end && <span>Ends {date(m.end, true)}</span>}
+            {m.end !== null && (
+              <span>
+                {hasEnded(m.end, now)
+                  ? endStatus(m.end, now)
+                  : "Ends " + date(m.end, true)}
+              </span>
+            )}
             {live.connected && (
               <span className="ws-pill" title="Streaming live CLOB ticks">
                 <Radio size={11} /> WS
@@ -356,6 +410,7 @@ export function MarketPanel({
               <Flame size={12} /> {vel.toFixed(1)}×
             </span>
           )}
+          <QuoteAge quote={quoteInfo} />
         </div>
         <div className="chart-options">
           {rows.some((r) => r.id !== m.id) && (
@@ -381,6 +436,34 @@ export function MarketPanel({
           />
         </div>
       </div>
+      {comparing && !other && (
+        <div className="comparison" role="status">
+          <span>
+            {compareQuery?.isPending
+              ? "Loading comparison…"
+              : !compareQuery ||
+                  compareQuery.error instanceof MissingMarketError
+                ? "The compared market is closed or unavailable"
+                : "Could not load the compared market"}
+          </span>
+          {compareQuery?.isError &&
+            !(compareQuery.error instanceof MissingMarketError) && (
+              <button
+                disabled={compareQuery.isFetching}
+                onClick={() => void compareQuery.refetch()}
+              >
+                Retry comparison
+              </button>
+            )}
+          <button
+            className="icon"
+            aria-label="Remove comparison"
+            onClick={() => setCompareId("")}
+          >
+            <X />
+          </button>
+        </div>
+      )}
       {other && (
         <div className="comparison">
           <span title={m.question}>
@@ -403,12 +486,14 @@ export function MarketPanel({
                   ? "No history"
                   : !comparison.length
                     ? "No overlap"
-                    : comparison.length < 2
-                      ? "One point"
-                      : formatOdds(
-                          comparison[comparison.length - 1][1],
-                          oddsFormat,
-                        )}
+                    : !pair
+                      ? "No overlap"
+                      : comparison.length < 2
+                        ? "One point"
+                        : formatOdds(
+                            comparison[comparison.length - 1][1],
+                            oddsFormat,
+                          )}
             </b>
           )}
           <button
@@ -419,6 +504,22 @@ export function MarketPanel({
             <X />
           </button>
         </div>
+      )}
+      {other && pair && !secondary.isError && (
+        <p className="comparison-note">
+          {pair.latest ? (
+            <>
+              Difference <b>{delta(pair.latest[0][1] - pair.latest[1][1])}</b>{" "}
+              on {date(pair.latest[0][0])} at{" "}
+              {clock(pair.latest[0][0]).slice(0, 5)}
+              {pair.latest[0][0] !== pair.latest[1][0] &&
+                ` · second price from ${date(pair.latest[1][0])}, ${clock(pair.latest[1][0]).slice(0, 5)}`}
+            </>
+          ) : (
+            "No prices close enough in time to compare"
+          )}
+          {" · "}shared period {date(pair.from)} to {date(pair.to)}
+        </p>
       )}
       {history.isError && !!history.data?.length && (
         <p role="status">
@@ -433,10 +534,11 @@ export function MarketPanel({
           key={[m.id, range, compareId].join(":")}
           series={history.data}
           comparison={
-            comparison.length >= 2 && !secondary.isError
+            pair && comparison.length >= 2 && !secondary.isError
               ? comparison
               : undefined
           }
+          tolerance={pair?.tolerance}
           range={range}
           oddsFormat={oddsFormat}
         />
@@ -475,6 +577,7 @@ export function MarketPanel({
             range={range}
             oddsFormat={oddsFormat}
             live={live}
+            quote={quoteInfo}
             onInspectWallet={onInspectWallet}
             related={rows.filter(
               (row) => row.id !== m.id && m.event && row.event === m.event,

@@ -20,6 +20,7 @@ import {
 } from "./market";
 import { chartPointer, useChartWidth } from "./chartPointer";
 import { Change, Segments } from "./ui";
+import { QuoteAge, type QuoteInfo } from "./quote";
 import type { LiveQuote } from "./ws";
 
 type Book = {
@@ -827,10 +828,12 @@ function Holders({
 function Calculator({
   market,
   live,
+  quote,
   oddsFormat,
 }: {
   market: Market;
   live?: LiveQuote;
+  quote: QuoteInfo;
   oddsFormat: OddsFormat;
 }) {
   const [estimate, setEstimate] = useState<number>();
@@ -870,6 +873,10 @@ function Calculator({
           <span>Market: {pct(market.probability, 1)}</span>
           <span>Decimal: {formatOdds(market.probability, "dec")}</span>
           <span>US: {formatOdds(market.probability, "us")}</span>
+          <QuoteAge
+            quote={quote}
+            warning="This price may be out of date, so treat the signal with care"
+          />
         </div>
       </label>
       <label className="calc-bank">
@@ -1072,6 +1079,7 @@ export function Details({
   paused = false,
   oddsFormat = "pct",
   live,
+  quote,
   onInspectWallet,
 }: {
   market: Market;
@@ -1083,6 +1091,7 @@ export function Details({
   paused?: boolean;
   oddsFormat?: OddsFormat;
   live?: LiveQuote;
+  quote: QuoteInfo;
   onInspectWallet?: (wallet: string, label?: string) => void;
 }) {
   const rows = useMemo(
@@ -1192,6 +1201,7 @@ export function Details({
             key={m.id}
             market={m}
             live={live}
+            quote={quote}
             oddsFormat={oddsFormat}
           />
         )}

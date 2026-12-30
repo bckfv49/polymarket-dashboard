@@ -20,9 +20,8 @@ import {
 } from "./api";
 import { date, dollars, money, shortWallet } from "./market";
 import { liveFeedUrl, Segments } from "./ui";
-import type { RecentTrader } from "./recentTraders";
-
-const walletRe = /^0x[0-9a-f]{40}$/i;
+import type { SavedWallet } from "./savedWallets";
+import { walletRe } from "./urlState";
 
 const categoryOptions: [LeaderboardCategory, string][] = [
   ["OVERALL", "All"],
@@ -37,7 +36,7 @@ const categoryOptions: [LeaderboardCategory, string][] = [
 ];
 
 type TraderSearchProps = {
-  recent: RecentTrader[];
+  recent: SavedWallet[];
   clearRecent: () => void;
   onSearchResult: (wallet: string, label?: string) => void;
 };

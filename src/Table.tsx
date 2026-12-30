@@ -10,13 +10,15 @@ import {
 } from "lucide-react";
 import {
   date,
-  day,
   dollars,
   download,
+  endStatus,
   formatOdds,
+  hasEnded,
   money,
   pct,
   rank,
+  relativeTime,
   spreadCents,
   unlimited,
   velocity,
@@ -28,6 +30,7 @@ import {
 } from "./market";
 import { Change, Close, Modal, shortcutKey, StarButton, Thumbnail } from "./ui";
 import { Spark } from "./Chart";
+import { naturalDesc, pageSizes, type TableOrder } from "./urlState";
 
 const presetDefs: [ScreenerPreset, string][] = [
   ["", "All"],
@@ -200,7 +203,13 @@ function FilterForm({
   );
 }
 
-export function exportMarketsCsv(rows: Market[], timestamp: number) {
+export type QuoteStatus = "current" | "stale" | "sample";
+
+export function exportMarketsCsv(
+  rows: Market[],
+  timestamp: number,
+  status: (m: Market) => QuoteStatus,
+) {
   download("polymarket-" + timestamp, [
     [
       "id",
@@ -218,6 +227,7 @@ export function exportMarketsCsv(rows: Market[], timestamp: number) {
       "Liquidity USD",
       "End UTC",
       "As of UTC",
+      "Quote status",
     ],
     ...rows.map((m) => [
       m.id,
@@ -234,7 +244,8 @@ export function exportMarketsCsv(rows: Market[], timestamp: number) {
       velocity(m),
       m.liquidity,
       m.end ? new Date(m.end * 1000).toISOString() : null,
-      new Date(timestamp * 1000).toISOString(),
+      new Date((m.asOf ?? timestamp) * 1000).toISOString(),
+      status(m),
     ]),
   ]);
 }
@@ -245,16 +256,14 @@ export function Controls({
   select,
   filters,
   apply,
-  rows,
-  timestamp,
+  onExport,
 }: {
   category: string;
   categories: string[];
   select: (c: string) => void;
   filters: Filters;
   apply: (f: Filters) => void;
-  rows: Market[];
-  timestamp: number;
+  onExport?: () => void;
 }) {
   const [show, set] = useState(false);
   const count =
@@ -284,8 +293,8 @@ export function Controls({
           className="control export"
           aria-label="Export CSV"
           title="Export filtered markets as CSV"
-          onClick={() => exportMarketsCsv(rows, timestamp)}
-          disabled={!rows.length}
+          onClick={onExport}
+          disabled={!onExport}
         >
           <Download />
           <span>Export</span>
@@ -327,6 +336,8 @@ interface TableProps {
   sample: boolean;
   watchIds: ReadonlySet<string>;
   oddsFormat?: OddsFormat;
+  order: TableOrder;
+  setOrder: (order: TableOrder) => void;
   toggle: (id: string) => void;
   open: (m: Market) => void;
   timestamp: number;
@@ -338,19 +349,19 @@ export const MarketTable = memo(function MarketTable({
   sample,
   watchIds,
   oddsFormat = "pct",
+  order,
+  setOrder,
   toggle,
   open,
   timestamp,
 }: TableProps) {
-  const [sort, setSort] = useState<Sort>("volume24h");
-  const [desc, setDesc] = useState(true);
+  const { sort, desc, size } = order;
   const [paging, setPaging] = useState({ scope, page: 0 });
   const body = useRef<HTMLTableSectionElement>(null);
   const page = paging.scope === scope ? paging.page : 0;
   function setPage(value: number) {
     setPaging({ scope, page: value });
   }
-  const [size, setSize] = useState(15);
 
   const sorted = useMemo(() => rank(rows, sort, desc), [rows, sort, desc]);
   const index = Math.min(
@@ -400,12 +411,11 @@ export const MarketTable = memo(function MarketTable({
       >
         <button
           onClick={() => {
-            setSort(key);
-            setDesc(
-              key === sort
-                ? !desc
-                : key !== "question" && key !== "end" && key !== "spread",
-            );
+            setOrder({
+              ...order,
+              sort: key,
+              desc: key === sort ? !desc : naturalDesc(key),
+            });
             setPage(0);
           }}
         >
@@ -494,15 +504,10 @@ export const MarketTable = memo(function MarketTable({
                 <td className="liquid" title={dollars(m.liquidity)}>
                   {money(m.liquidity)}
                 </td>
-                <td
-                  className="ends"
-                  title={
-                    m.end
-                      ? Math.ceil((m.end - timestamp) / day) + " days to close"
-                      : ""
-                  }
-                >
-                  {date(m.end, true)}
+                <td className="ends" title={endStatus(m.end, timestamp)}>
+                  {hasEnded(m.end, timestamp)
+                    ? `Ended ${relativeTime(m.end!, timestamp)} ago`
+                    : date(m.end, true)}
                 </td>
               </tr>
             );
@@ -523,10 +528,10 @@ export const MarketTable = memo(function MarketTable({
             value={size}
             onChange={(e) => {
               setPage(0);
-              setSize(Number(e.target.value));
+              setOrder({ ...order, size: Number(e.target.value) });
             }}
           >
-            {[10, 15, 20, 30].map((n) => (
+            {pageSizes.map((n) => (
               <option key={n}>{n}</option>
             ))}
           </select>

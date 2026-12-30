@@ -80,6 +80,7 @@ app.add_middleware(ResponseHeaders)
 
 MarketID = Annotated[str, Param(pattern=r"^[0-9]{1,20}$")]
 WalletAddress = Annotated[str, Param(pattern=r"^0x[0-9a-fA-F]{40}$")]
+ConditionID = Annotated[str, Param(pattern=r"^0x[0-9a-fA-F]{64}$")]
 Upper = BeforeValidator(str.upper)
 Period = Annotated[str, Upper, Query(pattern=r"^(DAY|WEEK|MONTH|ALL)$")]
 Category = Annotated[
@@ -163,15 +164,24 @@ def wallet_positions(address: WalletAddress):
     return read("wallet", address.lower(), api.fetch_wallet_positions)
 
 
-@app.get("/api/markets/{market_id}")
-def find(market_id: MarketID):
+def found(load, key):
     try:
-        row = app.state.feed.market(market_id)
+        row = load(key)
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(502, "Could not load market") from exc
     if row is None:
         raise HTTPException(404, "Market closed or unavailable")
     return row
+
+
+@app.get("/api/markets/condition/{condition}")
+def find_condition(condition: ConditionID):
+    return found(app.state.feed.condition, condition)
+
+
+@app.get("/api/markets/{market_id}")
+def find(market_id: MarketID):
+    return found(app.state.feed.market, market_id)
 
 
 @app.get("/api/markets/{market_id}/history")

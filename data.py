@@ -25,6 +25,7 @@ class Feed:
             "search": TTLCache(32, ttl=120),
             "profiles": TTLCache(64, ttl=60),
             "market": TTLCache(256, ttl=120),
+            "condition": TTLCache(128, ttl=120),
             "intraday": TTLCache(128, ttl=60),
             "history": TTLCache(512, ttl=300),
             "trades": TTLCache(64, ttl=15),
@@ -100,15 +101,27 @@ class Feed:
             with self.lock:
                 del self.pending[request]
 
+    def remember(self, rows):
+        with self.lock:
+            for row in rows:
+                self.caches["market"].setdefault(row["id"], row)
+
     def search(self, query):
         def fetch(client, _key):
             rows = api.search_markets(client, query)
-            with self.lock:
-                for row in rows:
-                    self.caches["market"].setdefault(row["id"], row)
+            self.remember(rows)
             return rows
 
         return self.cached("search", query.lower(), fetch)
+
+    def condition(self, condition):
+        def fetch(client, key):
+            row = api.fetch_market_by_condition(client, key)
+            if row:
+                self.remember([row])
+            return row
+
+        return self.cached("condition", condition.lower(), fetch)
 
     def market(self, market_id):
         # A saved market may have dropped out of both volume rankings.

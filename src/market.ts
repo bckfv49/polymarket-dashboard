@@ -148,6 +148,18 @@ export function relativeTime(seconds: number, now = Date.now() / 1000) {
   return Math.floor(diff / day) + "d";
 }
 
+export const hasEnded = (end: number | null, now = Date.now() / 1000) =>
+  end !== null && end <= now;
+
+/** A listed market past its end date has not been resolved by Polymarket yet. */
+export function endStatus(end: number | null, now = Date.now() / 1000) {
+  if (end === null) return "";
+  if (hasEnded(end, now))
+    return `Ended ${relativeTime(end, now)} ago · Awaiting resolution`;
+  const days = Math.ceil((end - now) / day);
+  return days === 1 ? "Closes within a day" : `${days} days to close`;
+}
+
 export function shortWallet(address: string) {
   if (!address || address.length < 12) return address;
   return address.slice(0, 6) + "…" + address.slice(-4);
@@ -528,6 +540,51 @@ export function closestPoint<T>(
 
 export function windowPoints(points: Point[], range: Range, end: number) {
   return points.filter(([t]) => t >= end - day * range && t <= end);
+}
+
+const minuteStep = 300;
+
+/** Typical spacing between observations, so gaps in a sparse series don't widen it. */
+export function seriesStep(points: Point[]) {
+  const gaps = points
+    .slice(1)
+    .map(([t], i) => t - points[i][0])
+    .sort((a, b) => a - b);
+  const typical = gaps[Math.floor((gaps.length - 1) / 2)] ?? 0;
+  return Math.min(day, Math.max(minuteStep, typical));
+}
+
+export interface SeriesOverlap {
+  from: number;
+  to: number;
+  /** Observations further apart than this describe different moments. */
+  tolerance: number;
+}
+
+export function seriesOverlap(a: Point[], b: Point[]): SeriesOverlap | null {
+  if (!a.length || !b.length) return null;
+  const from = Math.max(a[0][0], b[0][0]);
+  const to = Math.min(a.at(-1)![0], b.at(-1)![0]);
+  if (from > to) return null;
+  return { from, to, tolerance: Math.max(seriesStep(a), seriesStep(b)) };
+}
+
+export function pointNear(points: Point[], time: number, tolerance: number) {
+  const hit = points[closestPoint(points, time, ([t]) => t)];
+  return hit && Math.abs(hit[0] - time) <= tolerance ? hit : null;
+}
+
+/** The newest moment both series describe. */
+export function latestPair(
+  a: Point[],
+  b: Point[],
+  tolerance: number,
+): [Point, Point] | null {
+  for (let i = a.length - 1; i >= 0; i--) {
+    const match = pointNear(b, a[i][0], tolerance);
+    if (match) return [a[i], match];
+  }
+  return null;
 }
 
 export function csv(rows: (string | number | null)[][]) {

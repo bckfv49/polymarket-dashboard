@@ -1,12 +1,5 @@
 import { useMemo, useState } from "react";
-import {
-  Activity,
-  ExternalLink,
-  RefreshCw,
-  Search,
-  Wallet,
-  X,
-} from "lucide-react";
+import { Activity, RefreshCw, Search, Star, Wallet, X } from "lucide-react";
 import { useFlow, type FlowTrade } from "./api";
 import {
   clock,
@@ -17,7 +10,8 @@ import {
   type Market,
   type OddsFormat,
 } from "./market";
-import { liveFeedUrl, Segments } from "./ui";
+import { MarketLink, type OpenMarket } from "./MarketLink";
+import { liveFeedUrl, Segments, Thumbnail } from "./ui";
 
 const thresholds = [
   [500, "$500+"],
@@ -28,36 +22,54 @@ const thresholds = [
   [25000, "$25K+"],
 ] as [number, string][];
 
+/** Identical fills can repeat within a second, so number the exact duplicates. */
+function keyed(rows: FlowTrade[]) {
+  const seen = new Map<string, number>();
+  return rows.map((row) => {
+    const id = [
+      row.timestamp,
+      row.wallet,
+      row.conditionId,
+      row.side,
+      row.outcome,
+      row.price,
+      row.size,
+    ].join(":");
+    const n = seen.get(id) ?? 0;
+    seen.set(id, n + 1);
+    return { row, key: id + ":" + n };
+  });
+}
+
 export function FlowView({
   sample,
-  markets,
+  byCondition,
+  tracked,
   oddsFormat,
   onOpenMarket,
   onInspectWallet,
 }: {
   sample: boolean;
-  markets: Market[];
+  /** Loaded markets by lowercase condition ID. */
+  byCondition: ReadonlyMap<string, Market>;
+  tracked: ReadonlySet<string>;
   oddsFormat: OddsFormat;
-  onOpenMarket: (m: Market) => void;
+  onOpenMarket: OpenMarket;
   onInspectWallet: (wallet: string, label?: string) => void;
 }) {
   const [minAmount, setMinAmount] = useState(1000);
   const [sideFilter, setSideFilter] = useState<"ALL" | "BUY" | "SELL">("ALL");
   const [query, setQuery] = useState("");
+  const [onlyTracked, setOnlyTracked] = useState(false);
   const flow = useFlow(minAmount, !sample);
-
-  const marketByCondition = useMemo(() => {
-    const map = new Map<string, Market>();
-    for (const m of markets) {
-      if (m.condition) map.set(m.condition.toLowerCase(), m);
-    }
-    return map;
-  }, [markets]);
 
   const filtered = useMemo(() => {
     const rows = flow.data ?? [];
     const term = query.trim().toLowerCase();
     return rows.filter((row) => {
+      // Rows of the previous threshold stay visible until the new ones arrive.
+      if (row.notional < minAmount) return false;
+      if (onlyTracked && !tracked.has(row.wallet.toLowerCase())) return false;
       if (sideFilter !== "ALL" && row.side !== sideFilter) return false;
       if (!term) return true;
       return (
@@ -67,7 +79,8 @@ export function FlowView({
         row.outcome.toLowerCase().includes(term)
       );
     });
-  }, [flow.data, sideFilter, query]);
+  }, [flow.data, minAmount, onlyTracked, tracked, sideFilter, query]);
+  const visible = useMemo(() => keyed(filtered), [filtered]);
 
   const metrics = useMemo(() => {
     const buyUsd = filtered
@@ -98,25 +111,6 @@ export function FlowView({
         </a>
       </section>
     );
-  }
-
-  function localMarket(row: FlowTrade) {
-    return marketByCondition.get(row.conditionId.toLowerCase());
-  }
-
-  function handleMarketClick(row: FlowTrade) {
-    const local = localMarket(row);
-    if (local) {
-      onOpenMarket(local);
-      return;
-    }
-    if (row.eventSlug) {
-      window.open(
-        "https://polymarket.com/event/" + encodeURIComponent(row.eventSlug),
-        "_blank",
-        "noopener,noreferrer",
-      );
-    }
   }
 
   const hasFlow = Boolean(flow.data);
@@ -201,6 +195,15 @@ export function FlowView({
               select={setSideFilter}
             />
             <button
+              className="control"
+              aria-pressed={onlyTracked}
+              title="Show only wallets you track"
+              onClick={() => setOnlyTracked(!onlyTracked)}
+            >
+              <Star fill={onlyTracked ? "currentColor" : "none"} />
+              Tracked
+            </button>
+            <button
               className="icon"
               aria-label="Refresh flow"
               title="Refresh flow"
@@ -242,8 +245,22 @@ export function FlowView({
           </div>
         ) : !filtered.length ? (
           <div className="empty big">
-            <h2>No matching trades</h2>
-            {minAmount === 500 && sideFilter === "ALL" && !query ? (
+            <h2>
+              {onlyTracked
+                ? "No recent trades from tracked wallets"
+                : "No matching trades"}
+            </h2>
+            {onlyTracked && (
+              <p>
+                {tracked.size
+                  ? "This list covers the latest large trades only."
+                  : "Star a wallet in its profile to follow its trades here."}
+              </p>
+            )}
+            {minAmount === 500 &&
+            sideFilter === "ALL" &&
+            !query &&
+            !onlyTracked ? (
               <p>Waiting for the next update.</p>
             ) : (
               <button
@@ -252,6 +269,7 @@ export function FlowView({
                   setMinAmount(500);
                   setQuery("");
                   setSideFilter("ALL");
+                  setOnlyTracked(false);
                 }}
               >
                 Reset filters to $500+
@@ -259,7 +277,7 @@ export function FlowView({
             )}
           </div>
         ) : (
-          <table className="flow-table">
+          <table className="flow-table" aria-busy={flow.isPlaceholderData}>
             <thead>
               <tr>
                 <th>Time</th>
@@ -272,24 +290,13 @@ export function FlowView({
               </tr>
             </thead>
             <tbody>
-              {filtered.map((row, idx) => {
-                const isLocal = Boolean(localMarket(row));
+              {visible.map(({ row, key }) => {
                 const widthPct =
                   metrics.maxFill > 0
                     ? Math.min(100, (row.notional / metrics.maxFill) * 100)
                     : 0;
                 return (
-                  <tr
-                    key={
-                      row.timestamp +
-                      ":" +
-                      row.wallet +
-                      ":" +
-                      row.notional +
-                      ":" +
-                      idx
-                    }
-                  >
+                  <tr key={key}>
                     <td
                       className="mono muted"
                       title={clock(row.timestamp) + " UTC"}
@@ -297,34 +304,16 @@ export function FlowView({
                       {relativeTime(row.timestamp)}
                     </td>
                     <td className="flow-market">
-                      <button
-                        className="row-title"
-                        disabled={!isLocal && !row.eventSlug}
-                        onClick={() => handleMarketClick(row)}
+                      <MarketLink
+                        condition={row.conditionId}
+                        event={row.eventSlug}
+                        title={row.title}
+                        local={byCondition.get(row.conditionId.toLowerCase())}
+                        open={onOpenMarket}
                       >
-                        {row.icon ? (
-                          <img
-                            className="thumb"
-                            src={row.icon}
-                            loading="lazy"
-                            decoding="async"
-                            referrerPolicy="no-referrer"
-                            alt=""
-                          />
-                        ) : (
-                          <span className="thumb fallback">
-                            <Activity size={16} />
-                          </span>
-                        )}
-                        <span>
-                          {row.title}
-                          {!isLocal && row.eventSlug && (
-                            <small className="inline-meta">
-                              Open on Polymarket <ExternalLink size={11} />
-                            </small>
-                          )}
-                        </span>
-                      </button>
+                        <Thumbnail m={{ image: row.icon }} lazy />
+                        <span>{row.title}</span>
+                      </MarketLink>
                     </td>
                     <td>
                       <span

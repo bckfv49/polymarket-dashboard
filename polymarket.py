@@ -254,17 +254,23 @@ def fetch_price_history(
     return sorted(points.items())
 
 
-def fetch_market(client: httpx.Client, market_id: str) -> dict | None:
-    response = client.get(GAMMA_API, params={"id": market_id, "include_tag": "true"})
+def fetch_market(
+    client: httpx.Client, value: str, param: str = "id", field: str = "id"
+) -> dict | None:
+    response = client.get(GAMMA_API, params={param: value, "include_tag": "true"})
     response.raise_for_status()
     rows = response.json()
     if not isinstance(rows, list):
         raise ValueError("Unexpected market response")
     for item in rows:
-        if isinstance(item, dict) and str(item.get("id")) == market_id:
+        if isinstance(item, dict) and str(item.get(field)).lower() == value:
             row = summarize(item)
             return row and {**row, "asOf": int(now())}
     return None
+
+
+def fetch_market_by_condition(client: httpx.Client, condition: str) -> dict | None:
+    return fetch_market(client, condition, "condition_ids", "conditionId")
 
 
 def fetch_book(client: httpx.Client, token_id: str) -> dict:

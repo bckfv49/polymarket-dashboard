@@ -306,6 +306,26 @@ function lookup(id, signal) {
     return row ? { ...row, asOf: seconds() } : null;
   });
 }
+function lookupCondition(condition, signal) {
+  return cached("cond:" + condition, 120, signal, async (signal) => {
+    const rows = await remote(
+      gamma + "/markets",
+      { condition_ids: condition, include_tag: true },
+      signal,
+    );
+    if (!Array.isArray(rows)) throw Error("Invalid market response");
+    const row = summarize(
+      rows.find((m) => String(m?.conditionId).toLowerCase() === condition),
+    );
+    return row ? remember([{ ...row, asOf: seconds() }])[0] : null;
+  });
+}
+function remember(rows) {
+  for (const m of rows) {
+    if (fresh("id:" + m.id) === undefined) put("id:" + m.id, m, 120);
+  }
+  return rows;
+}
 async function search(q, signal) {
   const payload = await remote(
     gamma + "/public-search",
@@ -323,10 +343,7 @@ async function search(q, signal) {
   )
     .slice(0, 100)
     .map((m) => ({ ...m, asOf: seconds() }));
-  for (const m of rows) {
-    if (fresh("id:" + m.id) === undefined) put("id:" + m.id, m, 120);
-  }
-  return rows;
+  return remember(rows);
 }
 export function normalizeHistory(payload) {
   if (!Array.isArray(payload.data)) throw Error("Invalid history");
@@ -1146,6 +1163,14 @@ export async function api(url, source, signal) {
           fetchWalletPositions(address, s),
         ),
       );
+    }
+    const conditionMatch = path.match(/^\/condition\/(0x[0-9a-fA-F]{64})$/);
+    if (conditionMatch) {
+      const row = await lookupCondition(
+        conditionMatch[1].toLowerCase(),
+        signal,
+      );
+      return row ? json(row) : fail(404);
     }
     const match = path.match(
       /^\/(\d{1,20})(?:\/(history|book|trades|holders))?$/,

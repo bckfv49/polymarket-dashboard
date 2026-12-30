@@ -125,7 +125,8 @@ test("blank limits are not zero and startup filters can be turned off", async ({
   await expect(save).toBeChecked();
   await save.uncheck();
   await apply.click();
-  await page.reload();
+  // Applied filters stay in the address, so start from a clean link.
+  await page.goto("/?sample=1");
   await filters.click();
   await expect(min).toHaveValue("2");
 });

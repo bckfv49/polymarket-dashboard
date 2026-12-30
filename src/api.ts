@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { request } from "./transport";
 import type { Market, Point } from "./market";
 
@@ -273,6 +273,7 @@ export function useFlow(minAmount: number, enabled: boolean) {
     queryKey: ["flow", minAmount],
     queryFn: ({ signal }) => get<FlowTrade[]>("/flow?min=" + minAmount, signal),
     enabled,
+    placeholderData: keepPreviousData,
     staleTime: 12000,
     refetchInterval: enabled ? 15000 : false,
   });

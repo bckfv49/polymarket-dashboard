@@ -3163,6 +3163,117 @@ dialog .search {
 
 /* Responsive breakpoints */
 
+.quote-age,
+.comparison-note {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.quote .quote-age {
+  flex-basis: 100%;
+}
+
+.quote-age.late {
+  color: var(--down);
+}
+
+.comparison-note {
+  margin-bottom: 8px;
+}
+
+.comparison-note b {
+  font-weight: 500;
+  color: var(--text);
+}
+
+main > .segments {
+  width: max-content;
+  margin-block: 20px -4px;
+}
+
+.view-stack .control[aria-pressed="true"] {
+  background: var(--wash);
+  color: var(--accent);
+}
+
+.market-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 4px;
+}
+
+.market-link .external {
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+}
+
+.market-link .external svg {
+  width: 14px;
+  height: 14px;
+}
+
+.market-link small {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.market-link small:empty {
+  display: none;
+}
+
+.tracked {
+  margin-top: 20px;
+}
+
+.tracked-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.tracked-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 0;
+}
+
+.tracked-list li + li {
+  border-top: 1px solid var(--quiet);
+}
+
+.tracked-open {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 12px;
+  text-align: left;
+}
+
+.tracked-open span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tracked-open small {
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tracked-note {
+  padding: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 @media (max-width: 1240px) {
   :root {
     --pad: 16px;

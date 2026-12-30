@@ -9,6 +9,7 @@ import {
   delta,
   formatOdds,
   pct,
+  pointNear,
   ticks,
   windowPoints,
   type Market,
@@ -123,11 +124,14 @@ export const Spark = memo(function Spark({
 export const Chart = memo(function Chart({
   series,
   comparison,
+  tolerance = 0,
   range,
   oddsFormat = "pct",
 }: {
   series: Point[];
   comparison?: Point[];
+  /** Largest time gap between two points shown as one moment. */
+  tolerance?: number;
   range: Range;
   oddsFormat?: OddsFormat;
 }) {
@@ -263,13 +267,7 @@ export const Chart = memo(function Chart({
   const cx = x(current[0]);
   const cy = y(current[1]);
 
-  const nearestIdx = other.length
-    ? closestPoint(other, current[0], (p) => p[0])
-    : -1;
-  const second =
-    nearestIdx >= 0 && Math.abs(other[nearestIdx][0] - current[0]) <= 3600
-      ? other[nearestIdx]
-      : null;
+  const second = pointNear(other, current[0], tolerance);
   const periodDiff = current[1] - first[1];
   const showExtrema = !hovering && hi[1] - lo[1] >= 0.025;
 
@@ -453,7 +451,7 @@ export const Chart = memo(function Chart({
               0,
               Math.min(width - 172, cx + (cx > w / 2 ? -176 : 12)),
             ),
-            top: cy > 96 ? 12 : height - 108,
+            top: cy > 96 ? 12 : height - (second ? 132 : 108),
           }}
         >
           <span className="tooltip-time">
@@ -475,10 +473,21 @@ export const Chart = memo(function Chart({
             {delta(periodDiff)} vs start
           </span>
           {second && (
-            <b>
-              <i className="compare-dot" />
-              {formatOdds(second[1], oddsFormat)}
-            </b>
+            <>
+              <b>
+                <i className="compare-dot" />
+                {formatOdds(second[1], oddsFormat)}
+                {second[0] !== current[0] && (
+                  <span className="muted">
+                    {" "}
+                    at {clock(second[0]).slice(0, 5)}
+                  </span>
+                )}
+              </b>
+              <span className="tooltip-delta muted">
+                {delta(current[1] - second[1])} between them
+              </span>
+            </>
           )}
         </div>
       )}
