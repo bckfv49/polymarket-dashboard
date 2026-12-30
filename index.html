@@ -11,18 +11,23 @@
     <meta name="author" content="bckfv" />
     <meta name="theme-color" content="#ffffff" />
     <script>
+      let theme;
       try {
-        if (localStorage.getItem("theme") === "dark") {
-          document.documentElement.dataset.theme = "dark";
-          document.querySelector('meta[name="theme-color"]').content =
-            "#0e131b";
-        }
+        theme = localStorage.getItem("theme");
       } catch {}
+      // The system setting only decides until a theme is chosen here.
+      theme ??= matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light";
+      if (theme === "dark") {
+        document.documentElement.dataset.theme = "dark";
+        document.querySelector('meta[name="theme-color"]').content = "#0e131b";
+      }
     </script>
     <title>bckfv Terminal · Polymarket analytics</title>
-    <script type="module" crossorigin src="./assets/index-DnebXKrH.js"></script>
+    <script type="module" crossorigin src="./assets/index-CRlECsVw.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/rolldown-runtime-Dl_DZoUm.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-BRqsS4cu.css">
+    <link rel="stylesheet" crossorigin href="./assets/index-BZrTpMH7.css">
   </head>
   <body>
     <div id="root"></div>
