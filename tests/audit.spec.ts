@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mockLiveFeeds } from "./feeds";
+import { settle } from "./settle";
 
 declare const axe: typeof import("axe-core");
 
@@ -163,8 +164,8 @@ test("submitting a name while results load opens the requested trader only once"
 });
 
 async function scan(page: Page, view: string) {
+  await settle(page);
   const violations = await page.evaluate(async () => {
-    await document.fonts.ready;
     const report = await axe.run(document, {
       runOnly: {
         type: "tag",

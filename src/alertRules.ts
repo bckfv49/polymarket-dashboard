@@ -40,9 +40,17 @@ export function snapshotQuote(
   return { id, price, atMs, seenAt: atMs + snapshotSpan, live: false };
 }
 
-/** The moment a rule set against this quote starts from. */
-export const baselineOf = (quote: AlertQuote) =>
-  quote.live ? quote.atMs : quote.seenAt;
+/**
+ * The moment a rule set against this quote starts from. A snapshot covers its
+ * whole second, but not the part after the rule was saved. A device clock that
+ * runs behind the snapshot cannot tell where that part begins.
+ */
+export const baselineOf = (quote: AlertQuote, savedAt: number) =>
+  quote.live
+    ? quote.atMs
+    : savedAt > quote.atMs
+      ? Math.min(quote.seenAt, savedAt)
+      : quote.seenAt;
 
 export const reached = (
   rule: Pick<Rule, "above" | "threshold">,

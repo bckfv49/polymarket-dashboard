@@ -29,7 +29,7 @@ const live = (price: number, atMs: number, seenAt = atMs): AlertQuote => ({
 
 test("a live price from earlier in the same second does not fire", () => {
   const atMs = second * 1000 + 900;
-  const set = rule({ baselineAtMs: baselineOf(live(0.62, atMs)) });
+  const set = rule({ baselineAtMs: baselineOf(live(0.62, atMs), atMs + 5000) });
   assert.equal(fires(set, live(0.75, second * 1000 + 100)), false);
   assert.equal(fires(set, live(0.75, atMs + 1)), true);
   assert.equal(fires(set, snapshotQuote("901", 0.75, second)), false);
@@ -37,10 +37,25 @@ test("a live price from earlier in the same second does not fire", () => {
 });
 
 test("a rule set against a snapshot skips the rest of its second", () => {
-  const baselineAtMs = baselineOf(snapshotQuote("901", 0.6, second));
-  const set = rule({ baselineAtMs });
-  assert.equal(fires(set, live(0.75, second * 1000 + 500)), false);
-  assert.equal(fires(set, live(0.75, second * 1000 + 1000)), true);
+  const snapshot = snapshotQuote("901", 0.6, second);
+  // Saved later, or by a device clock that runs behind the snapshot.
+  for (const savedAt of [second * 1000 + 5000, second * 1000 - 5000]) {
+    const set = rule({ baselineAtMs: baselineOf(snapshot, savedAt) });
+    assert.equal(fires(set, live(0.75, second * 1000 + 500)), false);
+    assert.equal(fires(set, live(0.75, second * 1000 + 1000)), true);
+  }
+});
+
+test("a rule saved within its snapshot's second fires on the next live price", () => {
+  const createdAt = second * 1000 + 200;
+  const snapshot = snapshotQuote("901", 0.6, second);
+  const set = rule({
+    createdAt,
+    baselineAtMs: baselineOf(snapshot, createdAt),
+  });
+  assert.equal(fires(set, live(0.75, createdAt - 1, createdAt + 5)), false);
+  assert.equal(fires(set, snapshotQuote("901", 0.75, second)), false);
+  assert.equal(fires(set, live(0.75, createdAt + 1)), true);
 });
 
 test("a price this device held before the rule was saved does not fire", () => {

@@ -1,5 +1,6 @@
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { mockLiveFeeds } from "./feeds";
+import { settle } from "./settle";
 
 declare const axe: typeof import("axe-core");
 
@@ -325,8 +326,8 @@ for (const theme of ["light", "dark"])
       await page.goto(url);
       await page.locator(ready).first().waitFor();
       await page.addScriptTag({ path: "node_modules/axe-core/axe.min.js" });
+      await settle(page);
       const found = await page.evaluate(async () => {
-        await document.fonts.ready;
         const report = await axe.run(document, {
           runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"],
         });

@@ -442,15 +442,16 @@ function AlertForm({
       field.reportValidity();
       return;
     }
+    const createdAt = Date.now();
     const next: Rule = {
       id: m.id,
-      key: rule?.key ?? crypto.randomUUID?.() ?? `${m.id}-${Date.now()}`,
+      key: rule?.key ?? crypto.randomUUID?.() ?? `${m.id}-${createdAt}`,
       question: m.question,
       outcome: m.outcomes[0],
       threshold,
       above,
-      createdAt: Date.now(),
-      baselineAtMs: baselineOf(quote),
+      createdAt,
+      baselineAtMs: baselineOf(quote, createdAt),
     };
     update((rows) => [
       next,

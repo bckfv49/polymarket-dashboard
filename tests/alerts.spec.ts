@@ -589,6 +589,27 @@ test("a new wide book does not make an earlier trade look new to an alert", asyn
   expect((await stored(page))[0].hitPrice).toBe(0.76);
 });
 
+test("an alert saved within its snapshot's second fires on the next live price", async ({
+  page,
+}) => {
+  const now = Math.floor(Date.now() / 1000);
+  const [stream] = await setup(page, { timestamp: now, price: 0.6 });
+  await page.clock.setFixedTime(now * 1000 + 200);
+  await page.getByRole("button", { name: "Set price alert" }).click();
+  await page.getByLabel("Target probability").fill("70");
+  await page.getByRole("button", { name: "Save alert" }).click();
+  await expect(page.locator(".alarm b")).toHaveText("1");
+
+  const toast = page.locator(".alert-toast");
+  stream.send(book(0.75, now * 1000 + 100));
+  await expect(page.locator(".quote strong")).toHaveText("75%");
+  await expect(toast).toHaveCount(0);
+
+  stream.send(book(0.76, now * 1000 + 300));
+  await expect(toast).toBeVisible();
+  expect((await stored(page))[0].hitPrice).toBe(0.76);
+});
+
 test("a target lowered in another tab fires before the storage event arrives", async ({
   page,
   context,
@@ -614,6 +635,8 @@ test("a target lowered in another tab fires before the storage event arrives", a
   await page.getByLabel("Target probability").fill("70");
   await page.getByRole("button", { name: "Save alert" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  // Tabs may live in separate processes, so the write needs a moment to arrive.
+  await expect.poll(async () => (await stored(second))[0].threshold).toBe(0.7);
 
   stream.send(book(0.75));
   await expect(second.locator(".alert-toast")).toBeVisible();
