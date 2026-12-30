@@ -41,8 +41,8 @@ import {
   type Range,
 } from "./market";
 import { MissingMarketError, useHistory } from "./api";
-import { QuoteAge, type QuoteInfo } from "./quote";
-import { useLiveQuote, type LiveQuote } from "./ws";
+import { QuoteAge, useQuote, type QuoteFeed } from "./quote";
+import { useLive, useLiveSource, type LiveSource } from "./ws";
 
 const loadDetails = () => import("./Details");
 
@@ -101,14 +101,15 @@ function QuoteStrip({
   series,
   range,
   oddsFormat,
-  live,
+  source,
 }: {
   m: Market;
   series: Point[];
   range: Range;
   oddsFormat: OddsFormat;
-  live?: LiveQuote;
+  source: LiveSource;
 }) {
+  const live = useLive(source);
   const { hasPoints, high, low, position } = useMemo(() => {
     const pts = windowPoints(series, range, series.at(-1)?.[0] ?? 0);
     if (!pts.length) return { hasPoints: false, high: 0, low: 0, position: 50 };
@@ -128,14 +129,14 @@ function QuoteStrip({
   }, [series, range]);
   const cents = (p: number | null | undefined) =>
     p == null ? "—" : Number((p * 100).toFixed(2)) + "¢";
-  const rawBid = live?.bids ? live.bid : m.bid;
-  const rawAsk = live?.asks ? live.ask : m.ask;
+  const rawBid = live.bids ? live.bid : m.bid;
+  const rawAsk = live.asks ? live.ask : m.ask;
   const bid = rawBid && rawBid > 0 ? rawBid : null;
   const ask = rawAsk && rawAsk < 1 ? rawAsk : null;
   const bidText = cents(bid);
   const askText = cents(ask);
-  const bidFlash = usePriceFlash(m.id, live?.bids ? bid : null, bidText);
-  const askFlash = usePriceFlash(m.id, live?.asks ? ask : null, askText);
+  const bidFlash = usePriceFlash(m.id, live.bids ? bid : null, bidText);
+  const askFlash = usePriceFlash(m.id, live.asks ? ask : null, askText);
 
   return (
     <dl className="quote-strip" aria-label="Quote snapshot">
@@ -171,8 +172,63 @@ function QuoteStrip({
   );
 }
 
+const noPoints: Point[] = [];
+
+function StreamPill({ source }: { source: LiveSource }) {
+  return (
+    useLive(source).connected && (
+      <span className="ws-pill" title="Streaming live CLOB ticks">
+        <Radio size={11} /> WS
+      </span>
+    )
+  );
+}
+
+function LiveAlarm({ feed, alerts }: { feed: QuoteFeed; alerts: AlertStore }) {
+  const { alert } = useQuote(feed);
+  const { check } = alerts;
+  useEffect(() => {
+    if (alert.live) check([alert]);
+  }, [alert, check]);
+  return <AlarmButton market={feed.market} store={alerts} quote={alert} />;
+}
+
+function LiveQuoteAge({ feed }: { feed: QuoteFeed }) {
+  return <QuoteAge quote={useQuote(feed).info} />;
+}
+
+function Headline({
+  feed,
+  oddsFormat,
+}: {
+  feed: QuoteFeed;
+  oddsFormat: OddsFormat;
+}) {
+  const { live, price } = useQuote(feed);
+  const text = formatOdds(price, oddsFormat);
+  const flash = usePriceFlash(
+    feed.market.id,
+    live.connected ? price : null,
+    text,
+  );
+  const label = feed.market.outcomes[0];
+  return (
+    <>
+      <strong className={flash} title={"Quote · " + pct(price, 3)}>
+        {text}
+      </strong>
+      <span className="outcome" title={label}>
+        {label}
+        {oddsFormat !== "pct" && <span className="muted"> · {pct(price)}</span>}
+      </span>
+    </>
+  );
+}
+
+type AlertStore = ReturnType<typeof useRules>;
+
 type PanelProps = {
-  alerts: ReturnType<typeof useRules>;
+  alerts: AlertStore;
   market: Market;
   rows: Market[];
   /** When the overview was read. Markets loaded separately carry their own time. */
@@ -225,7 +281,7 @@ export function MarketPanel({
   const other = comparing ? compared : undefined;
   const history = useHistory(m, sample, range === 1, !paused);
   const secondary = useHistory(other, sample, range === 1, !paused);
-  const live = useLiveQuote(m.token, !sample && !paused);
+  const source = useLiveSource(m.token, !sample && !paused);
   const detailsMod = useQuery({
     queryKey: ["chunk", "details"],
     queryFn: loadDetails,
@@ -233,7 +289,6 @@ export function MarketPanel({
     staleTime: "static",
   });
   const DetailsView = detailsMod.data?.Details;
-  const label = m.outcomes[0];
   const title = useRef<HTMLHeadingElement>(null);
   function prefetchDetails() {
     void queryClient.prefetchQuery({
@@ -266,57 +321,19 @@ export function MarketPanel({
     return { ...shared, latest };
   }, [history.data, comparison, range, historyEnd]);
 
-  const liveMid =
-    live.bid !== null &&
-    live.ask !== null &&
-    live.ask >= live.bid &&
-    live.ask - live.bid <= 0.1 + Number.EPSILON
-      ? (live.bid + live.ask) / 2
-      : null;
-  const displayProb = liveMid ?? live.lastPrice ?? m.probability;
-  const quoteLive = liveMid !== null || live.lastPrice !== null;
-  const quoteAt =
-    (liveMid !== null
-      ? live.eventAt
-        ? Math.floor(live.eventAt / 1000)
-        : live.updatedAt
-      : live.lastPrice !== null
-        ? live.tradeAt
-        : null) ??
-    m.asOf ??
-    timestamp;
-  const quote = useMemo(
-    () => ({ id: m.id, price: displayProb, at: quoteAt, live: quoteLive }),
-    [m.id, displayProb, quoteAt, quoteLive],
-  );
-  const { check } = alerts;
-  useEffect(() => {
-    if (quote.live) check([quote]);
-  }, [quote, check]);
-  const quoteInfo = useMemo<QuoteInfo>(
-    () => ({
-      origin:
-        liveMid !== null
-          ? "midpoint"
-          : quoteLive
-            ? "trade"
-            : sample
-              ? "sample"
-              : "snapshot",
-      at: quoteAt,
-      stale,
-    }),
-    [liveMid === null, quoteLive, sample, quoteAt, stale],
-  );
-  const priceText = formatOdds(displayProb, oddsFormat);
-  const flash = usePriceFlash(
-    m.id,
-    live.connected ? displayProb : null,
-    priceText,
-  );
   const vel = velocity(m);
   // Recorded samples keep the clock of the day they were taken.
   const now = sample ? timestamp : Date.now() / 1000;
+
+  const feed = useMemo<QuoteFeed>(
+    () => ({ market: m, source, sample, stale, timestamp }),
+    [m, source, sample, stale, timestamp],
+  );
+  const related = useMemo(
+    () =>
+      (m.event ? rows : []).filter((r) => r.id !== m.id && r.event === m.event),
+    [rows, m.id, m.event],
+  );
 
   const pickerRows = useMemo(() => {
     const candidates = rows.filter((item) => item.id !== m.id);
@@ -353,23 +370,17 @@ export function MarketPanel({
             <span>{m.category}</span>
             <span>{money(m.volume)} volume</span>
             {m.end !== null && (
-              <span>
+              <span className={hasEnded(m.end, now) ? "" : "meta-minor"}>
                 {hasEnded(m.end, now)
                   ? endStatus(m.end, now)
                   : "Ends " + date(m.end, true)}
               </span>
             )}
-            {live.connected && (
-              <span className="ws-pill" title="Streaming live CLOB ticks">
-                <Radio size={11} /> WS
-              </span>
-            )}
+            <StreamPill source={source} />
           </div>
         </div>
         <div className="tools">
-          {!sample && (
-            <AlarmButton key={m.id} market={m} store={alerts} quote={quote} />
-          )}
+          {!sample && <LiveAlarm key={m.id} feed={feed} alerts={alerts} />}
           {close && <Share />}
           <StarButton m={m} saved={saved} toggle={toggle} />
           {close ? (
@@ -390,15 +401,7 @@ export function MarketPanel({
       </div>
       <div className="price-row">
         <div className="quote">
-          <strong className={flash} title={"Quote · " + pct(displayProb, 3)}>
-            {priceText}
-          </strong>
-          <span className="outcome" title={label}>
-            {label}
-            {oddsFormat !== "pct" && (
-              <span className="muted"> · {pct(displayProb)}</span>
-            )}
-          </span>
+          <Headline feed={feed} oddsFormat={oddsFormat} />
           {m.change24h !== null && (
             <>
               <Change n={m.change24h} arrow />
@@ -410,7 +413,7 @@ export function MarketPanel({
               <Flame size={12} /> {vel.toFixed(1)}×
             </span>
           )}
-          <QuoteAge quote={quoteInfo} />
+          <LiveQuoteAge feed={feed} />
         </div>
         <div className="chart-options">
           {rows.some((r) => r.id !== m.id) && (
@@ -560,30 +563,21 @@ export function MarketPanel({
           m={m}
           range={range}
           oddsFormat={oddsFormat}
-          series={history.data ?? []}
-          live={live}
+          series={history.data ?? noPoints}
+          source={source}
         />
       )}
       {close &&
         (DetailsView ? (
           <DetailsView
-            market={
-              displayProb === m.probability
-                ? m
-                : { ...m, probability: displayProb }
-            }
-            sample={sample}
+            feed={feed}
             paused={paused}
             range={range}
             oddsFormat={oddsFormat}
-            live={live}
-            quote={quoteInfo}
             onInspectWallet={onInspectWallet}
-            related={rows.filter(
-              (row) => row.id !== m.id && m.event && row.event === m.event,
-            )}
+            related={related}
             choose={choose}
-            points={history.data ?? []}
+            points={history.data ?? noPoints}
           />
         ) : detailsMod.isError ? (
           <div className="empty">

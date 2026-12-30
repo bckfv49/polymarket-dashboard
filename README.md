@@ -11,7 +11,7 @@ A read-only workspace for following prediction markets. Track probability moves,
 1. Choose a contract in **Top movers**, switch the right rail to **Surge** for unusual 24-hour volume spikes, or open **Events** to inspect multi-outcome probability sums.
 2. Switch between **24H**, **7D**, and **30D** history, toggle odds between **%**, **¢**, **Decimal**, and **American**, or press **⌘K / Ctrl+K** for instant navigation and wallet lookup.
 3. Open any contract to inspect the live cumulative depth chart, run the **Slippage simulator**, review top **Holders & Open Interest**, or size a view with the **Kelly / EV Calculator**.
-4. Switch to **Flow** for large trades or **Traders** to search by username or `0x…` address. Open a profile to inspect positions, deposits, withdrawals, PnL and Polygon cash balances.
+4. Switch to **Flow** for large trades or **Traders** to search by username or `0x…` address. Open a profile to inspect positions, deposits, withdrawals, PnL and Polygon cash balances, and star it to keep the wallet in your watchlist.
 5. In **Fees & Rewards**, hover or tap a bar to see that UTC day's fees. With the chart focused, use the arrow keys to step through days or **Home** and **End** to jump to either end. The period selector changes the chart. The tables and CSV exports cover the loaded history and respect the selected payout or transfer filter.
 
 ## Run locally
@@ -39,19 +39,25 @@ On Windows, activate the environment with `.venv\Scripts\Activate.ps1`. For fron
 
 ## Explore the terminal
 
-- Use the command button in the header or press **⌘K / Ctrl+K** to open the command palette, jump to any market, apply screener presets, or paste any `0x…` wallet address to inspect live positions.
+- Use the command button in the header or press **⌘K / Ctrl+K** to open the command palette, jump to any market, apply screener presets, search all of Polymarket, or paste any `0x…` wallet address to inspect live positions.
 - Press `/` to focus the current search box. On **Markets**, press **Enter** to search the wider Polymarket catalog. Use `j`/`k`, `Enter`, and `s` to navigate, open, and star the focused row.
-- Press `1`–`5` to switch tabs. The URL keeps the active tab when you reload or share a link. Use **Back** and **Forward** to revisit tabs.
+- Press `1`–`5` to switch tabs. To type without triggering these keys, choose **Turn off single-key shortcuts** in the command palette.
+- The URL keeps the tab, search, filters, sorting, chart period, compared market and open wallet, so a reload or a shared link shows the same view. **Back** closes the top dialog first, then returns to the previous tab.
 - Click the empty search box in **Traders** to revisit the last five profiles you opened through that box. This list stays in your browser. Select **Clear** to remove it.
-- Use quick screener views (**Volume surge**, **Contested 35–65%**, **Tight spread ≤1¢**, **Closing ≤7d**, **Multi-outcome**) or click any segment in the 24h sector volume bar to focus on one category.
+- Use quick screener views (**Volume surge**, **Contested 35–65%**, **Tight spread ≤1¢**, **Closing ≤7d**, **Multi-outcome**) or click a category under the 24h sector volume bar to focus on it.
 - Open a table row to inspect the live WebSocket-streamed **Order book** (cumulative depth curve + VWAP slippage simulator), **Trades**, **Holders** (with open interest and clickable wallets), **Calculator** (Edge, EV and Quarter/Half/Full Kelly sizing), **Prices**, **Rules**, and **Related** sibling contracts.
-- Set probability alerts via the bell icon, star contracts to your local **Watchlist**, and export filtered markets or price histories as CSV.
+- The line under the price names its source and age: WebSocket midpoint, last trade, snapshot or sample. It turns red when the quote stops updating.
+- Use **Compare** to plot a second market and read the gap in percentage points over the period both cover.
+- Set several probability alerts per market with the bell icon and choose the direction, **≥** or **≤**. An open market is checked against its live price, the rest against each overview refresh. Alerts run while the terminal is open. System notifications are optional.
+- Star contracts and wallets to keep them in your local **Watchlist**. In **Flow**, **Tracked** narrows the tape to your wallets.
+- Open a market from **Flow** or a wallet position without leaving the terminal. The polymarket.com link stays beside it.
+- Export filtered markets or price histories as CSV. Each watchlist row carries its own quote time and status.
 
 ![Market detail with depth curve, slippage simulator and order book](docs/detail.png)
 
 ### Landscape
 
-Drag the plot or use the arrow keys to rotate it. Switch dot coloring between **Prob**, **Move**, and **Sector**. Volume and liquidity use logarithmic scales, while height represents days to close. Rank contracts by **Volume leaders**, **Conviction**, or **Velocity**.
+Drag the plot or use the arrow keys to rotate it. **Page Up** and **Page Down** step through contracts by volume, and **Enter** opens the selected one. Switch dot coloring between **Prob**, **Move**, and **Sector**. Volume and liquidity use logarithmic scales, while height represents days to close. Rank contracts by **Volume leaders**, **Conviction**, or **Velocity**.
 
 ![Market landscape with volume leaders](docs/landscape.png)
 
@@ -63,7 +69,7 @@ Prices refer to the first outcome returned by Polymarket. A price of $0.62 corre
 
 The fee chart uses changes in cumulative fees paid after refunds. A midnight snapshot closes the preceding UTC day. When a closing snapshot is missing, the ledger and CSV show the full interval. The daily chart and peak calculation exclude grouped intervals. A dash in a 7-day or 30-day total means a missing boundary prevents an exact calculation. The audit compares the sum of the loaded intervals with the separate all-time total to the cent. The feeds can update at different times.
 
-Wallet profiles list up to 100 open and 150 recent closed or redeemable positions. A **+** beside the count means more positions exist. Closed and redeemable positions load separately, so the list keeps the period both cover. Win rate and profit factor use the displayed sample. When the open list is incomplete, the terminal requests the portfolio value separately. Account equity also requires a cash balance. The activity feed loads up to 3,000 transfers and 2,000 payouts. The profile flags incomplete histories and omits cash-on-cash ROI if deposits are truncated.
+Wallet profiles list up to 100 open and 150 recent closed or redeemable positions. A **+** beside the count means more positions exist. Closed and redeemable positions load separately, so the list keeps the period both cover. Win rate and profit factor use the displayed sample and stay hidden when its period is unknown. **Data coverage** shows that period, the number of decided and neutral positions, and whether the history is complete. The edge score needs at least 10 decided positions, and small samples pull it toward the middle. When the open list is incomplete, the terminal requests the portfolio value separately. Account equity also requires a cash balance. The activity feed loads up to 3,000 transfers and 2,000 payouts. The profile flags incomplete histories and omits cash-on-cash ROI and the running net if transfers are truncated or unreadable. A metric missing from the feed shows as a dash, not zero.
 
 ## Architecture
 
@@ -102,7 +108,7 @@ npm run build:static
 npm run test:static
 ```
 
-The browser suite uses recorded data and local API fixtures. It covers navigation, keyboard and touch input, filters, charts, exports, and recovery after failed requests. The axe-core checks scan the five main views, the fee ledger and the command palette in both themes. GitHub Actions runs the browser tests in Chromium. Run `npm run test:static` locally to check the GitHub Pages project path in Chromium, Firefox and WebKit.
+The browser suite uses recorded data and local API fixtures. It covers navigation, keyboard and touch input, filters, charts, exports, and recovery after failed requests. The axe-core checks scan the five main views, the fee ledger, the command palette, and the phone layouts of the main dialogs in both themes. GitHub Actions runs the browser tests in Chromium. Run `npm run test:static` locally to check the GitHub Pages project path in Chromium, Firefox and WebKit.
 
 ## License
 

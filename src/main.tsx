@@ -21,7 +21,6 @@ import {
   ChartNoAxesCombined,
   ChartPie,
   ChartSpline,
-  Command,
   CornerDownLeft,
   Layers,
   LayoutGrid,
@@ -29,6 +28,7 @@ import {
   Moon,
   RefreshCw,
   Search,
+  SquareTerminal,
   Star,
   Sun,
   Trophy,
@@ -42,7 +42,14 @@ import { FlowView } from "./Flow";
 import { TradersView } from "./Traders";
 import { MarketPanel, Movers } from "./MarketPanel";
 import { Controls, exportMarketsCsv, MarketTable, PresetBar } from "./Table";
-import { Close, liveFeedUrl, Modal, Segments, shortcutKey } from "./ui";
+import {
+  Close,
+  liveFeedUrl,
+  Modal,
+  paletteKeys,
+  Segments,
+  shortcutKey,
+} from "./ui";
 import { useRecentTraders, useTrackedWallets } from "./savedWallets";
 import { TrackedWallets } from "./TrackedWallets";
 import {
@@ -110,6 +117,15 @@ function useStableArray<T>(items: T[]): T[] {
 
 const sampleMode = new URLSearchParams(location.search).get("sample") === "1";
 const repo = "https://github.com/bckfv49/polymarket-dashboard";
+const shortcutsKey = "bckfv.shortcuts";
+function loadShortcuts() {
+  try {
+    return localStorage.getItem(shortcutsKey) !== "off";
+  } catch {
+    return true;
+  }
+}
+
 const urlParams = () => new URLSearchParams(location.search);
 
 const oddsOrder: OddsFormat[] = ["pct", "cents", "dec", "us"];
@@ -132,12 +148,10 @@ const sectorColor: Record<string, string> = {
 function Stats({
   rows,
   watch,
-  category,
   onSelectCategory,
 }: {
   rows: Market[];
   watch: boolean;
-  category: string;
   onSelectCategory: (c: string) => void;
 }) {
   const summary = useMemo(() => {
@@ -237,32 +251,29 @@ function Stats({
       </dl>
       {summary.vol24 > 0 && summary.sectors.length > 1 && (
         <div className="sector-strip" aria-label="24h volume share by category">
-          <div className="sector-bar">
+          <div className="sector-bar" aria-hidden="true">
             {summary.sectors.map(([name, vol]) => (
-              <button
+              <span
                 key={name}
-                className={category === name ? "active" : ""}
                 style={{
-                  width: Math.max(2, (vol / summary.vol24) * 100) + "%",
+                  width: (vol / summary.vol24) * 100 + "%",
                   backgroundColor: sectorColor[name] ?? "#64748b",
                 }}
                 title={`${name}: ${money(vol)} (${((vol / summary.vol24) * 100).toFixed(1)}%)`}
-                aria-label={`Filter by ${name}`}
-                onClick={() => onSelectCategory(category === name ? "" : name)}
               />
             ))}
           </div>
           <div className="sector-legend">
-            {summary.sectors.slice(0, 5).map(([name, vol]) => (
+            {summary.sectors.map(([name, vol]) => (
               <button
                 key={name}
-                className={category === name ? "active" : ""}
-                onClick={() => onSelectCategory(category === name ? "" : name)}
+                title={`Show only ${name} · ${money(vol)}`}
+                onClick={() => onSelectCategory(name)}
               >
                 <i style={{ background: sectorColor[name] ?? "#64748b" }} />
                 {name}{" "}
                 <span className="mono">
-                  {((vol / summary.vol24) * 100).toFixed(0)}%
+                  {pct(vol / summary.vol24, vol / summary.vol24 < 0.01 ? 1 : 0)}
                 </span>
               </button>
             ))}
@@ -413,6 +424,7 @@ function App() {
     () => document.documentElement.dataset.theme !== "dark",
   );
   const [oddsFormat, setOddsFormat] = useState<OddsFormat>(loadOdds);
+  const [shortcuts, setShortcuts] = useState(loadShortcuts);
   const alerts = useRules();
   const recentTraders = useRecentTraders();
   const tracked = useTrackedWallets();
@@ -500,7 +512,7 @@ function App() {
   ]);
   const extra = useQueries({
     queries: missing.map((id) => ({
-      ...marketQuery(id),
+      ...marketQuery(id, id === detailId || id === compareId),
       refetchIntervalInBackground: backgroundChecks,
     })),
   });
@@ -638,6 +650,8 @@ function App() {
   useEffect(() => {
     function sync(e: StorageEvent) {
       if (e.key === "watchlist" || e.key === null) setWatch(savedList());
+      if (e.key === shortcutsKey || e.key === null)
+        setShortcuts(loadShortcuts());
     }
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
@@ -647,11 +661,6 @@ function App() {
     document.documentElement.dataset.theme = light ? "light" : "dark";
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", light ? "#ffffff" : "#0e131b");
-    try {
-      localStorage.setItem("theme", light ? "light" : "dark");
-    } catch {
-      /* Keep the theme in memory. */
-    }
   }, [light]);
 
   useEffect(() => {
@@ -729,7 +738,7 @@ function App() {
         setText("");
         search.current.blur();
       }
-      if (key && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (shortcuts && key && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (key === "/") {
           const field =
             document.querySelector<HTMLInputElement>("main .search input");
@@ -886,6 +895,11 @@ function App() {
   }
   function toggleTheme(e?: React.MouseEvent<HTMLButtonElement>) {
     const next = !light;
+    try {
+      localStorage.setItem("theme", next ? "light" : "dark");
+    } catch {
+      /* Keep the theme in memory. */
+    }
     const reduced = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
     ).matches;
@@ -923,6 +937,14 @@ function App() {
       window.setTimeout(() => root.classList.remove("theme-switching"), 320);
     }
     setLight(next);
+  }
+  function toggleShortcuts() {
+    setShortcuts(!shortcuts);
+    try {
+      localStorage.setItem(shortcutsKey, shortcuts ? "off" : "on");
+    } catch {
+      /* Keep the choice in memory. */
+    }
   }
   const panel = (m: Market) => ({
     alerts,
@@ -1035,13 +1057,13 @@ function App() {
             </button>
             <button
               className="cmd-btn"
-              title="Command palette (Ctrl+K / ⌘K)"
-              aria-label="Open command palette"
+              title={`Command palette (${paletteKeys})`}
+              aria-label={`Open command palette, ${paletteKeys}`}
               disabled={!data}
               onClick={() => setPalette(true)}
             >
-              <Command size={14} />
-              <kbd>K</kbd>
+              <SquareTerminal size={14} />
+              <kbd>{paletteKeys}</kbd>
             </button>
             <Alerts
               store={alerts}
@@ -1200,7 +1222,6 @@ function App() {
                     <Stats
                       rows={rows}
                       watch={isWatch}
-                      category={category}
                       onSelectCategory={setCategory}
                     />
                   )}
@@ -1309,6 +1330,7 @@ function App() {
                       oddsFormat={oddsFormat}
                       order={order}
                       setOrder={setOrder}
+                      shortcuts={shortcuts}
                       toggle={toggle}
                       open={open}
                     />
@@ -1374,7 +1396,7 @@ function App() {
                 {isScreenerPage && !showWallets
                   ? `${rows.length} of ${source.length} markets · `
                   : ""}
-                All times UTC · <kbd>⌘K</kbd> commands
+                All times UTC · <kbd>{paletteKeys}</kbd> commands
               </span>
             </footer>
           </>
@@ -1404,6 +1426,8 @@ function App() {
           onSearchCatalog={setCatalog}
           onToggleTheme={() => toggleTheme()}
           onCycleOdds={cycleOdds}
+          shortcuts={shortcuts}
+          onToggleShortcuts={toggleShortcuts}
           onExportCsv={rows.length ? exportRows : undefined}
           onInspectWallet={inspectWallet}
           close={() => setPalette(false)}

@@ -234,10 +234,33 @@ export async function get<T>(path: string, signal: AbortSignal): Promise<T> {
   return res.json();
 }
 
-export const marketQuery = (id: string) => ({
+let active = 0;
+const waiting: (() => void)[] = [];
+
+/** A long watchlist must not open a request per saved market at once. */
+async function queued<T>(signal: AbortSignal, load: () => Promise<T>) {
+  if (active < 4) active++;
+  else {
+    // The finished request hands its slot over, so `active` stays the same.
+    await new Promise<void>((resolve) => waiting.push(resolve));
+  }
+  try {
+    signal.throwIfAborted();
+    return await load();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
+  }
+}
+
+/** `urgent` lets the market the user is opening skip the background queue. */
+export const marketQuery = (id: string, urgent = false) => ({
   queryKey: ["market", id],
-  queryFn: ({ signal }: { signal: AbortSignal }) =>
-    get<Market>("/" + id, signal),
+  queryFn: ({ signal }: { signal: AbortSignal }) => {
+    const load = () => get<Market>("/" + id, signal);
+    return urgent ? load() : queued(signal, load);
+  },
   staleTime: 120000,
   refetchInterval: 120000,
   refetchOnWindowFocus: true,

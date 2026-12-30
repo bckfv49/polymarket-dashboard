@@ -554,7 +554,7 @@ test("headline flashes only for a change in the displayed price and follows its 
     stream.send(book(bid, ask));
     await expect
       .poll(async () => {
-        await page.clock.runFor(20);
+        await page.clock.runFor(220);
         return quotes.first().textContent();
       })
       .toBe(Number((bid * 100).toFixed(2)) + "¢");
@@ -577,6 +577,7 @@ test("headline flashes only for a change in the displayed price and follows its 
   await page.clock.runFor(450);
   await updateBook(0.21, 0.6);
   expect(await price.getAttribute("class")).not.toMatch(/flash-/);
+  await page.clock.runFor(220);
   trade(0.65);
   await expect(price).toHaveText("65%");
   await expect(price).toHaveClass(/flash-down/);

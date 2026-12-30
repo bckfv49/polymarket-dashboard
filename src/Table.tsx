@@ -41,6 +41,16 @@ const presetDefs: [ScreenerPreset, string][] = [
   ["multi", "Multi-outcome"],
 ];
 
+const sortNames: [Sort, string][] = [
+  ["volume24h", "24h volume"],
+  ["volume", "Total volume"],
+  ["liquidity", "Liquidity"],
+  ["end", "End date"],
+  ["probability", "Probability"],
+  ["change24h", "24h change"],
+  ["question", "Name"],
+];
+
 function FilterForm({
   value,
   apply,
@@ -336,6 +346,8 @@ interface TableProps {
   sample: boolean;
   watchIds: ReadonlySet<string>;
   oddsFormat?: OddsFormat;
+  /** Single-key shortcuts can be turned off in the command palette. */
+  shortcuts: boolean;
   order: TableOrder;
   setOrder: (order: TableOrder) => void;
   toggle: (id: string) => void;
@@ -349,6 +361,7 @@ export const MarketTable = memo(function MarketTable({
   sample,
   watchIds,
   oddsFormat = "pct",
+  shortcuts,
   order,
   setOrder,
   toggle,
@@ -375,6 +388,7 @@ export const MarketTable = memo(function MarketTable({
   );
 
   useEffect(() => {
+    if (!shortcuts) return;
     function onKey(e: KeyboardEvent) {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const key = shortcutKey(e);
@@ -401,24 +415,23 @@ export const MarketTable = memo(function MarketTable({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, toggle]);
+  }, [visible, toggle, shortcuts]);
 
+  function sortBy(key: Sort) {
+    setOrder({
+      ...order,
+      sort: key,
+      desc: key === sort ? !desc : naturalDesc(key),
+    });
+    setPage(0);
+  }
   function col(key: Sort, name: string, cls = "") {
     return (
       <th
         className={cls}
         aria-sort={sort === key ? (desc ? "descending" : "ascending") : "none"}
       >
-        <button
-          onClick={() => {
-            setOrder({
-              ...order,
-              sort: key,
-              desc: key === sort ? !desc : naturalDesc(key),
-            });
-            setPage(0);
-          }}
-        >
+        <button onClick={() => sortBy(key)}>
           {name}
           {key === sort ? desc ? <ArrowDown /> : <ArrowUp /> : <ArrowUpDown />}
         </button>
@@ -427,6 +440,28 @@ export const MarketTable = memo(function MarketTable({
   }
   return (
     <section className="table-section" aria-label="Market list">
+      <div className="sort-bar">
+        <label>
+          Sort by
+          <select value={sort} onChange={(e) => sortBy(e.target.value as Sort)}>
+            {sortNames.map(([key, name]) => (
+              <option key={key} value={key}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          className="icon"
+          aria-label={
+            desc ? "Sorted high to low. Reverse" : "Sorted low to high. Reverse"
+          }
+          title="Reverse order"
+          onClick={() => sortBy(sort)}
+        >
+          {desc ? <ArrowDown /> : <ArrowUp />}
+        </button>
+      </div>
       <table className="markets">
         <thead>
           <tr>
@@ -518,10 +553,12 @@ export const MarketTable = memo(function MarketTable({
         <span>
           {offset + 1}–{offset + visible.length} of {rows.length} markets
         </span>
-        <span className="pager-hint hide-sm">
-          <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>↵</kbd> inspect · <kbd>s</kbd>{" "}
-          star
-        </span>
+        {shortcuts && (
+          <span className="pager-hint hide-sm">
+            <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>↵</kbd> inspect · <kbd>s</kbd>{" "}
+            star
+          </span>
+        )}
         <label>
           Rows
           <select

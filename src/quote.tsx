@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { clock, date, relativeTime } from "./market";
+import { useEffect, useMemo, useState } from "react";
+import { clock, date, relativeTime, type Market } from "./market";
+import { useLive, type LiveSource } from "./ws";
 
 export interface QuoteInfo {
   origin: "midpoint" | "trade" | "snapshot" | "sample";
@@ -51,4 +52,63 @@ export function QuoteAge({
       {late && ` · ${warning}`}
     </span>
   );
+}
+
+export interface QuoteFeed {
+  market: Market;
+  source: LiveSource;
+  sample: boolean;
+  stale: boolean;
+  /** When the overview was read. Markets loaded separately carry their own time. */
+  timestamp: number;
+}
+
+/** The price on screen, taken from the live book, the last trade or the snapshot. */
+export function useQuote({
+  market: m,
+  source,
+  sample,
+  stale,
+  timestamp,
+}: QuoteFeed) {
+  const live = useLive(source);
+  const mid =
+    live.bid !== null &&
+    live.ask !== null &&
+    live.ask >= live.bid &&
+    live.ask - live.bid <= 0.1 + Number.EPSILON
+      ? (live.bid + live.ask) / 2
+      : null;
+  const origin: QuoteInfo["origin"] =
+    mid !== null
+      ? "midpoint"
+      : live.lastPrice !== null
+        ? "trade"
+        : sample
+          ? "sample"
+          : "snapshot";
+  const observed =
+    origin === "midpoint"
+      ? live.eventAt
+        ? Math.floor(live.eventAt / 1000)
+        : live.updatedAt
+      : origin === "trade"
+        ? live.tradeAt
+        : null;
+  const price = mid ?? live.lastPrice ?? m.probability;
+  const at = observed ?? m.asOf ?? timestamp;
+  const info = useMemo<QuoteInfo>(
+    () => ({ origin, at, stale }),
+    [origin, at, stale],
+  );
+  const alert = useMemo(
+    () => ({
+      id: m.id,
+      price,
+      at,
+      live: origin === "midpoint" || origin === "trade",
+    }),
+    [m.id, price, at, origin],
+  );
+  return { live, price, info, alert };
 }

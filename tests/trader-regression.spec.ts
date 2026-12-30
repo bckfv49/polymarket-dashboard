@@ -27,7 +27,8 @@ test("keyboard search reopens after Escape and accepts uppercase wallet addresse
   await input.press("ArrowDown");
   await expect(option).toBeVisible();
   await input.press("ArrowDown");
-  await expect(option).toBeFocused();
+  await expect(input).toBeFocused();
+  await expect(option).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Escape");
   await input.fill("0X" + "A".repeat(40));
   await input.press("Enter");

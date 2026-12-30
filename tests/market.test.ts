@@ -385,10 +385,10 @@ test("trader analyzer computes edge score, drawdown, win rate, entry DNA and tag
   assert.equal(res.maxDrawdownUsd, 10000);
   assert.equal(res.profitableDaysPct, 75);
   assert.ok(res.edgeScore! >= 70 && res.edgeScore! <= 100);
-  assert.ok(res.tags.includes("House money"));
+  assert.ok(res.tags.includes("Deposits recovered"));
   assert.ok(res.tags.includes("Diamond tier"));
   assert.ok(res.tags.includes("Market maker"));
-  assert.ok(res.tags.includes("Dry powder"));
+  assert.ok(res.tags.includes("Cash available"));
   assert.equal(formatHoldTime(0.5), "30m");
   assert.equal(formatHoldTime(12), "12.0h");
   assert.equal(formatHoldTime(72), "3.0d");

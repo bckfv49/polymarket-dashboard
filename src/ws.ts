@@ -1,7 +1,9 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 const CLOB_WS = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
 const IDLE_TIMEOUT_MS = 25_000;
+// Busy books change dozens of times a second. Nobody reads faster than this.
+const PUBLISH_MS = 220;
 
 export interface LiveQuote {
   connected: boolean;
@@ -50,14 +52,41 @@ function parseLevels(rows: unknown, desc: boolean): [number, number][] | null {
   return out;
 }
 
-export function useLiveQuote(
+export interface LiveSource {
+  get: () => LiveQuote;
+  subscribe: (notify: () => void) => () => void;
+}
+
+function createSource() {
+  let value = emptyState;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set(next: LiveQuote) {
+      if (next === value) return;
+      value = next;
+      listeners.forEach((notify) => notify());
+    },
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => listeners.delete(notify);
+    },
+  };
+}
+
+/** Re-renders the calling component on every published tick. */
+export const useLive = (source: LiveSource) =>
+  useSyncExternalStore(source.subscribe, source.get);
+
+/** Streams one contract. The caller itself does not re-render on ticks. */
+export function useLiveSource(
   tokenId: string | null | undefined,
   enabled: boolean,
-): LiveQuote {
-  const [state, setState] = useState<LiveQuote>(emptyState);
+): LiveSource {
+  const [source] = useState(createSource);
 
   useLayoutEffect(() => {
-    setState(emptyState);
+    source.set(emptyState);
     if (!enabled || !tokenId || typeof WebSocket === "undefined") return;
 
     let closed = false;
@@ -67,7 +96,9 @@ export function useLiveQuote(
     let pingTimer: number | undefined;
     let idleTimer: number | undefined;
     let retryTimer: number | undefined;
-    let flushFrame: number | undefined;
+    let publishTimer: number | undefined;
+    let publishedAt = -Infinity;
+    let trade: Pick<LiveQuote, "lastPrice" | "tradeAt"> | null = null;
     let eventAt: number | null = null;
     // Keep all levels so deleting the best quote promotes the next level into the top 20.
     let book: {
@@ -77,40 +108,38 @@ export function useLiveQuote(
       seq: number | null;
     } | null = null;
 
-    function publishBook() {
-      flushFrame = undefined;
-      if (closed || !book) return;
+    function publish() {
+      cancelPendingPublish();
+      if (closed || (!book && !trade)) return;
       healthySince ??= Date.now();
-      const bids = book.bids.slice(0, 20);
-      const asks = book.asks.slice(0, 20);
-      const bid = bids[0]?.[0] ?? null;
-      const ask = asks[0]?.[0] ?? null;
-      setState((cur) => ({
-        ...cur,
-        connected: true,
-        bids,
-        asks,
-        bid,
-        ask,
-        updatedAt: Math.floor(Date.now() / 1000),
-        eventAt,
-      }));
+      publishedAt = performance.now();
+      let next: LiveQuote = { ...source.get(), ...trade, connected: true };
+      if (book) {
+        const bids = book.bids.slice(0, 20);
+        const asks = book.asks.slice(0, 20);
+        next = {
+          ...next,
+          bids,
+          asks,
+          bid: bids[0]?.[0] ?? null,
+          ask: asks[0]?.[0] ?? null,
+          updatedAt: Math.floor(Date.now() / 1000),
+          eventAt,
+        };
+      }
+      source.set(next);
     }
 
-    function schedulePublishBook() {
-      if (flushFrame !== undefined) return;
-      if (typeof window.requestAnimationFrame === "function") {
-        flushFrame = window.requestAnimationFrame(publishBook);
-      } else {
-        publishBook();
-      }
+    function schedulePublish() {
+      if (publishTimer !== undefined) return;
+      const wait = publishedAt + PUBLISH_MS - performance.now();
+      if (wait <= 0) publish();
+      else publishTimer = window.setTimeout(publish, wait);
     }
 
     function cancelPendingPublish() {
-      if (flushFrame !== undefined) {
-        window.cancelAnimationFrame(flushFrame);
-        flushFrame = undefined;
-      }
+      window.clearTimeout(publishTimer);
+      publishTimer = undefined;
     }
 
     function noteEventTime(value: unknown) {
@@ -140,8 +169,7 @@ export function useLiveQuote(
           return;
         book = { bids, asks, epoch: msg.epoch, seq };
         noteEventTime(msg.timestamp);
-        cancelPendingPublish();
-        publishBook();
+        schedulePublish();
         return;
       }
 
@@ -191,7 +219,7 @@ export function useLiveQuote(
           }
           if (index < 20) changed = true;
         }
-        if (changed) schedulePublishBook();
+        if (changed) schedulePublish();
         return;
       }
 
@@ -199,15 +227,13 @@ export function useLiveQuote(
         const p = quoteNumber(msg.price);
         const stamp = quoteNumber(msg.timestamp);
         if (Number.isFinite(p) && p >= 0 && p <= 1) {
-          healthySince ??= Date.now();
-          setState((cur) => ({
-            ...cur,
-            connected: true,
+          trade = {
             lastPrice: p,
             tradeAt: Math.floor(
               (stamp > 0 && stamp < 1e14 ? stamp : Date.now()) / 1000,
             ),
-          }));
+          };
+          schedulePublish();
         }
       }
     }
@@ -217,10 +243,12 @@ export function useLiveQuote(
       window.clearTimeout(idleTimer);
       window.clearTimeout(retryTimer);
       cancelPendingPublish();
+      publishedAt = -Infinity;
       healthySince = null;
       const socket = ws;
       ws = null;
       book = null;
+      trade = null;
       if (
         socket &&
         (socket.readyState === WebSocket.OPEN ||
@@ -235,7 +263,7 @@ export function useLiveQuote(
       if (healthySince !== null && Date.now() - healthySince >= 30000)
         retryDelay = 1000;
       teardownSocket();
-      setState({ ...emptyState, eventAt });
+      source.set({ ...emptyState, eventAt });
       if (closed || document.hidden) return;
       retryTimer = window.setTimeout(connect, retryDelay);
       retryDelay = Math.min(30000, retryDelay * 2);
@@ -304,7 +332,7 @@ export function useLiveQuote(
       if (closed) return;
       if (document.hidden) {
         teardownSocket();
-        setState({ ...emptyState, eventAt });
+        source.set({ ...emptyState, eventAt });
       } else if (!ws) {
         retryDelay = 1000;
         connect();
@@ -326,7 +354,7 @@ export function useLiveQuote(
       window.removeEventListener("online", onOnline);
       teardownSocket();
     };
-  }, [tokenId, enabled]);
+  }, [source, tokenId, enabled]);
 
-  return state;
+  return source;
 }

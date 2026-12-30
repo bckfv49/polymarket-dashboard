@@ -28,6 +28,10 @@ export function liveFeedUrl() {
   return url.href;
 }
 
+export const paletteKeys = /Mac|iPhone|iPad/.test(navigator.platform)
+  ? "⌘K"
+  : "Ctrl+K";
+
 export function shortcutKey(e: KeyboardEvent) {
   // AltGr reports Ctrl+Alt and still types text.
   const command = (e.ctrlKey || e.metaKey) && !e.altKey;

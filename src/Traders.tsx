@@ -1,12 +1,18 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
+  ArrowUpToLine,
   Award,
+  ChartNoAxesCombined,
+  ChartPie,
+  ChartSpline,
   ExternalLink,
   History,
+  Percent,
   Search,
   Trophy,
   UserSearch,
+  Users,
   Wallet,
   X,
 } from "lucide-react";
@@ -52,6 +58,7 @@ function TraderSearch({
   const [queryInput, setQueryInput] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [walletError, setWalletError] = useState("");
+  const [activeWallet, setActiveWallet] = useState("");
 
   const trimmed = queryInput.trim();
   const isAddress = walletRe.test(trimmed);
@@ -64,11 +71,19 @@ function TraderSearch({
     showDropdown &&
     options.length > 0 &&
     (showRecent || profileSearch.isSuccess);
+  const activeIndex = hasOptions
+    ? options.findIndex((hit) => hit.wallet === activeWallet)
+    : -1;
+  const activeOption = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    activeOption.current?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex]);
 
   function inspect(wallet: string, name?: string) {
     request.current++;
     input.current?.blur();
     setSearchOpen(false);
+    setActiveWallet("");
     setWalletError("");
     setQueryInput("");
     onSearchResult(wallet, name);
@@ -76,6 +91,8 @@ function TraderSearch({
 
   async function submitLookup(e: React.FormEvent) {
     e.preventDefault();
+    const chosen = options[activeIndex];
+    if (chosen) return inspect(chosen.wallet, chosen.name);
     if (isAddress) return inspect(trimmed.toLowerCase());
     if (trimmed.length < 2) {
       setWalletError("Enter a trader username or 42-character 0x address");
@@ -113,24 +130,20 @@ function TraderSearch({
           e.stopPropagation();
           input.current?.focus();
           setSearchOpen(false);
+          setActiveWallet("");
           setWalletError("");
         } else if (
           showDropdown &&
           (e.key === "ArrowDown" || e.key === "ArrowUp")
         ) {
-          const rows = Array.from(
-            e.currentTarget.querySelectorAll<HTMLButtonElement>(
-              '[role="option"]',
-            ),
-          );
-          if (!rows.length) return;
+          if (!hasOptions || e.target !== input.current) return;
           e.preventDefault();
-          const index = rows.findIndex((row) => row === e.target);
+          // One step above the first option returns to the typed text.
           const next =
             e.key === "ArrowDown"
-              ? Math.min(index + 1, rows.length - 1)
-              : index - 1;
-          (rows[next] ?? input.current)?.focus();
+              ? Math.min(activeIndex + 1, options.length - 1)
+              : activeIndex - 1;
+          setActiveWallet(options[next]?.wallet ?? "");
         }
       }}
       onBlur={(e) => {
@@ -149,6 +162,9 @@ function TraderSearch({
             aria-autocomplete="list"
             aria-expanded={hasOptions}
             aria-controls={hasOptions ? listId : undefined}
+            aria-activedescendant={
+              activeIndex >= 0 ? listId + "-" + activeIndex : undefined
+            }
             placeholder="Trader username or 0x… wallet"
             value={queryInput}
             maxLength={60}
@@ -160,6 +176,7 @@ function TraderSearch({
             onChange={(e) => {
               request.current++;
               setSearchOpen(true);
+              setActiveWallet("");
               setQueryInput(e.target.value);
               if (walletError) setWalletError("");
             }}
@@ -225,8 +242,13 @@ function TraderSearch({
             ) : !options.length ? (
               <p className="muted">No profiles matched “{trimmed}”</p>
             ) : (
-              options.map((hit) => (
+              options.map((hit, i) => (
                 <button
+                  id={listId + "-" + i}
+                  ref={i === activeIndex ? activeOption : undefined}
+                  type="button"
+                  tabIndex={-1}
+                  aria-selected={i === activeIndex}
                   onMouseDown={(e) => e.preventDefault()}
                   key={hit.wallet}
                   role="option"
@@ -245,7 +267,7 @@ function TraderSearch({
                     </small>
                   </span>
                   <span className="inspect-cue">
-                    Dossier <ArrowUpRight size={13} />
+                    Profile <ArrowUpRight size={13} />
                   </span>
                 </button>
               ))
@@ -337,14 +359,20 @@ export function TradersView({
       {boardTab === "leaderboard" ? (
         <dl className="stats ledger" aria-label="Leaderboard summary">
           <div>
-            <dt>Ranked traders</dt>
+            <dt>
+              <Users />
+              Ranked traders
+            </dt>
             <dd>{board.isSuccess ? summary.count : "—"}</dd>
             <dd className="stat-note">
               {category === "OVERALL" ? "All sectors" : sector} · {windowLabel}
             </dd>
           </div>
           <div>
-            <dt>Combined PnL</dt>
+            <dt>
+              <ChartSpline />
+              Combined PnL
+            </dt>
             <dd
               className={
                 !hasRankings ? "" : summary.totalPnl >= 0 ? "up" : "down"
@@ -357,12 +385,18 @@ export function TradersView({
             <dd className="stat-note">Ranked traders only</dd>
           </div>
           <div>
-            <dt>Combined volume</dt>
+            <dt>
+              <ChartNoAxesCombined />
+              Combined volume
+            </dt>
             <dd>{hasRankings ? money(summary.totalVol) : "—"}</dd>
             <dd className="stat-note">Notional traded</dd>
           </div>
           <div>
-            <dt>Median PnL</dt>
+            <dt>
+              <ChartPie />
+              Median PnL
+            </dt>
             <dd
               className={
                 !hasRankings ? "" : summary.medianPnl >= 0 ? "up" : "down"
@@ -378,28 +412,40 @@ export function TradersView({
       ) : (
         <dl className="stats ledger" aria-label="Biggest wins summary">
           <div>
-            <dt>Resolved wins</dt>
+            <dt>
+              <Award />
+              Resolved wins
+            </dt>
             <dd>{winners.isSuccess ? winnerSummary.count : "—"}</dd>
             <dd className="stat-note">
               {category === "OVERALL" ? "All sectors" : sector} · {windowLabel}
             </dd>
           </div>
           <div>
-            <dt>Largest single win</dt>
+            <dt>
+              <ArrowUpToLine />
+              Largest single win
+            </dt>
             <dd className={hasWins ? "up" : ""}>
               {hasWins ? "+" + money(winnerSummary.topWin) : "—"}
             </dd>
             <dd className="stat-note">Profit on one contract</dd>
           </div>
           <div>
-            <dt>Combined profits</dt>
+            <dt>
+              <ChartSpline />
+              Combined profits
+            </dt>
             <dd className={hasWins ? "up" : ""}>
               {hasWins ? "+" + money(winnerSummary.totalPnl) : "—"}
             </dd>
             <dd className="stat-note">Displayed wins</dd>
           </div>
           <div>
-            <dt>Peak return multiple</dt>
+            <dt>
+              <Percent />
+              Peak return multiple
+            </dt>
             <dd className={hasWins && winnerSummary.topMult > 0 ? "up" : ""}>
               {!hasWins
                 ? "—"
@@ -554,7 +600,7 @@ export function TradersView({
                     </td>
                     <td className="action-col">
                       <span className="inspect-cue">
-                        Dossier <ArrowUpRight size={14} />
+                        Profile <ArrowUpRight size={14} />
                       </span>
                     </td>
                   </tr>

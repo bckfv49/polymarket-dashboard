@@ -1,5 +1,15 @@
 import { useMemo, useState } from "react";
-import { Activity, RefreshCw, Search, Star, Wallet, X } from "lucide-react";
+import {
+  Activity,
+  ArrowLeftRight,
+  ArrowUpToLine,
+  ChartNoAxesCombined,
+  RefreshCw,
+  Search,
+  Star,
+  Wallet,
+  X,
+} from "lucide-react";
 import { useFlow, type FlowTrade } from "./api";
 import {
   clock,
@@ -119,7 +129,10 @@ export function FlowView({
     <div className="view-stack">
       <dl className="stats ledger" aria-label="Whale tape summary">
         <div>
-          <dt>Tape volume</dt>
+          <dt>
+            <ChartNoAxesCombined />
+            Tape volume
+          </dt>
           <dd>{hasFlow ? money(metrics.totalUsd) : "—"}</dd>
           <dd className="stat-note">
             {hasFlow
@@ -130,7 +143,10 @@ export function FlowView({
           </dd>
         </div>
         <div>
-          <dt>Buy vs sell flow</dt>
+          <dt>
+            <ArrowLeftRight />
+            Buy vs sell flow
+          </dt>
           <dd className={buyPct === null ? "" : buyPct >= 50 ? "up" : "down"}>
             {buyPct === null ? "—" : buyPct.toFixed(0) + "% buy"}
           </dd>
@@ -141,12 +157,18 @@ export function FlowView({
           )}
         </div>
         <div>
-          <dt>Largest fill</dt>
+          <dt>
+            <ArrowUpToLine />
+            Largest fill
+          </dt>
           <dd>{hasFlow && filtered.length ? money(metrics.maxFill) : "—"}</dd>
           <dd className="stat-note">Minimum {money(minAmount)}</dd>
         </div>
         <div>
-          <dt>Active wallets</dt>
+          <dt>
+            <Wallet />
+            Active wallets
+          </dt>
           <dd>{hasFlow ? metrics.wallets : "—"}</dd>
           <dd className="stat-note">Unique addresses</dd>
         </div>

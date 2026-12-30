@@ -244,7 +244,7 @@ export function analyzeTrader(
     ? (holdHours[mid] + holdHours[holdHours.length - 1 - mid]) / 2
     : null;
 
-  // Entry price DNA across open + closed positions
+  // Entry price mix across open + closed positions
   let entryCount = 0;
   let entrySum = 0;
   let longshots = 0;
@@ -356,12 +356,12 @@ export function analyzeTrader(
 
   // Behavioral badges
   const tags: string[] = [];
-  if (houseMoney) tags.push("House money");
+  if (houseMoney) tags.push("Deposits recovered");
   if (input.takerTierName) tags.push(input.takerTierName + " tier");
   if ((makerRebate ?? 0) >= 1000) tags.push("Market maker");
   if ((netFeeDelta ?? 0) > 0 && (walletIncome ?? 0) >= 250)
     tags.push("Fee net positive");
-  if (cash >= 25000 && (cashSharePct ?? 0) >= 30) tags.push("Dry powder");
+  if (cash >= 25000 && (cashSharePct ?? 0) >= 30) tags.push("Cash available");
   if (entryCount >= 5 && avgEntryPrice !== null) {
     if (avgEntryPrice < 0.28) tags.push("Longshot hunter");
     else if (avgEntryPrice > 0.72) tags.push("Favorite grinder");

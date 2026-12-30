@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, ExternalLink, Radio, Wallet } from "lucide-react";
 import { get, useHolders } from "./api";
@@ -20,8 +20,8 @@ import {
 } from "./market";
 import { chartPointer, useChartWidth } from "./chartPointer";
 import { Change, Segments } from "./ui";
-import { QuoteAge, type QuoteInfo } from "./quote";
-import type { LiveQuote } from "./ws";
+import { QuoteAge, useQuote, type QuoteFeed } from "./quote";
+import { useLive, type LiveSource } from "./ws";
 
 type Book = {
   bids: [number, number][];
@@ -234,17 +234,18 @@ function DepthChart({
 function Depth({
   id,
   label,
-  live,
+  source,
   paused = false,
 }: {
   id: string;
   label: string;
-  live?: LiveQuote;
+  source: LiveSource;
   paused?: boolean;
 }) {
-  const streamingBook = Boolean(live?.connected && live?.bids && live?.asks);
+  const live = useLive(source);
+  const streamingBook = !!(live.connected && live.bids && live.asks);
   const needsBook = !paused && !streamingBook;
-  const streamedAt = live?.eventAt ?? null;
+  const streamedAt = live.eventAt ?? null;
   const snapshot = useQuery({
     // Switching sources detaches the old query and cancels any in-flight snapshot.
     queryKey: ["book", id, needsBook],
@@ -269,9 +270,9 @@ function Depth({
   const size = Number(amount);
   const validAmount = size >= 10 && size <= 1_000_000;
 
-  const bids = live?.bids ?? data?.bids;
-  const asks = live?.asks ?? data?.asks;
-  const stamp = live?.updatedAt ?? data?.timestamp ?? 0;
+  const bids = live.bids ?? data?.bids;
+  const asks = live.asks ?? data?.asks;
+  const stamp = live.updatedAt ?? data?.timestamp ?? 0;
 
   const totals = useMemo(() => {
     const bList = bids ?? [];
@@ -331,13 +332,13 @@ function Depth({
               ? "Crossed book"
               : "Spread " + cents(askRows[0][0] - bidRows[0][0])}{" "}
           {stamp > 0 && "· " + clock(stamp) + " UTC"}
-          {live?.updatedAt && (
+          {live.updatedAt && (
             <span className="ws-pill" title="Live CLOB WebSocket feed">
               <Radio size={12} /> Stream
             </span>
           )}
         </p>
-        {isError && !live?.bids && (
+        {isError && !live.bids && (
           <p role="status">
             Last available order book.{" "}
             <button
@@ -467,18 +468,21 @@ function Depth({
       <div className="depth">
         {[bidRows, askRows].map((side, i) => {
           let running = 0;
+          let value = 0;
           return (
             <table key={i}>
               <thead>
                 <tr>
                   <th>{i ? "Ask" : "Bid"}</th>
                   <th>Shares</th>
-                  <th className="hide-sm">Total ($)</th>
+                  <th className="hide-sm">Value</th>
+                  <th>Total value</th>
                 </tr>
               </thead>
               <tbody>
                 {side.map(([p, s]) => {
                   running += s;
+                  value += p * s;
                   return (
                     <tr key={p}>
                       <td className={i ? "down" : "up"}>
@@ -492,6 +496,7 @@ function Depth({
                       </td>
                       <td>{shares(s)}</td>
                       <td className="hide-sm muted">{money(p * s)}</td>
+                      <td title={dollars(value)}>{money(value)}</td>
                     </tr>
                   );
                 })}
@@ -504,7 +509,7 @@ function Depth({
   );
 }
 
-function Trades({
+const Trades = memo(function Trades({
   market,
   paused = false,
 }: {
@@ -608,7 +613,7 @@ function Trades({
         role="region"
         aria-label="Recent trades"
       >
-        <table>
+        <table className="trades-table">
           <thead>
             <tr>
               <th>Time (UTC)</th>
@@ -640,9 +645,9 @@ function Trades({
       </div>
     </>
   );
-}
+});
 
-function Holders({
+const Holders = memo(function Holders({
   market,
   onInspectWallet,
 }: {
@@ -775,7 +780,7 @@ function Holders({
                           <button
                             className="holder-btn"
                             onClick={() => onInspectWallet(h.wallet, h.name)}
-                            title={"Inspect dossier " + h.wallet}
+                            title={"Open profile " + h.wallet}
                           >
                             <Wallet size={13} />
                             <span>{h.name}</span>
@@ -823,26 +828,20 @@ function Holders({
       )}
     </>
   );
-}
+});
 
 function Calculator({
-  market,
-  live,
-  quote,
+  feed,
   oddsFormat,
 }: {
-  market: Market;
-  live?: LiveQuote;
-  quote: QuoteInfo;
+  feed: QuoteFeed;
   oddsFormat: OddsFormat;
 }) {
+  const { market } = feed;
+  const { live, price, info } = useQuote(feed);
   const [estimate, setEstimate] = useState<number>();
   const fairPct =
-    estimate ??
-    Math.min(
-      99.9,
-      Math.max(0.1, Number((market.probability * 100).toFixed(2))),
-    );
+    estimate ?? Math.min(99.9, Math.max(0.1, Number((price * 100).toFixed(2))));
   const [amount, setAmount] = useState("1000");
   const bankroll = Number(amount);
   const validAmount = bankroll >= 10 && bankroll <= 10000000;
@@ -870,11 +869,11 @@ function Calculator({
           onChange={(e) => setEstimate(Number(e.target.value))}
         />
         <div className="calc-hints mono muted">
-          <span>Market: {pct(market.probability, 1)}</span>
-          <span>Decimal: {formatOdds(market.probability, "dec")}</span>
-          <span>US: {formatOdds(market.probability, "us")}</span>
+          <span>Market: {pct(price, 1)}</span>
+          <span>Decimal: {formatOdds(price, "dec")}</span>
+          <span>US: {formatOdds(price, "us")}</span>
           <QuoteAge
-            quote={quote}
+            quote={info}
             warning="This price may be out of date, so treat the signal with care"
           />
         </div>
@@ -903,8 +902,7 @@ function Calculator({
       </div>
     );
 
-  const { bid, ask } =
-    live?.connected && live.bids && live.asks ? live : market;
+  const { bid, ask } = live.connected && live.bids && live.asks ? live : market;
   const fair = Number((estimate / 100).toFixed(4));
   const calc = kellyMetrics({ bid, ask }, fair, bankroll);
   const { side, entryPrice } = calc;
@@ -1026,7 +1024,13 @@ function Calculator({
   );
 }
 
-function Prices({ market, rows }: { market: Market; rows: Point[] }) {
+const Prices = memo(function Prices({
+  market,
+  rows,
+}: {
+  market: Market;
+  rows: Point[];
+}) {
   if (!rows.length)
     return <p role="status">No price points for this period.</p>;
   const exportPrices = () =>
@@ -1067,33 +1071,28 @@ function Prices({ market, rows }: { market: Market; rows: Point[] }) {
       </div>
     </>
   );
-}
+});
 
-export function Details({
-  market: m,
+export const Details = memo(function Details({
+  feed,
   points,
   related,
   choose,
   range,
-  sample,
   paused = false,
   oddsFormat = "pct",
-  live,
-  quote,
   onInspectWallet,
 }: {
-  market: Market;
+  feed: QuoteFeed;
   points: Point[];
   related: Market[];
   choose: (market: Market) => void;
   range: Range;
-  sample: boolean;
   paused?: boolean;
   oddsFormat?: OddsFormat;
-  live?: LiveQuote;
-  quote: QuoteInfo;
   onInspectWallet?: (wallet: string, label?: string) => void;
 }) {
+  const { market: m, source, sample } = feed;
   const rows = useMemo(
     () => windowPoints(points, range, points.at(-1)?.[0] ?? 0),
     [points, range],
@@ -1190,20 +1189,19 @@ export function Details({
       </div>
       <div key={tab} className="tab-content tab-stage">
         {tab === "Order book" && (
-          <Depth id={m.id} label={m.outcomes[0]} live={live} paused={paused} />
+          <Depth
+            id={m.id}
+            label={m.outcomes[0]}
+            source={source}
+            paused={paused}
+          />
         )}
         {tab === "Trades" && <Trades market={m} paused={paused} />}
         {tab === "Holders" && (
           <Holders market={m} onInspectWallet={onInspectWallet} />
         )}
         {tab === "Calculator" && (
-          <Calculator
-            key={m.id}
-            market={m}
-            live={live}
-            quote={quote}
-            oddsFormat={oddsFormat}
-          />
+          <Calculator key={m.id} feed={feed} oddsFormat={oddsFormat} />
         )}
         {tab === "Prices" && <Prices market={m} rows={rows} />}
         {tab === "Related" && (
@@ -1233,4 +1231,4 @@ export function Details({
       </div>
     </div>
   );
-}
+});

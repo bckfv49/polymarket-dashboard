@@ -4,6 +4,7 @@ import {
   Box,
   Download,
   Flame,
+  Keyboard,
   Layers,
   LayoutGrid,
   Moon,
@@ -39,6 +40,8 @@ interface PaletteProps {
   onSearchCatalog: (term: string) => void;
   onToggleTheme: () => void;
   onCycleOdds: () => void;
+  shortcuts: boolean;
+  onToggleShortcuts: () => void;
   onExportCsv?: () => void;
   onInspectWallet: (wallet: string, label?: string) => void;
   close: () => void;
@@ -65,6 +68,8 @@ export function CommandPalette({
   onSearchCatalog,
   onToggleTheme,
   onCycleOdds,
+  shortcuts,
+  onToggleShortcuts,
   onExportCsv,
   onInspectWallet,
   close,
@@ -86,7 +91,7 @@ export function CommandPalette({
         id: "wallet:" + q,
         group: "Wallet",
         label: "Inspect wallet " + shortWallet(q),
-        meta: "Dossier & deposits",
+        meta: "Profile & deposits",
         icon: <Wallet size={16} />,
         run: () => {
           close();
@@ -264,6 +269,19 @@ export function CommandPalette({
         },
       },
     ];
+    navActions.push({
+      id: "action:shortcuts",
+      group: "Actions",
+      label: shortcuts
+        ? "Turn off single-key shortcuts"
+        : "Turn on single-key shortcuts",
+      meta: "1–5 / j k s",
+      icon: <Keyboard size={16} />,
+      run: () => {
+        onToggleShortcuts();
+        close();
+      },
+    });
     if (onExportCsv)
       navActions.push({
         id: "action:csv",
@@ -315,6 +333,8 @@ export function CommandPalette({
     onSearchCatalog,
     onCycleOdds,
     onToggleTheme,
+    shortcuts,
+    onToggleShortcuts,
     onExportCsv,
   ]);
 
@@ -422,12 +442,16 @@ export function CommandPalette({
           <span>
             <kbd>↵</kbd> run
           </span>
-          <span>
-            <kbd>/</kbd> table filter
-          </span>
-          <span>
-            <kbd>j</kbd>/<kbd>k</kbd> rows
-          </span>
+          {shortcuts && (
+            <>
+              <span>
+                <kbd>/</kbd> table filter
+              </span>
+              <span>
+                <kbd>j</kbd>/<kbd>k</kbd> rows
+              </span>
+            </>
+          )}
         </div>
       </div>
     </Modal>

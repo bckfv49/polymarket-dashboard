@@ -1,5 +1,11 @@
 import { useMemo, useRef, useState } from "react";
-import { Minus, Plus, RotateCcw } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Minus,
+  Plus,
+  RotateCcw,
+} from "lucide-react";
 import {
   day,
   formatOdds,
@@ -85,6 +91,7 @@ export function Landscape({
 }: Props) {
   const [view, setView] = useState(home);
   const [selected, setSelected] = useState("");
+  const [announced, setAnnounced] = useState("");
   const [colorMode, setColorMode] = useState<
     "probability" | "change" | "category"
   >("probability");
@@ -124,6 +131,9 @@ export function Landscape({
     [cloud],
   );
 
+  // Stepping follows volume, because the drawing order changes as the plot turns.
+  const ordered = useMemo(() => rank(cloud, "volume", true), [cloud]);
+
   const { rotation: r, tilt, zoom } = view;
   const project = (pos: Position) => projectPoint(pos, r, tilt, zoom);
 
@@ -154,6 +164,16 @@ export function Landscape({
     return ranked.slice(0, 7);
   }, [rows, metric]);
 
+  function step(to: (index: number) => number) {
+    if (!active) return;
+    const index = to(ordered.indexOf(active));
+    const next =
+      ordered[Math.max(0, Math.min(ordered.length - 1, index))] ?? active;
+    setSelected(next.id);
+    setAnnounced(
+      `${next.question}. ${next.outcomes[0]} ${formatOdds(next.probability, oddsFormat)}, volume ${money(next.volume)}, ${days(next)} days left. ${ordered.indexOf(next) + 1} of ${ordered.length}`,
+    );
+  }
   function line(a: Position, b: Position) {
     const p = project(a),
       q = project(b);
@@ -212,7 +232,7 @@ export function Landscape({
               viewBox="0 -24 740 508"
               tabIndex={0}
               role="img"
-              aria-label="3D market landscape, drag or use the arrow keys to rotate"
+              aria-label="3D market landscape, drag or use the arrow keys to rotate, Page Up and Page Down to change the contract, Enter to open it"
               onPointerDown={(e) => {
                 if (!e.isPrimary || e.button !== 0) return;
                 drag.current = {
@@ -258,6 +278,17 @@ export function Landscape({
                 if (e.shiftKey && delta) zoomBy(delta < 0 ? 0.1 : -0.1);
               }}
               onKeyDown={(e) => {
+                const jump = {
+                  PageDown: (i: number) => i + 1,
+                  PageUp: (i: number) => i - 1,
+                  Home: () => 0,
+                  End: () => ordered.length - 1,
+                }[e.key];
+                if (jump) {
+                  e.preventDefault();
+                  return step(jump);
+                }
+                if (e.key === "Enter") return open(active);
                 if (!e.key.startsWith("Arrow")) return;
                 e.preventDefault();
                 setView({
@@ -340,18 +371,39 @@ export function Landscape({
                 />
               ))}
             </svg>
-            <button className="map-value" onClick={() => open(active)}>
-              <Thumbnail m={active} />
-              <span>
-                {active.question}
-                <small>
-                  {active.outcomes[0]}{" "}
-                  {formatOdds(active.probability, oddsFormat)} · Vol{" "}
-                  {money(active.volume)} · Liq {money(active.liquidity)} ·{" "}
-                  {days(active)}d
-                </small>
-              </span>
-            </button>
+            <div className="map-selection">
+              <button
+                className="icon"
+                aria-label="Previous contract by volume"
+                disabled={active === ordered[0]}
+                onClick={() => step((i) => i - 1)}
+              >
+                <ChevronLeft />
+              </button>
+              <button className="map-value" onClick={() => open(active)}>
+                <Thumbnail m={active} />
+                <span>
+                  {active.question}
+                  <small>
+                    {active.outcomes[0]}{" "}
+                    {formatOdds(active.probability, oddsFormat)} · Vol{" "}
+                    {money(active.volume)} · Liq {money(active.liquidity)} ·{" "}
+                    {days(active)}d
+                  </small>
+                </span>
+              </button>
+              <button
+                className="icon"
+                aria-label="Next contract by volume"
+                disabled={active === ordered.at(-1)}
+                onClick={() => step((i) => i + 1)}
+              >
+                <ChevronRight />
+              </button>
+            </div>
+            <span className="sr-only" role="status">
+              {announced}
+            </span>
             <p>
               Drag to rotate · Height shows days left ·{" "}
               {colorMode === "probability"

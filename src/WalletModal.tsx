@@ -1614,7 +1614,7 @@ function DepositsTab({
           </dd>
           <dd className="stat-note">
             {summary.houseMoney
-              ? "Playing on house money"
+              ? "Deposits recovered"
               : summary.truncated
                 ? "Loaded transfers only"
                 : "Deposits minus withdrawals"}
@@ -1789,7 +1789,9 @@ function PositionsTable({
       role="region"
       aria-label={closed ? "Closed positions" : "Open positions"}
     >
-      <table className="compact-table">
+      <table
+        className={"compact-table positions-table" + (closed ? " closed" : "")}
+      >
         <thead>
           <tr>
             <th>Market</th>
@@ -1833,7 +1835,7 @@ function PositionsTable({
                     </small>
                   )}
                 </td>
-                <td>
+                <td className="pos-side">
                   <span
                     className={
                       "badge " +
@@ -1843,23 +1845,29 @@ function PositionsTable({
                     {pos.outcome || "Yes"}
                   </span>
                 </td>
-                <td className="mono">
+                <td className="mono pos-shares">
                   {pos.size.toLocaleString("en-US", {
                     maximumFractionDigits: 1,
                   })}
                 </td>
-                <td className="mono">{formatOdds(pos.avgPrice, oddsFormat)}</td>
-                <td className="mono">
+                <td className="mono pos-entry">
+                  {formatOdds(pos.avgPrice, oddsFormat)}
+                </td>
+                <td className="mono pos-now">
                   {closed
                     ? formatHoldTime(holdH)
                     : formatOdds(pos.currentPrice, oddsFormat)}
                 </td>
                 {!closed && (
-                  <td className="mono" title={dollars(pos.value)}>
+                  <td className="mono pos-value" title={dollars(pos.value)}>
                     {money(pos.value)}
                   </td>
                 )}
-                <td className={"mono " + (pos.pnl ? amountTone(pos.pnl) : "")}>
+                <td
+                  className={
+                    "mono pos-pnl " + (pos.pnl ? amountTone(pos.pnl) : "")
+                  }
+                >
                   {signedMoney(pos.pnl)}
                   {pos.pnlPct !== null && (
                     <span className="muted">
@@ -2418,7 +2426,7 @@ export function WalletModal({
                     </section>
 
                     <section className="subcard">
-                      <h3>Risk &amp; trading DNA</h3>
+                      <h3>Risk profile</h3>
                       <dl className="dna-grid">
                         <div>
                           <dt>Peak PnL</dt>
@@ -2502,7 +2510,9 @@ export function WalletModal({
 
                       {data.balances && (
                         <div className="cash-breakdown">
-                          <span className="muted">Live Polygon dry powder</span>
+                          <span className="muted">
+                            Cash available on Polygon
+                          </span>
                           <span className="mono">
                             pUSD {money(data.balances.pusd)} · USDC.e{" "}
                             {money(data.balances.usdce)} · USDC{" "}
@@ -2616,7 +2626,7 @@ export function WalletModal({
           </>
         ) : (
           <div className="empty">
-            <p>Unable to load wallet dossier</p>
+            <p>Unable to load this profile</p>
             <button
               className="control"
               disabled={profile.isFetching}

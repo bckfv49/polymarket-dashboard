@@ -250,7 +250,9 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
   await page.getByText("SharpFlow", { exact: true }).click();
   const walletDialog = page.getByRole("dialog", { name: "Wallet positions" });
   await expect(walletDialog).toBeVisible();
-  await expect(walletDialog.getByText("House money")).toBeVisible();
+  await expect(
+    walletDialog.locator(".dna-tag", { hasText: "Deposits recovered" }),
+  ).toBeVisible();
   await expect(
     walletDialog.getByText("PnL attribution (all-time)"),
   ).toBeVisible();
@@ -263,7 +265,9 @@ test("flow tape, traders leaderboard, wallet inspector and depth simulator rende
   await walletDialog.getByRole("button", { name: /On-chain payouts/ }).click();
   await expect(walletDialog.getByText("0xrew998…")).toBeVisible();
   await walletDialog.getByRole("button", { name: /Deposits/ }).click();
-  await expect(walletDialog.getByText("Playing on house money")).toBeVisible();
+  await expect(
+    walletDialog.locator("dd", { hasText: "Deposits recovered" }),
+  ).toBeVisible();
   await expect(walletDialog.getByText("0xabc123…")).toBeVisible();
   await walletDialog.getByRole("button", { name: /Open/ }).click();
   await expect(walletDialog.getByText("$2.2K").first()).toBeVisible();
@@ -310,7 +314,12 @@ test("fee readout follows the actual bar across chart windows and widths", async
   await chart.locator("rect").nth(28).hover();
   await expect(head).toContainText("Apr 29, 2026");
   await dialog.getByText("vs Incentives").click();
-  await chart.locator("g").nth(28).locator("rect").first().hover();
+  await chart
+    .locator("g")
+    .nth(28)
+    .locator("rect")
+    .first()
+    .hover({ force: true });
   await expect(head).toContainText("−$119.00");
   await expect(head).toContainText("+$2.00");
   await expect(chart.locator("text").first()).toHaveCSS(
@@ -556,8 +565,12 @@ test("tab clicks leave no caret or focus ring and Tab restores keyboard focus", 
   const result = page.getByRole("option", { name: /SharpFlow/ });
   await expect(result).toBeVisible();
   await field.press("ArrowDown");
-  await expect(result).toBeFocused();
-  await expect(result).toHaveCSS("outline-style", "solid");
+  await expect(field).toBeFocused();
+  await expect(result).toHaveAttribute("aria-selected", "true");
+  await expect(field).toHaveAttribute(
+    "aria-activedescendant",
+    (await result.getAttribute("id"))!,
+  );
   await expect(result.locator("strong")).toHaveCSS(
     "caret-color",
     "rgba(0, 0, 0, 0)",
