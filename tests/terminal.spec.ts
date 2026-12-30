@@ -830,7 +830,10 @@ async function shortcut(
   page: Page,
   key: string,
   code: string,
-  modifiers: Pick<KeyboardEventInit, "ctrlKey" | "metaKey" | "shiftKey"> = {},
+  modifiers: Pick<
+    KeyboardEventInit,
+    "ctrlKey" | "metaKey" | "shiftKey" | "altKey"
+  > = {},
 ) {
   return page.evaluate(
     (init) => {
@@ -869,8 +872,9 @@ test("non-Latin shortcuts open the palette and search without intercepting text 
     ["ы", "KeyS"],
   ])
     expect(await shortcut(page, key, code)).toBe(false);
-  expect(await shortcut(page, "л", "KeyK", { ctrlKey: true })).toBe(false);
-  expect(await shortcut(page, "k", "KeyK", { metaKey: true })).toBe(false);
+  const altGr = { ctrlKey: true, altKey: true };
+  expect(await shortcut(page, "л", "KeyK", altGr)).toBe(false);
+  expect(await shortcut(page, "k", "KeyK", altGr)).toBe(false);
   await expect(search).toBeFocused();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });

@@ -2754,6 +2754,23 @@ dialog .search {
   overflow-wrap: anywhere;
 }
 
+.holders {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+}
+
+.holders :is(td, th) {
+  padding: 0 8px;
+}
+
+.holders td:first-child {
+  width: 100%;
+  max-width: 0;
+}
+
+.holders .holder-btn {
+  max-width: 100%;
+}
+
 .depth td div {
   position: absolute;
   background: currentColor;
@@ -3593,9 +3610,6 @@ dialog .search {
   }
   .depth {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .depth .holder-btn {
-    max-width: min(150px, 40vw);
   }
   .oi-chip {
     flex-wrap: wrap;

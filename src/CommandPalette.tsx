@@ -40,7 +40,7 @@ interface PaletteProps {
   onSelectPreset: (preset: ScreenerPreset) => void;
   onToggleTheme: () => void;
   onCycleOdds: () => void;
-  onExportCsv: () => void;
+  onExportCsv?: () => void;
   onInspectWallet: (wallet: string, label?: string) => void;
   close: () => void;
 }
@@ -242,7 +242,9 @@ export function CommandPalette({
           close();
         },
       },
-      {
+    ];
+    if (onExportCsv)
+      navActions.push({
         id: "action:csv",
         group: "Actions",
         label: "Export filtered markets CSV",
@@ -251,8 +253,7 @@ export function CommandPalette({
           onExportCsv();
           close();
         },
-      },
-    ];
+      });
 
     const lower = q.toLowerCase();
     for (const action of navActions) {

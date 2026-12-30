@@ -508,7 +508,9 @@ function App() {
     queryKey: ["overview", sampleMode],
     queryFn: ({ signal }) =>
       get<Overview>(sampleMode ? "?sample=true" : "", signal),
+    staleTime: 120000,
     refetchInterval: sampleMode ? false : 120000,
+    refetchOnWindowFocus: !sampleMode,
   });
   const data = overview.data;
   const sample = data?.source === "sample";
@@ -631,12 +633,14 @@ function App() {
     };
   }, []);
 
+  const goingBack = useRef(false);
   const handlers = useRef({
     sync: () => {},
     shortcut: (_e: KeyboardEvent) => {},
   });
   handlers.current = {
     sync() {
+      goingBack.current = false;
       const next = pageFromUrl();
       if (next !== page) selectPage(next);
       if (location.hash.slice(1) !== detail) setWalletInspect(null);
@@ -645,7 +649,7 @@ function App() {
     shortcut(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing) return;
       const key = shortcutKey(e);
-      if ((e.metaKey || e.ctrlKey) && key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && key.toLowerCase() === "k") {
         e.preventDefault();
         if (
           e.repeat ||
@@ -771,7 +775,9 @@ function App() {
   }, []);
   function close() {
     if (history.state?.marketDialog && history.length > 1) {
-      history.back();
+      // The dialog stays until popstate. A second close must not go back twice.
+      if (!goingBack.current) history.back();
+      goingBack.current = true;
       return;
     }
     history.replaceState(null, "", location.pathname + location.search);
@@ -1248,7 +1254,11 @@ function App() {
                 onSelectPreset={setPreset}
                 onToggleTheme={() => toggleTheme()}
                 onCycleOdds={cycleOdds}
-                onExportCsv={() => exportMarketsCsv(rows, data.timestamp)}
+                onExportCsv={
+                  rows.length
+                    ? () => exportMarketsCsv(rows, data.timestamp)
+                    : undefined
+                }
                 onInspectWallet={(wallet, label) =>
                   setWalletInspect({ wallet, label })
                 }

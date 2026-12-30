@@ -738,7 +738,7 @@ function Holders({
         )}
       </div>
       {sum > 0 && (
-        <div className="depth">
+        <div className="depth holders">
           {[
             { label: market.outcomes[0], rows: yesRows, tone: "up" },
             { label: market.outcomes[1], rows: noRows, tone: "down" },

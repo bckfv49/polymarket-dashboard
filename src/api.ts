@@ -230,6 +230,7 @@ export const marketQuery = (id: string) => ({
     get<Market>("/" + id, signal),
   staleTime: 120000,
   refetchInterval: 120000,
+  refetchOnWindowFocus: true,
   retry: false,
 });
 
@@ -253,6 +254,7 @@ export function useHistory(
     enabled: !!m,
     staleTime: fine ? 60000 : 300000,
     refetchInterval: sample || !poll ? false : fine ? 60000 : 300000,
+    refetchOnWindowFocus: poll && !sample,
   });
 }
 

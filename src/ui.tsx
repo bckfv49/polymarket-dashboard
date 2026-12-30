@@ -28,9 +28,12 @@ export function liveFeedUrl() {
 }
 
 export function shortcutKey(e: KeyboardEvent) {
+  // AltGr reports Ctrl+Alt and still types text.
+  const command = (e.ctrlKey || e.metaKey) && !e.altKey;
   if (
     e.isComposing ||
-    (e.target instanceof HTMLElement &&
+    (!command &&
+      e.target instanceof HTMLElement &&
       (e.target.isContentEditable ||
         e.target.matches("input, textarea, select")))
   )
@@ -171,6 +174,8 @@ export function Modal({
       aria-label={label}
       className={wide ? "wide" : ""}
       onCancel={(e) => {
+        // React also bubbles cancel from dialogs nested in this one.
+        if (e.target !== e.currentTarget) return;
         e.preventDefault();
         close();
       }}
