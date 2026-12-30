@@ -340,7 +340,7 @@ function walletFromUrl(): WalletSelection | null {
 function LazyFallback({ isError, label }: { isError: boolean; label: string }) {
   if (isError)
     return (
-      <section className="panel empty big" role="status">
+      <section className="panel empty big">
         <h2>Unable to load {label}</h2>
         <button className="control" onClick={() => location.reload()}>
           Reload terminal
@@ -348,8 +348,8 @@ function LazyFallback({ isError, label }: { isError: boolean; label: string }) {
       </section>
     );
   return (
-    <div className="empty big" role="status">
-      <div className="skeleton-stack pad" aria-busy="true">
+    <div className="empty big" aria-hidden="true">
+      <div className="skeleton-stack pad">
         <div className="skeleton-row tall" />
         <div className="skeleton-row" />
         <div className="skeleton-row" />
@@ -360,14 +360,39 @@ function LazyFallback({ isError, label }: { isError: boolean; label: string }) {
 
 function PageSkeleton() {
   return (
-    <div className="page-skeleton" role="status" aria-busy="true">
-      <span className="sr-only">Loading markets</span>
+    <div className="page-skeleton" aria-hidden="true">
       <div className="skeleton-row tall" />
       <div className="split">
         <div className="skeleton-row panel-size" />
         <div className="skeleton-row panel-size" />
       </div>
     </div>
+  );
+}
+
+// Stays mounted and starts empty, so screen readers hear every change of its text.
+function LoadStatus({
+  markets,
+  landscape,
+}: {
+  markets: "pending" | "error" | "success";
+  landscape: boolean;
+}) {
+  const chunk = useQuery({ ...landscapeQuery, enabled: landscape });
+  const status = landscape ? chunk.status : markets;
+  const label = landscape ? "market landscape" : "markets";
+  const message =
+    status === "pending"
+      ? `Loading ${label}`
+      : status === "error"
+        ? `Unable to load ${label}`
+        : "";
+  const [announced, setAnnounced] = useState("");
+  useEffect(() => setAnnounced(message), [message]);
+  return (
+    <span className="sr-only" role="status">
+      {announced}
+    </span>
   );
 }
 
@@ -1128,6 +1153,12 @@ function App() {
       </header>
       <main className="wrap">
         <h1 className="sr-only">bckfv Terminal · {page}</h1>
+        <LoadStatus
+          markets={
+            data || !isScreenerPage || showWallets ? "success" : overview.status
+          }
+          landscape={!!market && page === "Landscape" && rows.length > 0}
+        />
         {isWatch &&
           (watch.length > 0 || tracked.list.length > 0 || showWallets) && (
             <Segments<WatchView>
@@ -1144,7 +1175,7 @@ function App() {
           overview.isPending ? (
             <PageSkeleton />
           ) : (
-            <div className="empty big" role="status">
+            <div className="empty big">
               <h2>Unable to load markets</h2>
               <button className="control" onClick={() => overview.refetch()}>
                 Try again

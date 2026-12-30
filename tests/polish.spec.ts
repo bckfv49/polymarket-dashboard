@@ -1,4 +1,10 @@
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type WebSocketRoute,
+} from "@playwright/test";
 import { mockLiveFeeds } from "./feeds";
 import { settle } from "./settle";
 
@@ -375,13 +381,42 @@ test("both themes share the tighter panel padding on a phone", async ({
   }
 });
 
-test("dropdowns keep their arrow on every surface", async ({ page }) => {
+test("dropdowns keep a readable arrow on every surface", async ({ page }) => {
+  // The lowest contrast between the arrow stroke and the fill behind it.
+  const contrast = (select: Locator) =>
+    select.evaluate((el) => {
+      const { backgroundImage, backgroundColor } = getComputedStyle(el);
+      const stroke = /stroke='%23([0-9a-f]{6})'/.exec(backgroundImage)?.[1];
+      const fill = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(backgroundColor);
+      if (!stroke || !fill) return 0;
+      const luminance = (rgb: number[]) =>
+        rgb
+          .map((v) => v / 255)
+          .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const [dark, light] = [
+        luminance(stroke.match(/../g)!.map((v) => parseInt(v, 16))),
+        luminance(fill.slice(1).map(Number)),
+      ].sort((a, b) => a - b);
+      return (light + 0.05) / (dark + 0.05);
+    });
   await page.goto("/?sample=1");
-  await page.getByRole("button", { name: /Filters/ }).click();
-  const selects = page.locator(".pager select, dialog select");
-  await expect(selects).toHaveCount(4);
-  for (const select of await selects.all())
-    await expect(select).toHaveCSS("background-image", /^url/);
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((t) => localStorage.setItem("theme", t), theme);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByRole("button", { name: /Filters/ }).click();
+    const selects = page.locator(".pager select, dialog select");
+    await expect(selects).toHaveCount(4);
+    for (const select of await selects.all())
+      expect(await contrast(select), theme).toBeGreaterThanOrEqual(4);
+    await page.keyboard.press("Escape");
+    await page.setViewportSize(phone);
+    const sort = page.locator(".sort-bar select");
+    await expect(sort).toBeVisible();
+    expect(await contrast(sort), theme).toBeGreaterThanOrEqual(4);
+  }
 });
 
 test("the slippage readout and cash flows fit the dialog on a phone", async ({
@@ -397,7 +432,12 @@ test("the slippage readout and cash flows fit the dialog on a phone", async ({
   const widths = await readout
     .locator(":scope > div")
     .evaluateAll((cells) => cells.map((el) => el.clientWidth));
+  expect(widths.length).toBeGreaterThan(1);
   expect(Math.min(...widths)).toBeGreaterThan(120);
+  const columns = await readout.evaluate(
+    (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
+  );
+  expect(columns).toBeGreaterThan(1);
 
   await page.goto(`/?tab=traders&wallet=${sharp}`);
   await page.getByRole("button", { name: /^Deposits/ }).click();
@@ -418,10 +458,117 @@ test("forced colors fill pressed switches and keep share bars visible", async ({
       .first()
       .evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(await color(true)).not.toBe(await color(false));
-  const shares = await page
-    .locator(".sector-bar span")
-    .evaluateAll((bars) =>
-      bars.map((el) => getComputedStyle(el).backgroundColor),
-    );
+  const bars = page.locator(".sector-bar span");
+  expect(await bars.count()).toBeGreaterThan(1);
+  for (const bar of await bars.all()) await expect(bar).toBeVisible();
+  const shares = await bars.evaluateAll((all) =>
+    all.map((el) => getComputedStyle(el).backgroundColor),
+  );
   expect(new Set(shares).size).toBe(shares.length);
+});
+
+test("forced colors keep the selected mover in system colors", async ({
+  page,
+}) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("/?sample=1");
+  await page.locator(".rail-row").nth(1).click();
+  const row = page.locator(".rail-row[aria-pressed=true]");
+  await expect(row).toHaveCount(1);
+  const styles = await row.evaluate((el) => {
+    const probe = document.body.appendChild(document.createElement("i"));
+    const system = (name: string) => {
+      probe.style.color = name;
+      return getComputedStyle(probe).color;
+    };
+    const allowed = ["ButtonText", "CanvasText"].map(system);
+    const highlight = system("Highlight");
+    probe.remove();
+    const frame = getComputedStyle(el, "::before");
+    return {
+      adjust: getComputedStyle(el).forcedColorAdjust,
+      strays: [el, ...el.querySelectorAll("*")]
+        .map((node) => getComputedStyle(node).color)
+        .filter((color) => !allowed.includes(color)),
+      framed:
+        frame.borderTopStyle === "solid" && frame.borderTopColor === highlight,
+    };
+  });
+  expect(styles).toEqual({ adjust: "auto", strays: [], framed: true });
+});
+
+test("the axis labels stay inside the landscape at every camera angle", async ({
+  page,
+}) => {
+  await page.goto("/?sample=1&tab=landscape");
+  const map = page.getByRole("img", { name: /3D market landscape/ });
+  const press = async (key: string, times: number) => {
+    for (let i = 0; i < times; i++) await page.keyboard.press(key);
+  };
+  const outside = () =>
+    map.evaluate((el) => {
+      const { x, y, width, height } = (el as unknown as SVGSVGElement).viewBox
+        .baseVal;
+      return [...el.querySelectorAll("text")]
+        .filter((text) => {
+          const box = text.getBBox();
+          return (
+            box.x < x ||
+            box.y < y ||
+            box.x + box.width > x + width ||
+            box.y + box.height > y + height
+          );
+        })
+        .map((text) => text.textContent);
+    });
+  for (const size of [{ width: 1280, height: 800 }, phone]) {
+    await page.setViewportSize(size);
+    await page.getByRole("button", { name: "Reset camera" }).click();
+    await map.focus();
+    await press("ArrowRight", 5);
+    await press("ArrowDown", 3);
+    const volume = map.getByText("Volume", { exact: true });
+    expect(Number(await volume.getAttribute("y"))).toBeLessThanOrEqual(484);
+    expect(await outside()).toEqual([]);
+    await press("ArrowDown", 8);
+    for (let turn = 0; turn < 16; turn++) {
+      await press("ArrowRight", 4);
+      expect(await outside(), `turn ${turn}`).toEqual([]);
+      await expect(volume).toBeVisible();
+      await expect(map.getByText("Liquidity", { exact: true })).toBeVisible();
+      await expect(map.getByText(/^\d+d$/).first()).toBeVisible();
+    }
+  }
+});
+
+test("one live region announces loading, the failure and the retry", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/markets", async (route) => {
+    await held;
+    await route.fulfill({ status: 502 });
+  });
+  await page.goto("/");
+  const status = page.locator("main > [role=status]");
+  await expect(status).toHaveText("Loading markets");
+  await expect(status).not.toHaveAttribute("aria-busy");
+  await expect(page.locator(".page-skeleton")).toHaveAttribute(
+    "aria-hidden",
+    "true",
+  );
+  const region = await status.elementHandle();
+  const same = () =>
+    status.evaluate((el, first) => el === first && el.isConnected, region);
+  release();
+  await expect(status).toHaveText("Unable to load markets");
+  expect(await same()).toBe(true);
+  await page.unroute("**/api/markets");
+  await mockLiveFeeds(page);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator(".market-panel")).toBeVisible();
+  await expect(status).toBeEmpty();
+  expect(await same()).toBe(true);
 });

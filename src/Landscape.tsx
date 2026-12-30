@@ -53,6 +53,8 @@ function axis(values: number[]) {
   };
 }
 
+type Axis = ReturnType<typeof axis>;
+
 // Orthographic projection. Keep the labels horizontal as the plane rotates.
 function projectPoint(
   [a, b, c]: Position,
@@ -68,6 +70,51 @@ function projectPoint(
     y: 210 + zoom * ((0.5 - c) * 200 * Math.cos(tilt) + depth * Math.sin(tilt)),
     depth,
   };
+}
+
+type Label = {
+  key: string;
+  text: string;
+  at: { x: number; y: number };
+  title?: boolean;
+  start?: boolean;
+};
+
+// Label metrics at the 18-unit phone size, so the smaller desktop text fits too.
+const charWidth = 11.4;
+const lineHeight = 20;
+const frame = { right: 740, top: -5, bottom: 478 };
+
+// Keep the axis labels inside the viewBox. Titles take the outer line. A tick is
+// left out when a pushed label would cover it or a zoomed-in grid runs off the edge.
+function placeLabels(labels: Label[], zoom: number) {
+  const clamp = (v: number, lo: number, hi: number) =>
+    Math.max(lo, Math.min(hi, v));
+  const framed = labels.map((label) => {
+    const half = (label.text.length * charWidth) / 2;
+    const center = label.at.x + (label.start ? half : 0);
+    const inset = label.title ? 0 : lineHeight;
+    const x = clamp(center, half, frame.right - half);
+    const y = clamp(label.at.y, frame.top + inset, frame.bottom - inset);
+    const moved = x !== center || y !== label.at.y;
+    return { ...label, x, y, half, moved };
+  });
+  // The end of the days axis comes right after the titles, then the ticks that
+  // kept their place.
+  const order = (label: (typeof framed)[number]) =>
+    label.title ? 0 : label.key === "z1" ? 1 : label.moved ? 3 : 2;
+  const placed: typeof framed = [];
+  for (const label of framed.sort((a, b) => order(a) - order(b))) {
+    if (label.moved && !label.title && zoom > 1) continue;
+    const covers = placed.some(
+      (other) =>
+        (label.moved || other.moved) &&
+        Math.abs(other.x - label.x) < other.half + label.half &&
+        Math.abs(other.y - label.y) < lineHeight,
+    );
+    if (label.title || !covers) placed.push(label);
+  }
+  return placed;
 }
 
 function dotColor(m: Market, mode: "probability" | "change" | "category") {
@@ -178,6 +225,28 @@ export function Landscape({
     const p = project(a),
       q = project(b);
     return <line x1={p.x} x2={q.x} y1={p.y} y2={q.y} className="gridline" />;
+  }
+  function labels(x: Axis, y: Axis): Label[] {
+    return [
+      { key: "x", text: "Volume", at: project([0.5, 1.3, 0]), title: true },
+      { key: "y", text: "Liquidity", at: project([-0.3, 0.5, 0]), title: true },
+      ...steps.flatMap((t) => [
+        { key: `x${t}`, text: x.label(t), at: project([t, 1.08, 0]) },
+        ...(t < 1
+          ? [{ key: `y${t}`, text: y.label(t), at: project([-0.08, t, 0]) }]
+          : []),
+        ...(t > 0
+          ? [
+              {
+                key: `z${t}`,
+                text: `${Math.round(maxDays * t)}d`,
+                at: project([1, 1.07, t]),
+                start: true,
+              },
+            ]
+          : []),
+      ]),
+    ];
   }
   function zoomBy(n: number) {
     setView((current) => ({
@@ -323,27 +392,18 @@ export function Landscape({
                   {line([1, 0, t], [1, 1, t])}
                   {line([1, t, 0], [1, t, 1])}
                   {line([t, 0, 0], [t, 0, 1])}
-                  <text {...project([t, 1.08, 0])} textAnchor="middle">
-                    {x.label(t)}
-                  </text>
-                  {t !== 1 && (
-                    <text {...project([-0.08, t, 0])} textAnchor="middle">
-                      {y.label(t)}
-                    </text>
-                  )}
-                  {t > 0 && (
-                    <text {...project([1, 1.07, t])} textAnchor="start">
-                      {Math.round(maxDays * t)}d
-                    </text>
-                  )}
                 </g>
               ))}
-              <text {...project([0.5, 1.3, 0])} textAnchor="middle">
-                Volume
-              </text>
-              <text {...project([-0.3, 0.5, 0])} textAnchor="middle">
-                Liquidity
-              </text>
+              {placeLabels(labels(x, y), zoom).map((label) => (
+                <text
+                  key={label.key}
+                  x={label.start ? label.x - label.half : label.x}
+                  y={label.y}
+                  textAnchor={label.start ? "start" : "middle"}
+                >
+                  {label.text}
+                </text>
+              ))}
               {activePt && (
                 <line
                   x1={activePt.x}
