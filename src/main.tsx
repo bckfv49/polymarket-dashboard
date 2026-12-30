@@ -594,10 +594,11 @@ function App() {
 
   const market = useMemo(
     () =>
-      rows.find((m) => m.id === chosen) ??
-      extraAvailable.find((m) => m.id === mainId) ??
-      focusMarket(rows),
-    [rows, chosen, extraAvailable, mainId],
+      // Filters narrow the table. They do not replace the market on screen.
+      (isWatch && !compareId ? source : available).find(
+        (m) => m.id === chosen,
+      ) ?? focusMarket(rows),
+    [rows, chosen, isWatch, compareId, available, source],
   );
   const active = available.find((m) => m.id === detailId);
   const detailFailed =
@@ -1243,12 +1244,14 @@ function App() {
                   )}
                   {market &&
                     (page === "Landscape" ? (
-                      <LandscapeTab
-                        rows={rows}
-                        timestamp={data.timestamp}
-                        oddsFormat={oddsFormat}
-                        open={open}
-                      />
+                      rows.length > 0 && (
+                        <LandscapeTab
+                          rows={rows}
+                          timestamp={data.timestamp}
+                          oddsFormat={oddsFormat}
+                          open={open}
+                        />
+                      )
                     ) : (
                       <div className="split">
                         <MarketPanel

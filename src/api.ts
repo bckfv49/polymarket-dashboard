@@ -72,14 +72,15 @@ export interface ProfileSearchHit {
 export interface WalletPosition {
   title: string;
   status?: "OPEN" | "CLOSED" | "REDEEMABLE";
-  outcome: string;
+  /** The side, size and prices are null when the feed leaves them out. */
+  outcome: string | null;
   eventSlug: string;
   conditionId: string;
   tokenId?: string;
   icon: string;
-  size: number;
-  avgPrice: number;
-  currentPrice: number;
+  size: number | null;
+  avgPrice: number | null;
+  currentPrice: number | null;
   cost: number;
   value: number;
   pnl: number | null;

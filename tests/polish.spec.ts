@@ -203,6 +203,7 @@ test("sector widths match their shares and the legend filters", async ({
   await page.goto("/?sample=1");
   const parts = page.locator(".sector-bar > span");
   const names = page.locator(".sector-legend button");
+  await expect(names.first()).toBeVisible();
   await expect(names).toHaveCount(await parts.count());
   const [widths, shares] = await parts.evaluateAll((all) => [
     all.map((el) => el.getBoundingClientRect().width),

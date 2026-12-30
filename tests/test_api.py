@@ -1363,6 +1363,64 @@ def test_position_status_comes_from_the_row():
     )
 
 
+def test_transfers_add_up_in_exact_micro_dollars_like_in_the_worker():
+    def transfers(kind, *amounts):
+        return [{"type": kind, "usdc_size": v, "timestamp": 100} for v in amounts]
+
+    amounts = (10.1, 10.2, 10.025)
+    summary = load_profile(activity=transfers("DEPOSIT", *amounts))["cashflowSummary"]
+    assert summary["totalDeposited"] == 30.33
+    assert summary["netDeposited"] == 30.33
+    assert summary["avgDeposit"] == 10.11
+    activity = transfers("DEPOSIT", "30.325") + transfers("WITHDRAWAL", *amounts)
+    summary = load_profile(activity=activity)["cashflowSummary"]
+    assert summary["totalWithdrawn"] == 30.33
+    assert summary["netDeposited"] == 0
+    assert not summary["houseMoney"]
+
+
+def test_cash_balances_add_up_in_exact_micro_dollars():
+    units = (10_100_000, 10_200_000, 10_025_000)
+    batch = [{"id": i, "result": hex(v)} for i, v in enumerate(units, start=1)]
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, json=batch))
+    with httpx.Client(transport=transport) as client:
+        cash = polymarket.fetch_polygon_cash(client, "0x" + "c" * 40, Event())
+    assert cash["totalCash"] == 30.33
+
+
+def test_a_position_keeps_a_missing_side_size_or_entry_unknown():
+    profile = load_profile(
+        closed={
+            "OPEN": {
+                "data": [{"title": "bare", "token_id": "1", "current_size": 3, "current_value": 2}]
+            },
+            "CLOSED": {
+                "data": [
+                    {"title": "b", "total_pnl": 5, "last_event_at": 300},
+                    {
+                        "title": "b",
+                        "total_pnl": 1,
+                        "last_event_at": 300,
+                        "outcome": "No",
+                        "total_size": 0,
+                        "avg_price": 0,
+                        "current_price": 0,
+                    },
+                ]
+            },
+        }
+    )
+
+    def known(position):
+        return [position[key] for key in ("outcome", "size", "avgPrice", "currentPrice")]
+
+    assert known(profile["openPositions"][0]) == [None, 3, None, None]
+    assert [known(p) for p in profile["closedPositions"]] == [
+        [None, None, None, None],
+        ["No", 0, 0, 0],
+    ]
+
+
 def test_condition_lookup_opens_the_matching_contract():
     condition = "0x" + "aB" * 32
     requested = []

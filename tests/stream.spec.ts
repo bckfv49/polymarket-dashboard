@@ -185,3 +185,94 @@ test("a crossed quote gives no signal and shallow depth keeps its real size", as
     "Unavailable",
   );
 });
+
+const lastTrade = JSON.stringify({
+  event_type: "last_trade_price",
+  price: 0.33,
+});
+
+test("a stream cannot take the book back past an accepted REST snapshot", async ({
+  page,
+}) => {
+  const { sockets, socket, asks } = await openBook(page);
+  const start = Date.now();
+  const at = (ms: number) => ({ timestamp: String(start + ms) });
+  socket.send(book(undefined, 0.6, 0.74, at(100)));
+  await expect(asks).toHaveText(["74¢"]);
+  let timestampMs = start + 50;
+  await page.route("**/api/markets/*/book", (route) =>
+    route.fulfill({
+      json: {
+        bids: [[0.6, 5]],
+        asks: [[0.91, 5]],
+        timestamp: Math.floor(timestampMs / 1000),
+        timestampMs,
+      },
+    }),
+  );
+  await socket.close();
+  const retry = page.getByRole("button", { name: "Retry order book" });
+  await expect(retry).toBeVisible();
+  await expect.poll(() => sockets.length).toBe(3);
+  timestampMs = start + 900;
+  await retry.click();
+  await expect(asks).toHaveText(["91¢"]);
+
+  sockets[2].send(book(undefined, 0.6, 0.8, at(300)));
+  // The trade is published on its own and proves the snapshot was processed.
+  sockets[2].send(lastTrade);
+  await expect(page.locator("dialog .quote strong")).toHaveText("33%");
+  await expect(asks).toHaveText(["91¢"]);
+  sockets[2].send(book(undefined, 0.6, 0.85, at(950)));
+  await expect(asks).toHaveText(["85¢"]);
+});
+
+test("a change without a sequence number never predates its book", async ({
+  page,
+}) => {
+  const { sockets, socket, asks } = await openBook(page);
+  const start = Date.now();
+  const changeAt = (ms: number, price: number, extra = {}) =>
+    JSON.stringify({
+      ...JSON.parse(change({ price, ...extra })),
+      timestamp: String(start + ms),
+    });
+  socket.send(book(undefined, 0.6, 0.74, { timestamp: String(start + 1600) }));
+  await expect(asks).toHaveText(["74¢"]);
+  socket.send(changeAt(1000, 0.7));
+  socket.send(changeAt(1000, 0.71, { seq: 5 }));
+  socket.send(changeAt(1600, 0.73));
+  await expect(asks).toHaveText(["73¢", "74¢"]);
+  socket.send(changeAt(1700, 0.72));
+  await expect(asks).toHaveText(["72¢", "73¢", "74¢"]);
+  expect(sockets).toHaveLength(2);
+});
+
+test("a panel resumed under a closed dialog keeps rejecting older books", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page, 0, {}, true);
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/ws\/market/, (socket) =>
+    socket.onMessage((m) => {
+      if (m !== "PING") sockets.push(socket);
+    }),
+  );
+  await page.goto("/");
+  await expect.poll(() => sockets.length).toBe(1);
+  const start = Date.now();
+  const headline = page.locator("main .quote strong");
+  sockets[0].send(
+    book(undefined, 0.6, 0.64, { timestamp: String(start + 900) }),
+  );
+  await expect(headline).toHaveText("62%");
+  await page.getByRole("button", { name: "Market details" }).click();
+  await expect.poll(() => sockets.length).toBe(2);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => sockets.length).toBe(3);
+  sockets[2].send(
+    book(undefined, 0.4, 0.44, { timestamp: String(start + 300) }),
+  );
+  sockets[2].send(lastTrade);
+  await expect(headline).toHaveText("33%");
+});

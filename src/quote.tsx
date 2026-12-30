@@ -89,9 +89,14 @@ export function useQuote({
         : sample
           ? "sample"
           : "snapshot";
-  const bookAt = live.bookAt ?? live.updatedAt;
-  const observed =
-    origin === "midpoint" ? bookAt : origin === "trade" ? live.tradeAt : null;
+  const bookAt = live.bookEventAtMs ?? live.bookUpdatedAtMs;
+  // Each price keeps the times of the feed it came from.
+  const [observed, seenAt] =
+    origin === "midpoint"
+      ? [bookAt, live.bookUpdatedAtMs]
+      : origin === "trade"
+        ? [live.tradeEventAtMs, live.tradeUpdatedAtMs]
+        : [null, null];
   const price = mid ?? live.lastPrice ?? m.probability;
   const snapshotAt = m.asOf ?? timestamp;
   const at = observed === null ? snapshotAt : Math.floor(observed / 1000);
@@ -116,7 +121,6 @@ export function useQuote({
     }),
     [bid, ask, streaming, sample, pairAt, stale],
   );
-  const seenAt = live.updatedAt;
   const alert = useMemo<AlertQuote>(
     () =>
       observed === null

@@ -12,14 +12,14 @@ export interface LiveQuote {
   lastPrice: number | null;
   bids: [number, number][] | null;
   asks: [number, number][] | null;
-  /** When this device published the state, in ms. */
-  updatedAt: number | null;
-  /** Exchange time of the last trade, in ms. */
-  tradeAt: number | null;
+  /** When this device published the latest book update, in ms. */
+  bookUpdatedAtMs: number | null;
   /** Exchange time of the book above, in ms. */
-  bookAt: number | null;
-  /** The newest book time seen, in ms. Survives a disconnect to reject older snapshots. */
-  minEventAt: number | null;
+  bookEventAtMs: number | null;
+  /** When this device published the last trade, in ms. */
+  tradeUpdatedAtMs: number | null;
+  /** Exchange time of the last trade, in ms. */
+  tradeEventAtMs: number | null;
 }
 
 const emptyState: LiveQuote = {
@@ -29,10 +29,10 @@ const emptyState: LiveQuote = {
   lastPrice: null,
   bids: null,
   asks: null,
-  updatedAt: null,
-  tradeAt: null,
-  bookAt: null,
-  minEventAt: null,
+  bookUpdatedAtMs: null,
+  bookEventAtMs: null,
+  tradeUpdatedAtMs: null,
+  tradeEventAtMs: null,
 };
 
 function quoteNumber(value: unknown): number {
@@ -64,9 +64,12 @@ function parseLevels(rows: unknown, desc: boolean): [number, number][] | null {
 export interface LiveSource {
   get: () => LiveQuote;
   subscribe: (notify: () => void) => () => void;
+  /** The newest book time accepted from any feed, in ms. Older books are refused. */
+  floor: () => number;
+  advanceFloor: (eventAtMs: number) => void;
 }
 
-function createSource() {
+function createSource(floor: { atMs: number }) {
   let value = emptyState;
   const listeners = new Set<() => void>();
   return {
@@ -79,6 +82,10 @@ function createSource() {
     subscribe(notify: () => void) {
       listeners.add(notify);
       return () => listeners.delete(notify);
+    },
+    floor: () => floor.atMs,
+    advanceFloor(eventAtMs: number) {
+      floor.atMs = Math.max(floor.atMs, eventAtMs);
     },
   };
 }
@@ -94,7 +101,9 @@ export function useLiveSource(
 ): LiveSource {
   // A source belongs to one contract. Switching starts from an empty one in the
   // same render, so no price can be read under another market's name.
-  const source = useMemo(createSource, [tokenId, enabled]);
+  // Only the floor outlives a pause.
+  const floor = useMemo(() => ({ atMs: 0 }), [tokenId]);
+  const source = useMemo(() => createSource(floor), [floor, enabled]);
 
   useLayoutEffect(() => {
     if (!enabled || !tokenId || typeof WebSocket === "undefined") return;
@@ -108,30 +117,41 @@ export function useLiveSource(
     let retryTimer: number | undefined;
     let publishTimer: number | undefined;
     let publishedAt = -Infinity;
-    let trade: Pick<LiveQuote, "lastPrice" | "tradeAt"> | null = null;
-    let minEventAt: number | null = null;
+    let trade: Pick<
+      LiveQuote,
+      "lastPrice" | "tradeUpdatedAtMs" | "tradeEventAtMs"
+    > | null = null;
     let outdatedSnapshot = false;
+    // A higher floor in the source means another feed has shown a newer book.
+    let ownFloor = 0;
     // Keep all levels so deleting the best quote promotes the next level into the top 20.
     let book: {
       bids: [number, number][];
       asks: [number, number][];
       epoch: unknown;
       seq: number | null;
-      at: number | null;
+      updatedAtMs: number | null;
+      eventAtMs: number | null;
     } | null = null;
+
+    function advanceFloor(eventAtMs: number | null) {
+      if (eventAtMs !== null) source.advanceFloor(eventAtMs);
+      ownFloor = source.floor();
+    }
 
     function publish() {
       cancelPendingPublish();
+      if (book && source.floor() > ownFloor) {
+        book = null;
+        outdatedSnapshot = true;
+      }
       if (closed || (!book && !trade)) return;
       healthySince ??= Date.now();
       publishedAt = performance.now();
-      let next: LiveQuote = {
-        ...source.get(),
-        ...trade,
-        connected: true,
-        updatedAt: Date.now(),
-      };
+      if (trade) trade.tradeUpdatedAtMs ??= Date.now();
+      let next: LiveQuote = { ...source.get(), ...trade, connected: true };
       if (book) {
+        book.updatedAtMs ??= Date.now();
         const bids = book.bids.slice(0, 20);
         const asks = book.asks.slice(0, 20);
         next = {
@@ -140,8 +160,8 @@ export function useLiveSource(
           asks,
           bid: bids[0]?.[0] ?? null,
           ask: asks[0]?.[0] ?? null,
-          bookAt: book.at,
-          minEventAt,
+          bookUpdatedAtMs: book.updatedAtMs,
+          bookEventAtMs: book.eventAtMs,
         };
       }
       source.set(next);
@@ -172,16 +192,23 @@ export function useLiveSource(
         const asks = parseLevels(msg.asks, false);
         if (!bids || !asks) return;
         const seq = typeof msg.seq === "number" ? msg.seq : null;
-        const at = eventTime(msg.timestamp);
+        const eventAtMs = eventTime(msg.timestamp);
         if (book?.seq != null && seq !== null && msg.epoch === book.epoch) {
           if (seq <= book.seq) return;
-        } else if (at !== null && at < (minEventAt ?? 0)) {
+        } else if (eventAtMs !== null && eventAtMs < source.floor()) {
           outdatedSnapshot = true;
           return;
         }
         outdatedSnapshot = false;
-        book = { bids, asks, epoch: msg.epoch, seq, at };
-        if (at !== null) minEventAt = Math.max(minEventAt ?? 0, at);
+        book = {
+          bids,
+          asks,
+          epoch: msg.epoch,
+          seq,
+          updatedAtMs: null,
+          eventAtMs,
+        };
+        advanceFloor(eventAtMs);
         schedulePublish();
         return;
       }
@@ -192,7 +219,14 @@ export function useLiveSource(
           if (outdatedSnapshot) disconnect();
           return;
         }
-        const stamp = eventTime(msg.timestamp);
+        const eventAtMs = eventTime(msg.timestamp);
+        // Without sequence numbers only the exchange time tells what came first.
+        if (
+          book.seq === null &&
+          eventAtMs !== null &&
+          eventAtMs < source.floor()
+        )
+          return;
         let changed = false;
         for (const item of msg.price_changes) {
           if (!item || (item.asset_id && String(item.asset_id) !== tokenId))
@@ -220,9 +254,9 @@ export function useLiveSource(
             book.epoch = item.epoch;
             book.seq = item.seq;
           }
-          if (stamp !== null) {
-            book.at = Math.max(book.at ?? 0, stamp);
-            minEventAt = Math.max(minEventAt ?? 0, stamp);
+          if (eventAtMs !== null) {
+            book.eventAtMs = Math.max(book.eventAtMs ?? 0, eventAtMs);
+            advanceFloor(eventAtMs);
           }
           const bid = item.side === "BUY";
           const levels: [number, number][] = bid ? book.bids : book.asks;
@@ -237,7 +271,10 @@ export function useLiveSource(
           }
           if (index < 20) changed = true;
         }
-        if (changed) schedulePublish();
+        if (changed) {
+          book.updatedAtMs = null;
+          schedulePublish();
+        }
         return;
       }
 
@@ -246,7 +283,8 @@ export function useLiveSource(
         if (Number.isFinite(p) && p >= 0 && p <= 1) {
           trade = {
             lastPrice: p,
-            tradeAt: eventTime(msg.timestamp) ?? Date.now(),
+            tradeUpdatedAtMs: null,
+            tradeEventAtMs: eventTime(msg.timestamp) ?? Date.now(),
           };
           schedulePublish();
         }
@@ -279,7 +317,7 @@ export function useLiveSource(
       if (healthySince !== null && Date.now() - healthySince >= 30000)
         retryDelay = 1000;
       teardownSocket();
-      source.set({ ...emptyState, minEventAt });
+      source.set(emptyState);
       if (closed || document.hidden) return;
       retryTimer = window.setTimeout(connect, retryDelay);
       retryDelay = Math.min(30000, retryDelay * 2);
@@ -348,7 +386,7 @@ export function useLiveSource(
       if (closed) return;
       if (document.hidden) {
         teardownSocket();
-        source.set({ ...emptyState, minEventAt });
+        source.set(emptyState);
       } else if (!ws) {
         retryDelay = 1000;
         connect();

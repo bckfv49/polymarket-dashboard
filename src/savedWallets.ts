@@ -29,17 +29,28 @@ function useWalletList(key: string, limit: number) {
   const [list, setList] = useState(() => readWallets(key, limit));
   const [failed, setFailed] = useState(false);
   const current = useRef(list);
-  const save = useCallback(
-    (next: SavedWallet[]) => {
-      current.current = next.slice(0, limit);
+  const persistent = useRef(true);
+  /** Applies a change to the stored list. Returning null refuses it. */
+  const update = useCallback(
+    (change: (rows: SavedWallet[]) => SavedWallet[] | null) => {
+      // Another tab may have written since the last storage event.
+      const rows = persistent.current
+        ? readWallets(key, limit)
+        : current.current;
+      const next = change(rows);
+      current.current = next?.slice(0, limit) ?? rows;
       setList(current.current);
+      if (!next) return false;
       try {
         if (next.length)
           localStorage.setItem(key, JSON.stringify(current.current));
         else localStorage.removeItem(key);
+        persistent.current = true;
       } catch {
-        setFailed(true);
+        persistent.current = false;
       }
+      setFailed(!persistent.current);
+      return true;
     },
     [key, limit],
   );
@@ -52,42 +63,44 @@ function useWalletList(key: string, limit: number) {
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, [key, limit]);
-  return { list, current, save, failed };
+  return { list, current, update, failed };
 }
 
 export function useRecentTraders() {
-  const { list, current, save } = useWalletList(
-    "bckfv.traderSearch.v1",
-    recentLimit,
-  );
+  const { list, update } = useWalletList("bckfv.traderSearch.v1", recentLimit);
   const remember = useCallback(
     (address: string, name: string) => {
       const wallet = address.toLowerCase();
-      const previous = current.current;
-      if (previous[0]?.wallet === wallet && previous[0].name === name) return;
-      save([{ wallet, name }, ...previous.filter((r) => r.wallet !== wallet)]);
+      update((rows) =>
+        rows[0]?.wallet === wallet && rows[0].name === name
+          ? null
+          : [{ wallet, name }, ...rows.filter((r) => r.wallet !== wallet)],
+      );
     },
-    [current, save],
+    [update],
   );
-  return { recent: list, remember, clear: () => save([]) };
+  return { recent: list, remember, clear: () => update(() => []) };
 }
 
 export function useTrackedWallets() {
-  const { list, current, save, failed } = useWalletList(
+  const { list, current, update, failed } = useWalletList(
     "bckfv.trackedWallets.v1",
     trackedLimit,
   );
+  /** Follows the star on screen. False means that no place was left. */
   const toggle = useCallback(
     (address: string, name: string) => {
       const wallet = address.toLowerCase();
-      const previous = current.current;
-      const rest = previous.filter((r) => r.wallet !== wallet);
-      if (rest.length < previous.length) save(rest);
-      // Adding past the limit would silently drop the oldest wallet.
-      else if (previous.length < trackedLimit)
-        save([{ wallet, name }, ...previous]);
+      const same = (r: SavedWallet) => r.wallet === wallet;
+      const adding = !current.current.some(same);
+      return update((rows) => {
+        if (!adding) return rows.filter((r) => !same(r));
+        if (rows.some(same)) return rows;
+        // Adding past the limit would silently drop the oldest wallet.
+        return rows.length < trackedLimit ? [{ wallet, name }, ...rows] : null;
+      });
     },
-    [current, save],
+    [current, update],
   );
   const ids = useMemo(() => new Set(list.map((r) => r.wallet)), [list]);
   return { list, ids, toggle, failed, full: list.length >= trackedLimit };

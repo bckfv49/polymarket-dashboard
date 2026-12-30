@@ -324,6 +324,57 @@ test("a full tracked list refuses another wallet and keeps the ones it has", asy
   expect(rows[0].wallet).toBe(sharp);
 });
 
+test("tracking a wallet first reads what other tabs have stored", async ({
+  page,
+}) => {
+  const key = "bckfv.trackedWallets.v1";
+  const list = Array.from({ length: 200 }, (_, i) => ({
+    wallet: "0x" + (i + 1).toString(16).padStart(40, "0"),
+    name: "Desk " + i,
+  }));
+  // Writing from the same page sends no storage event, like an event still on its way.
+  const store = (rows: object[]) =>
+    page.evaluate(
+      ([key, rows]) => localStorage.setItem(key, rows),
+      [key, JSON.stringify(rows)],
+    );
+  const stored = () =>
+    page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), key);
+  await mockLiveFeeds(page);
+  await page.goto("/");
+  await store(list.slice(0, 199));
+  await page.goto(`/?tab=traders&wallet=${sharp}`);
+  const track = wallets(page).getByRole("button", { name: "Track SharpFlow" });
+  await expect(track).toBeVisible();
+  await store(list);
+  await track.click();
+  await expect(
+    wallets(page).getByText("All 200 places for tracked wallets are taken"),
+  ).toBeVisible();
+  await expect(track).toBeVisible();
+  expect(await stored()).toEqual(list);
+
+  await store(list.slice(0, 2));
+  await track.click();
+  const untrack = wallets(page).getByRole("button", {
+    name: "Stop tracking SharpFlow",
+  });
+  await expect(untrack).toBeVisible();
+  expect(await stored()).toEqual([
+    { wallet: sharp, name: "SharpFlow" },
+    ...list.slice(0, 2),
+  ]);
+  await store([{ wallet: sharp, name: "SharpFlow" }, ...list.slice(0, 3)]);
+  await untrack.click();
+  await expect(track).toBeVisible();
+  expect(await stored()).toEqual(list.slice(0, 3));
+  // Another tab tracked the same wallet. A second star must not remove it.
+  await store([{ wallet: sharp, name: "SharpFlow" }]);
+  await track.click();
+  await expect(untrack).toBeVisible();
+  expect(await stored()).toHaveLength(1);
+});
+
 test("forced colors keep the selected command and trader outlined", async ({
   page,
 }) => {

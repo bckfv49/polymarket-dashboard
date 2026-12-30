@@ -74,6 +74,8 @@ function chartKey(
 const unknown = "—";
 const moneyOr = (value: number | null | undefined) =>
   value == null ? unknown : money(value);
+const oddsOr = (value: number | null, format: OddsFormat) =>
+  value === null ? unknown : formatOdds(value, format);
 const signedMoney = (value: number | null | undefined) =>
   value == null ? unknown : (value > 0 ? "+" : "") + money(value);
 
@@ -1869,27 +1871,31 @@ function PositionsTable({
                   )}
                 </td>
                 <td className="pos-side">
-                  <span
-                    className={
-                      "badge " +
-                      (pos.outcome.toLowerCase() === "no" ? "down" : "up")
-                    }
-                  >
-                    {pos.outcome || "Yes"}
-                  </span>
+                  {pos.outcome ? (
+                    <span
+                      className={
+                        "badge " +
+                        (pos.outcome.toLowerCase() === "no" ? "down" : "up")
+                      }
+                    >
+                      {pos.outcome}
+                    </span>
+                  ) : (
+                    unknown
+                  )}
                 </td>
                 <td className="mono pos-shares">
-                  {pos.size.toLocaleString("en-US", {
+                  {pos.size?.toLocaleString("en-US", {
                     maximumFractionDigits: 1,
-                  })}
+                  }) ?? unknown}
                 </td>
                 <td className="mono pos-entry">
-                  {formatOdds(pos.avgPrice, oddsFormat)}
+                  {oddsOr(pos.avgPrice, oddsFormat)}
                 </td>
                 <td className="mono pos-now">
                   {closed
                     ? formatHoldTime(holdH)
-                    : formatOdds(pos.currentPrice, oddsFormat)}
+                    : oddsOr(pos.currentPrice, oddsFormat)}
                 </td>
                 {!closed && (
                   <td className="mono pos-value" title={dollars(pos.value)}>
@@ -1957,6 +1963,8 @@ function DataCoverage({
     cutOff(data) && "older closed positions",
     skipped > 0 &&
       `${skipped} unreadable closed ${skipped === 1 ? "position" : "positions"}`,
+    sample.unscored > 0 &&
+      `PnL of ${sample.unscored} closed ${sample.unscored === 1 ? "position" : "positions"}`,
     data.closedUnavailable && "closed positions",
     data.openTruncated && "some open positions",
     data.openUnavailable && "open positions",
@@ -2071,7 +2079,7 @@ export function WalletModal({
   onViewed?: (wallet: string, name: string) => void;
   tracked: boolean;
   trackingFull: boolean;
-  toggleTracked: (wallet: string, name: string) => void;
+  toggleTracked: (wallet: string, name: string) => boolean;
   close: () => void;
 } & MarketAccess) {
   const [copied, setCopied] = useState(false);
@@ -2244,8 +2252,7 @@ export function WalletModal({
             aria-pressed={tracked}
             title={tracked ? "Stop tracking" : "Track wallet"}
             onClick={() => {
-              setRefused(!tracked && trackingFull);
-              toggleTracked(wallet, displayName);
+              setRefused(!toggleTracked(wallet, displayName));
             }}
           >
             <Star fill={tracked ? "currentColor" : "none"} />
@@ -2343,7 +2350,7 @@ export function WalletModal({
                 <dt>
                   {cutOff(data)
                     ? "Recent win rate"
-                    : data.closedSkipped
+                    : data.closedSkipped || analytics.closedSample.unscored
                       ? "Partial win rate"
                       : "Closed win rate"}
                 </dt>

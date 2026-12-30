@@ -102,10 +102,15 @@ export function useRules() {
     setState(next);
   }, []);
 
+  // Another tab may have written since the last storage event.
+  const latest = useCallback(
+    () => (persistent.current ? readRules() : current.current),
+    [],
+  );
+
   const update = useCallback(
     (change: (rules: Rule[]) => Rule[]) => {
-      // Another tab may have written since the last storage event.
-      const next = change(persistent.current ? readRules() : current.current);
+      const next = change(latest());
       accept(next);
       try {
         localStorage.setItem(storageKey, JSON.stringify(next));
@@ -115,22 +120,21 @@ export function useRules() {
       }
       setError(!persistent.current);
     },
-    [accept],
+    [accept, latest],
   );
 
   const check = useCallback(
     (quotes: AlertQuote[]) => {
+      const rules = latest();
       for (const quote of quotes) {
-        if (!current.current.some((rule) => rule.id === quote.id)) continue;
+        if (!rules.some((rule) => rule.id === quote.id)) continue;
         const last = checked.current.get(quote.id);
         if (!last || quote.atMs >= last.atMs)
           checked.current.set(quote.id, quote);
       }
       const hitOf = (rule: Rule) => quotes.find((quote) => fires(rule, quote));
-      if (!current.current.some(hitOf)) return;
+      if (!rules.some(hitOf)) return;
       const fired: Rule[] = [];
-      // Another tab may have moved the target since this one last read the rules,
-      // so the stored rule decides, not the copy that raised the suspicion.
       update((rows) =>
         rows.map((rule) => {
           const quote = hitOf(rule);
@@ -147,7 +151,7 @@ export function useRules() {
       );
       if (notificationState() === "on") fired.forEach(notify);
     },
-    [update],
+    [latest, update],
   );
 
   const toggleNotifications = useCallback(async () => {

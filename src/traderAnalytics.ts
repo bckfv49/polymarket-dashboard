@@ -7,6 +7,21 @@ export function formatHoldTime(hours: number | null) {
   return (hours / 24).toFixed(1) + "d";
 }
 
+interface Entry {
+  avgPrice: number | null;
+  tokenId?: string;
+  conditionId?: string;
+  title?: string;
+  outcome?: string | null;
+}
+
+/** Names the outcome a position holds, or nothing when the feed left it unclear. */
+function outcomeKey({ tokenId, conditionId, title, outcome }: Entry) {
+  if (tokenId) return tokenId;
+  const market = conditionId || title;
+  return market && outcome ? `${market}:${outcome}` : null;
+}
+
 export interface TraderAnalyticsInput {
   joinDate: number | null;
   takerTierName: string;
@@ -35,18 +50,16 @@ export interface TraderAnalyticsInput {
   closedUnavailable?: boolean;
   closedSince?: number | null;
   closedEdgeUnknown?: boolean;
-  openPositions: {
+  openPositions: (Entry & {
     value: number;
-    avgPrice: number;
     pnl: number | null;
     cost: number;
-  }[];
-  closedPositions: {
-    avgPrice: number;
+  })[];
+  closedPositions: (Entry & {
     pnl: number | null;
     firstEntryAt?: number;
     lastEventAt?: number;
-  }[];
+  })[];
 }
 
 /** Which closed results the win rate and profit factor are based on. */
@@ -273,16 +286,20 @@ export function analyzeTrader(
   let entrySum = 0;
   let longshots = 0;
   let favorites = 0;
-  for (const list of [open, closed]) {
-    for (const pos of list) {
-      const p = pos.avgPrice;
-      if (p > 0 && p < 1) {
-        entryCount += 1;
-        entrySum += p;
-        if (p < 0.25) longshots += 1;
-        else if (p > 0.75) favorites += 1;
-      }
+  const entered = new Set<string>();
+  for (const pos of [...open, ...closed]) {
+    const p = pos.avgPrice;
+    if (p === null || p <= 0 || p >= 1) continue;
+    // The feed lists an unredeemed position as both open and redeemable.
+    const key = outcomeKey(pos);
+    if (key !== null) {
+      if (entered.has(key)) continue;
+      entered.add(key);
     }
+    entryCount += 1;
+    entrySum += p;
+    if (p < 0.25) longshots += 1;
+    else if (p > 0.75) favorites += 1;
   }
   const avgEntryPrice = entryCount ? entrySum / entryCount : null;
   const [longshotPct, midPct, favoritePct] = percentageParts([
@@ -307,11 +324,10 @@ export function analyzeTrader(
   for (const [i, [dayTs, point]] of closes.entries()) {
     const previous = closes[i - 1]?.[1];
     // Only two consecutive midnight readings show how a whole UTC day ended.
-    if (previous && previous.timestamp < dayTs) continue;
-    if (point.timestamp < dayTs + day) continue;
-    const before = previous ? previous.economicPnl : 0;
-    if (point.economicPnl === null || before === null) continue;
-    const change = point.economicPnl - before;
+    if (previous?.timestamp !== dayTs || point.timestamp !== dayTs + day)
+      continue;
+    if (point.economicPnl === null || previous.economicPnl === null) continue;
+    const change = point.economicPnl - previous.economicPnl;
     if (change !== 0) {
       activeDays += 1;
       if (change > 0) upDays += 1;

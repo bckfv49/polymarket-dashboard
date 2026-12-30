@@ -712,7 +712,7 @@ test("intraday checkpoints count once per UTC day and partial balances do not pr
       lastEventAt: 3601,
     })),
   });
-  assert.equal(trader.profitableDaysPct, 75);
+  assert.equal(trader.profitableDaysPct, 66.7);
   assert.equal(trader.winRatePct, null);
   assert.equal(trader.medianHoldHours, null);
   assert.equal(trader.avgEntryPrice, null);
@@ -913,10 +913,10 @@ test("the UTC day in progress stays out of the profitable day share", () => {
   const share = (points: typeof equityCurve) =>
     analyzeTrader({ ...quietTrader, equityCurve: points, closedPositions: [] })
       .profitableDaysPct;
-  assert.equal(share(equityCurve), 75);
+  assert.equal(share(equityCurve), 66.7);
   assert.equal(
     share([...equityCurve, { timestamp: day * 4 + 60, economicPnl: 9 }]),
-    75,
+    66.7,
   );
 });
 
@@ -930,13 +930,16 @@ test("only intervals between two closed UTC days count as profitable days", () =
         economicPnl,
       })),
     }).profitableDaysPct;
+  // Nothing before the first reading shows how its own day went.
+  assert.equal(share([1, 100], [2, 90], [3, 80], [4, 70]), 0);
+  assert.equal(share([1, 100], [2, 90], [3, 80]), null);
   // The reading at noon on day 4 closes nothing, so three days up make 100%.
-  assert.equal(share([1, 1], [2, 2], [3, 3], [3.5, 1], [5, 9]), 100);
+  assert.equal(share([1, 1], [2, 2], [3, 3], [4, 4], [4.5, 1], [6, 9]), 100);
   assert.equal(share([1, 1], [2, 2], [2.5, 1], [4, 0]), null);
   // An unknown day leaves both of its neighbours without a comparable change.
   assert.equal(
     share([1, 1], [2, 2], [3, null], [4, 0], [5, 1], [6, 2], [7, 1]),
-    80,
+    75,
   );
   assert.equal(share([1, null], [2, -9], [3, 1], [4, 2], [5, 3]), 100);
 });
@@ -1100,4 +1103,49 @@ test("Kelly gives no signal on a crossed quote", () => {
     assert.equal(calc.stakeFull, 0);
   }
   assert.equal(kellyMetrics({ bid: 0.55, ask: 0.55 }, 0.9, 1000).side, "Yes");
+});
+
+test("a position listed as both open and redeemable enters the odds mix once", () => {
+  const row = (avgPrice: number | null, fields = {}) => ({
+    title: "Final",
+    conditionId: "c1",
+    outcome: "Yes",
+    avgPrice,
+    value: 10,
+    cost: 5,
+    pnl: 5,
+    ...fields,
+  });
+  const entries = (open: object[], closed: object[]) => {
+    const trader = analyzeTrader({
+      ...quietTrader,
+      openPositions: open as ReturnType<typeof row>[],
+      closedPositions: closed as ReturnType<typeof row>[],
+    });
+    return [trader.avgEntryPrice, trader.longshotPct, trader.favoritePct];
+  };
+  const shared = row(0.1, { tokenId: "7" });
+  const other = row(0.9, { tokenId: "8", outcome: "No" });
+  assert.deepEqual(entries([shared], [shared, other]), [0.5, 50, 50]);
+  // Without a token the market and side identify the position.
+  assert.deepEqual(
+    entries([row(0.1)], [row(0.1), row(0.9, { outcome: "No" })]),
+    [0.5, 50, 50],
+  );
+  // One copy may lack its entry price, and an unknown side matches nothing.
+  assert.deepEqual(
+    entries([row(null, { tokenId: "7" })], [shared, other]),
+    [0.5, 50, 50],
+  );
+  assert.deepEqual(
+    entries([row(0.1, { outcome: null })], [row(0.9, { outcome: null })]),
+    [0.5, 50, 50],
+  );
+  const trader = analyzeTrader({
+    ...quietTrader,
+    openPositions: [shared],
+    closedPositions: [shared, other],
+  });
+  assert.equal(trader.openValue, 10);
+  assert.equal(trader.wins, 2);
 });

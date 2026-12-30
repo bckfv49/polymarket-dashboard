@@ -620,8 +620,6 @@ def _normalize_positions(payload: Any, status: str = "OPEN") -> list[dict]:
         value = number(item.get("current_value"))
         if not closed and (not size or size <= 0 or value is None):
             continue
-        avg_price = number(item.get("avg_price")) or 0
-        cur_price = number(item.get("current_price")) or 0
         cost = number(item.get("total_cost_usdc"))
         if cost is None:
             cost = number(item.get("entry_cost_usdc")) or 0
@@ -644,14 +642,14 @@ def _normalize_positions(payload: Any, status: str = "OPEN") -> list[dict]:
             {
                 "title": title,
                 "status": _position_status(item, status),
-                "outcome": str(item.get("outcome") or ""),
+                "outcome": str(item.get("outcome") or "").strip() or None,
                 "eventSlug": str(item.get("event_slug") or ""),
                 "conditionId": str(item.get("condition_id") or ""),
                 "tokenId": str(item.get("token_id") or ""),
                 "icon": safe_icon(item.get("icon")),
-                "size": size or 0,
-                "avgPrice": avg_price,
-                "currentPrice": cur_price,
+                "size": size,
+                "avgPrice": number(item.get("avg_price")),
+                "currentPrice": number(item.get("current_price")),
                 "cost": cost,
                 "value": value or 0,
                 "pnl": pnl,
@@ -722,12 +720,12 @@ def fetch_polygon_cash(client: httpx.Client, address: str, stopped: Event) -> di
                 raw = by_id.get(idx)
                 if not isinstance(raw, str) or not re.fullmatch(r"0x[0-9a-fA-F]+", raw):
                     raise ValueError("Missing balance in RPC batch")
-                vals.append(int(raw, 16) / 1e6)
+                vals.append(int(raw, 16))
             return {
-                "pusd": rounded(vals[0], 2),
-                "usdce": rounded(vals[1], 2),
-                "usdc": rounded(vals[2], 2),
-                "totalCash": rounded(sum(vals), 2),
+                "pusd": rounded(vals[0] / 1_000_000, 2),
+                "usdce": rounded(vals[1] / 1_000_000, 2),
+                "usdc": rounded(vals[2] / 1_000_000, 2),
+                "totalCash": rounded(sum(vals) / 1_000_000, 2),
             }
         except (httpx.HTTPError, ValueError):
             continue
@@ -799,6 +797,13 @@ def _fetch_activity(
     # Stable sort: transfers in the same second keep the feed's newest-first order.
     events.sort(key=lambda item: item["timestamp"], reverse=True)
     return events, truncated, interrupted, skipped
+
+
+def _micro_dollars(events: list[dict]) -> int:
+    """USDC has six decimals, so whole micro-dollars add up without drift."""
+    return sum(
+        int(Decimal(repr(e["amount"])).scaleb(6).to_integral_value(ROUND_HALF_UP)) for e in events
+    )
 
 
 def _fee_metrics(row: dict) -> dict:
@@ -955,9 +960,9 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
 
     deps = [e for e in cashflows if e["type"] == "DEPOSIT"]
     wds = [e for e in cashflows if e["type"] == "WITHDRAWAL"]
-    total_dep = math.fsum(e["amount"] for e in deps)
-    total_wd = math.fsum(e["amount"] for e in wds)
-    net_dep = rounded(total_dep - total_wd, 2)
+    total_dep = _micro_dollars(deps)
+    total_wd = _micro_dollars(wds)
+    net_dep = rounded((total_dep - total_wd) / 1_000_000, 2)
 
     closed_unavailable = False
     closed_skipped = 0
@@ -987,7 +992,7 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
     closed_since = None if closed_edge_unknown else max(edges, default=None)
     closed_positions = sorted(
         (item for item in merged_closed.values() if item["lastEventAt"] >= (closed_since or 0)),
-        key=lambda item: (-item["lastEventAt"], item["conditionId"], item["outcome"]),
+        key=lambda item: (-item["lastEventAt"], item["conditionId"], item["outcome"] or ""),
     )
     if len(closed_positions) > CLOSED_LIMIT:
         if not closed_edge_unknown:
@@ -1028,8 +1033,8 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         },
         "balances": balances,
         "cashflowSummary": {
-            "totalDeposited": rounded(total_dep, 2),
-            "totalWithdrawn": rounded(total_wd, 2),
+            "totalDeposited": rounded(total_dep / 1_000_000, 2),
+            "totalWithdrawn": rounded(total_wd / 1_000_000, 2),
             "netDeposited": net_dep,
             "depositCount": len(deps),
             "withdrawalCount": len(wds),
@@ -1037,7 +1042,7 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
             "lastDepositAt": deps[0]["timestamp"] if deps else None,
             "largestDeposit": max((e["amount"] for e in deps), default=0.0),
             "largestWithdrawal": max((e["amount"] for e in wds), default=0.0),
-            "avgDeposit": rounded(total_dep / len(deps), 2) if deps else 0.0,
+            "avgDeposit": rounded(total_dep / (1_000_000 * len(deps)), 2) if deps else 0.0,
             "houseMoney": len(deps) > 0 and net_dep < 0 and not cf_truncated,
             "unavailable": cf is None,
             "truncated": cf_truncated,

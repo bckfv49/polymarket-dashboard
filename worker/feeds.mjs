@@ -172,6 +172,7 @@ async function remote(path, params, signal, timeoutMs = requestTimeout) {
 const memory = new Map();
 const pending = new Map();
 let lastOverview = null;
+let overviewUpdates = 0;
 let overviewRetryAt = 0;
 
 function put(key, value, ttl) {
@@ -260,7 +261,10 @@ async function overview(sample, signal) {
     lastOverview
       ? { ...lastOverview, source: "cached" }
       : sampleView(await sample());
+  const current = fresh("overview");
+  if (current !== undefined) return current;
   if (Date.now() < overviewRetryAt) return fallback();
+  const updates = overviewUpdates;
   try {
     return await cached("overview", 120, signal, async (signal) => {
       const results = await Promise.allSettled(
@@ -303,10 +307,13 @@ async function overview(sample, signal) {
         ),
       };
       lastOverview = result;
+      overviewUpdates++;
       return result;
     });
   } catch {
     signal?.throwIfAborted();
+    // Another request may have succeeded while this one was failing.
+    if (updates !== overviewUpdates) return fresh("overview") ?? fallback();
     overviewRetryAt = Date.now() + 30_000;
     return fallback();
   }
@@ -678,14 +685,14 @@ function normalizePositions(payload, status = "OPEN") {
       return {
         title,
         status: positionStatus(item, status),
-        outcome: String(item?.outcome || ""),
+        outcome: String(item?.outcome || "").trim() || null,
         eventSlug: String(item?.event_slug || ""),
         conditionId: String(item?.condition_id || ""),
         tokenId: String(item?.token_id || ""),
         icon: safeIcon(item?.icon),
-        size: size ?? 0,
-        avgPrice: num(item?.avg_price) ?? 0,
-        currentPrice: num(item?.current_price) ?? 0,
+        size,
+        avgPrice: num(item?.avg_price),
+        currentPrice: num(item?.current_price),
         cost,
         value: value ?? 0,
         pnl,
@@ -747,13 +754,14 @@ async function fetchPolygonCash(address, signal) {
         const raw = byId.get(id);
         if (typeof raw !== "string" || !/^0x[0-9a-f]+$/i.test(raw))
           throw Error("Missing balance in RPC batch");
-        return Number(BigInt(raw)) / 1e6;
+        return BigInt(raw);
       });
+      const usd = (units) => rounded(Number(units) / 1e6, 2);
       return {
-        pusd: rounded(vals[0], 2),
-        usdce: rounded(vals[1], 2),
-        usdc: rounded(vals[2], 2),
-        totalCash: rounded(vals[0] + vals[1] + vals[2], 2),
+        pusd: usd(vals[0]),
+        usdce: usd(vals[1]),
+        usdc: usd(vals[2]),
+        totalCash: usd(vals[0] + vals[1] + vals[2]),
       };
     } catch {
       signal?.throwIfAborted();
@@ -896,6 +904,10 @@ async function fetchWalletProfile(address, subscriber) {
   }
 }
 
+// USDC has six decimals, so whole micro-dollars add up without drift.
+const microDollars = (events) =>
+  events.reduce((sum, e) => sum + Math.round(shift(e.amount, 6)), 0);
+
 async function loadWalletProfile(address, signal) {
   const [
     pubRes,
@@ -970,9 +982,9 @@ async function loadWalletProfile(address, signal) {
   const transfersIncomplete = Boolean(cfRes?.truncated || cfRes?.skipped);
   const deps = cashflows.filter((e) => e.type === "DEPOSIT");
   const wds = cashflows.filter((e) => e.type === "WITHDRAWAL");
-  const totalDeposited = deps.reduce((acc, e) => acc + e.amount, 0);
-  const totalWithdrawn = wds.reduce((acc, e) => acc + e.amount, 0);
-  const netDeposited = rounded(totalDeposited - totalWithdrawn, 2);
+  const totalDeposited = microDollars(deps);
+  const totalWithdrawn = microDollars(wds);
+  const netDeposited = rounded((totalDeposited - totalWithdrawn) / 1e6, 2);
 
   const mergedClosed = new Map();
   // Wins and losses arrive on separate pages, so compare them over one shared period.
@@ -1015,7 +1027,7 @@ async function loadWalletProfile(address, signal) {
       (a, b) =>
         b.lastEventAt - a.lastEventAt ||
         byText(a.conditionId, b.conditionId) ||
-        byText(a.outcome, b.outcome),
+        byText(a.outcome ?? "", b.outcome ?? ""),
     );
   if (closedPositions.length > closedLimit) {
     if (!closedEdgeUnknown)
@@ -1072,8 +1084,8 @@ async function loadWalletProfile(address, signal) {
     },
     balances,
     cashflowSummary: {
-      totalDeposited: rounded(totalDeposited, 2),
-      totalWithdrawn: rounded(totalWithdrawn, 2),
+      totalDeposited: rounded(totalDeposited / 1e6, 2),
+      totalWithdrawn: rounded(totalWithdrawn / 1e6, 2),
       netDeposited,
       depositCount: deps.length,
       withdrawalCount: wds.length,
@@ -1081,7 +1093,9 @@ async function loadWalletProfile(address, signal) {
       lastDepositAt: deps.length ? deps[0].timestamp : null,
       largestDeposit: deps.reduce((m, e) => Math.max(m, e.amount), 0),
       largestWithdrawal: wds.reduce((m, e) => Math.max(m, e.amount), 0),
-      avgDeposit: deps.length ? rounded(totalDeposited / deps.length, 2) : 0,
+      avgDeposit: deps.length
+        ? rounded(totalDeposited / (1e6 * deps.length), 2)
+        : 0,
       houseMoney: deps.length > 0 && netDeposited < 0 && !transfersIncomplete,
       truncated: transfersIncomplete,
       skipped: cfRes?.skipped ?? 0,

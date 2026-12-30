@@ -657,3 +657,45 @@ test("headline flashes only for a change in the displayed price and follows its 
   await expect(price).toHaveText("65%");
   expect(await price.getAttribute("class")).not.toMatch(/flash-/);
 });
+
+test("a refresh that filters out the main market keeps the linked comparison", async ({
+  page,
+}) => {
+  await setupMarkets(page);
+  const demo = await (
+    await page.request.get("/api/markets?sample=true")
+  ).json();
+  let probability = 0.5;
+  await page.route("**/api/markets", (route) =>
+    route.fulfill({
+      json: {
+        source: "live",
+        timestamp: now,
+        markets: ["First", "Second", "Third"].map((name, i) => ({
+          ...demo.markets[0],
+          id: String(901 + i),
+          question: name + " round",
+          token: null,
+          volume: 500000,
+          change24h: 0.02 / (i + 1),
+          probability: i === 1 ? probability : 0.5,
+        })),
+      },
+    }),
+  );
+  await page.goto("/?market=902&compare=903");
+  const main = page.locator(".select-market");
+  await expect(main).toContainText("Second round");
+  probability = 0.01;
+  await page.getByRole("button", { name: "Refresh data" }).click();
+  await expect(page.locator(".quote strong")).toHaveText("1%");
+  await expect(main).toContainText("Second round");
+  await expect(page.locator(".comparison")).toContainText("Third round");
+  await expect(page).toHaveURL(/\?market=902&compare=903$/);
+  // The filters still decide what the table lists.
+  await expect(page.locator(".markets tbody tr")).toHaveCount(2);
+
+  await page.getByLabel("Search markets").fill("no such market");
+  await expect(page.getByText("No matches")).toBeVisible();
+  await expect(main).toContainText("Second round");
+});

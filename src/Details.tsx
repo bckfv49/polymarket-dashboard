@@ -251,8 +251,10 @@ function Depth({
     queryKey: ["book", id, needsBook],
     queryFn: async ({ signal }) => {
       const book = await get<Book>("/" + id + "/book", signal);
-      if (book.timestampMs < (source.get().minEventAt ?? 0))
-        throw new Error("Order book is older than the last streamed quote");
+      signal.throwIfAborted();
+      if (book.timestampMs < source.floor())
+        throw new Error("Order book is older than the last one shown");
+      source.advanceFloor(book.timestampMs);
       return book;
     },
     enabled: needsBook,
@@ -273,7 +275,7 @@ function Depth({
   const bids = live.bids ?? data?.bids;
   const asks = live.asks ?? data?.asks;
   const stamp = live.bids
-    ? (live.bookAt ?? live.updatedAt ?? 0) / 1000
+    ? (live.bookEventAtMs ?? live.bookUpdatedAtMs ?? 0) / 1000
     : (data?.timestamp ?? 0);
 
   const totals = useMemo(() => {

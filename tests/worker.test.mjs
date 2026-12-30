@@ -1490,3 +1490,125 @@ test("a failed overview is not requested again for 30 seconds", async (t) => {
   assert.equal((await read()).source, "live");
   assert.equal(calls, 6);
 });
+
+test("a late overview failure never hides a newer success", async (t) => {
+  let now = Date.now() + 2e9;
+  t.mock.method(Date, "now", () => now);
+  const waiting = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    () => new Promise((resolve) => waiting.push(resolve)),
+  );
+  const sample = { timestamp: 1, markets: [], histories: {} };
+  const read = async () =>
+    (await api(new URL("https://example.org/api/markets"), sample)).json();
+  const settle = (from, response) =>
+    waiting.slice(from, from + 3).forEach((resolve) => resolve(response()));
+  const down = () => new Response(null, { status: 503 });
+  const up = () => Response.json([{ ...market, id: "8802" }]);
+
+  const slow = read();
+  const quick = read();
+  assert.equal(waiting.length, 6);
+  settle(3, up);
+  const live = await quick;
+  assert.equal(live.source, "live");
+  now += 5_000;
+  settle(0, down);
+  assert.deepEqual(await slow, live);
+  assert.deepEqual(await read(), live);
+  assert.equal(waiting.length, 6);
+
+  // The other order: a failure first, then a success that was already on its way.
+  now += 200_000;
+  const failing = read();
+  const recovering = read();
+  settle(6, down);
+  assert.equal((await failing).source, "cached");
+  settle(9, up);
+  const recovered = await recovering;
+  assert.equal(recovered.source, "live");
+  assert.deepEqual(await read(), recovered);
+  assert.equal(waiting.length, 12);
+
+  // An outage after the cache expires still pauses new requests.
+  now += 200_000;
+  const outage = read();
+  settle(12, down);
+  assert.equal((await outage).source, "cached");
+  assert.equal((await read()).source, "cached");
+  assert.equal(waiting.length, 15);
+});
+
+test("transfers add up in exact micro-dollars like in FastAPI", async (t) => {
+  const transfer = (usdc_size, type = "DEPOSIT") => ({
+    type,
+    usdc_size,
+    timestamp: 100,
+  });
+  profileFeed(t, { activity: [10.1, 10.2, 10.025].map((v) => transfer(v)) });
+  const deposits = (await profileFor("e5")).cashflowSummary;
+  assert.equal(deposits.totalDeposited, 30.33);
+  assert.equal(deposits.netDeposited, 30.33);
+  assert.equal(deposits.avgDeposit, 10.11);
+  profileFeed(t, {
+    activity: [
+      transfer("30.325"),
+      ...[10.1, 10.2, 10.025].map((v) => transfer(v, "WITHDRAWAL")),
+    ],
+  });
+  const both = (await profileFor("e6")).cashflowSummary;
+  assert.equal(both.totalWithdrawn, 30.33);
+  assert.equal(both.netDeposited, 0);
+  assert.equal(both.houseMoney, false);
+});
+
+test("a position keeps a missing side, size or entry unknown", async (t) => {
+  profileFeed(t, {
+    closed: {
+      OPEN: {
+        data: [
+          { title: "bare", token_id: "1", current_size: 3, current_value: 2 },
+        ],
+      },
+      CLOSED: {
+        data: [
+          { title: "b", total_pnl: 5, last_event_at: 300 },
+          {
+            title: "b",
+            total_pnl: 1,
+            last_event_at: 300,
+            outcome: "No",
+            total_size: 0,
+            avg_price: 0,
+            current_price: 0,
+          },
+        ],
+      },
+    },
+  });
+  const profile = await profileFor("e7");
+  const known = (p) => [p.outcome, p.size, p.avgPrice, p.currentPrice];
+  assert.deepEqual(known(profile.openPositions[0]), [null, 3, null, null]);
+  assert.deepEqual(profile.closedPositions.map(known), [
+    [null, null, null, null],
+    ["No", 0, 0, 0],
+  ]);
+});
+
+test("cash balances add up in exact micro-dollars", async (t) => {
+  t.mock.method(globalThis, "fetch", async (input) => {
+    if (new URL(input).pathname === "/v2/user-stats")
+      return Response.json({ data: { all_time_pnl: { economic_pnl: 1 } } });
+    if (new URL(input).hostname.includes("polygon"))
+      return Response.json(
+        [10_100_000, 10_200_000, 10_025_000].map((units, i) => ({
+          id: i + 1,
+          result: "0x" + units.toString(16),
+        })),
+      );
+    return new Response(null, { status: 503 });
+  });
+  assert.equal((await profileFor("e8")).balances.totalCash, 30.33);
+});

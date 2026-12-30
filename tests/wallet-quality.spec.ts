@@ -283,3 +283,58 @@ test("skipped transfers explain the missing running net", async ({ page }) => {
     dialog.locator("tbody tr").first().locator("td").nth(3),
   ).toHaveText("—");
 });
+
+test("a stored result without PnL keeps the history partial", async ({
+  page,
+}) => {
+  const dialog = await openWallet(page, {
+    closedTruncated: false,
+    closedSkipped: 0,
+    closedPositions: [closed(10, 300), closed(-4, 200), closed(null, 100)],
+  });
+  const coverage = dialog.locator(".coverage");
+  await expect(coverage.locator("summary")).toContainText(
+    "2 positions decided · Partial history",
+  );
+  await coverage.locator("summary").click();
+  await expect(coverage).toContainText("No PnL reported1 position");
+  await expect(coverage).toContainText("Missing" + "PnL of 1 closed position");
+  await expect(coverage).not.toContainText("unreadable");
+  await expect(coverage).not.toContainText("Nothing");
+  await expect(dialog.getByText("Partial win rate")).toBeVisible();
+});
+
+test("a position without a side, shares or entry shows no invented values", async ({
+  page,
+}) => {
+  const bare = { outcome: null, size: null, avgPrice: null };
+  const dialog = await openWallet(page, {
+    openPositions: [
+      closed(null, 0, {
+        ...bare,
+        title: "Bare open",
+        size: 3,
+        value: 2,
+        currentPrice: null,
+      }),
+    ],
+    closedPositions: [
+      closed(5, 300, { avgPrice: 0.4 }),
+      closed(5, 200, { ...bare, title: "Bare closed" }),
+    ],
+  });
+  const stat = dialog
+    .locator(".dna-grid > div")
+    .filter({ hasText: "Avg entry odds" });
+  await expect(stat.locator("dd")).toHaveText("40%");
+  await dialog.getByRole("button", { name: /^Open/ }).click();
+  const cell = (title: string, name: string) =>
+    dialog.locator("tr").filter({ hasText: title }).locator(name);
+  await expect(cell("Bare open", ".pos-side")).toHaveText("—");
+  await expect(cell("Bare open", ".pos-entry")).toHaveText("—");
+  await expect(cell("Bare open", ".pos-now")).toHaveText("—");
+  await dialog.getByRole("button", { name: /^Closed/ }).click();
+  for (const name of [".pos-side", ".pos-shares", ".pos-entry"])
+    await expect(cell("Bare closed", name)).toHaveText("—");
+  await expect(cell("Settled", ".pos-side")).toHaveText("Yes");
+});
