@@ -137,7 +137,7 @@ const oddsLabels: Record<OddsFormat, string> = {
   us: "US",
 };
 const sectorColor: Record<string, string> = {
-  Politics: "#1652f0",
+  Politics: "var(--series)",
   Crypto: "#d98a2b",
   Sports: "#2e86ab",
   Tech: "#5c6bc0",
@@ -353,6 +353,19 @@ function LazyFallback({ isError, label }: { isError: boolean; label: string }) {
         <div className="skeleton-row tall" />
         <div className="skeleton-row" />
         <div className="skeleton-row" />
+      </div>
+    </div>
+  );
+}
+
+function PageSkeleton() {
+  return (
+    <div className="page-skeleton" role="status" aria-busy="true">
+      <span className="sr-only">Loading markets</span>
+      <div className="skeleton-row tall" />
+      <div className="split">
+        <div className="skeleton-row panel-size" />
+        <div className="skeleton-row panel-size" />
       </div>
     </div>
   );
@@ -1128,22 +1141,16 @@ function App() {
             />
           )}
         {!data && isScreenerPage && !showWallets ? (
-          <div className="empty big" role="status">
-            {overview.isPending ? (
-              <div className="skeleton-stack pad" aria-busy="true">
-                <div className="skeleton-row tall" />
-                <div className="skeleton-row" />
-                <div className="skeleton-row" />
-              </div>
-            ) : (
-              <>
-                <h2>Unable to load markets</h2>
-                <button className="control" onClick={() => overview.refetch()}>
-                  Try again
-                </button>
-              </>
-            )}
-          </div>
+          overview.isPending ? (
+            <PageSkeleton />
+          ) : (
+            <div className="empty big" role="status">
+              <h2>Unable to load markets</h2>
+              <button className="control" onClick={() => overview.refetch()}>
+                Try again
+              </button>
+            </div>
+          )
         ) : (
           <>
             {data && (sample || stale) && (
@@ -1417,7 +1424,7 @@ function App() {
                 Unofficial project. Not financial advice.
               </span>
               <span>
-                {isScreenerPage && !showWallets
+                {isScreenerPage && !showWallets && source.length
                   ? `${rows.length} of ${source.length} markets · `
                   : ""}
                 All times UTC · <kbd>{paletteKeys}</kbd> commands

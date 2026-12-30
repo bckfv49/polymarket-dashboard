@@ -28,7 +28,7 @@ type Props = {
 const home = { rotation: -0.68, tilt: 0.48, zoom: 1 };
 const steps = [0, 0.25, 0.5, 0.75, 1];
 const categoryPalette: Record<string, string> = {
-  Politics: "#1652f0",
+  Politics: "var(--series)",
   Crypto: "#d98a2b",
   Sports: "#2e86ab",
   Tech: "#5c6bc0",
@@ -338,10 +338,10 @@ export function Landscape({
                   )}
                 </g>
               ))}
-              <text {...project([0.5, 1.21, 0])} textAnchor="middle">
+              <text {...project([0.5, 1.3, 0])} textAnchor="middle">
                 Volume
               </text>
-              <text {...project([-0.21, 0.5, 0])} textAnchor="middle">
+              <text {...project([-0.3, 0.5, 0])} textAnchor="middle">
                 Liquidity
               </text>
               {activePt && (

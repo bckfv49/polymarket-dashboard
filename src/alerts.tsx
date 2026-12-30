@@ -513,7 +513,7 @@ function AlertForm({
           </button>
         ) : (
           <span>
-            {rules.length} / {limit}
+            {rules.length} / {limit} alerts
           </span>
         )}
         <button

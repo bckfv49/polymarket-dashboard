@@ -1,3 +1,7 @@
+:root {
+  --pad: 20px;
+}
+
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
@@ -23,14 +27,10 @@
   --backdrop: rgba(15, 23, 42, 0.44);
   --shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   --seg-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  --sans: "Geist Variable", system-ui, -apple-system, sans-serif;
   --mono: "Geist Mono Variable", ui-monospace, monospace;
-  --pad: 20px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  font:
-    15px/1.45 "Geist Variable",
-    system-ui,
-    -apple-system,
-    sans-serif;
+  font: 15px/1.45 var(--sans);
   font-variant-numeric: tabular-nums;
   color: var(--text);
   background: var(--bg);
@@ -123,7 +123,8 @@ button {
   border-radius: 8px;
 }
 
-button:where(:enabled):active {
+button:where(:enabled):active,
+a:is(.control, .icon):active {
   transform: scale(0.98);
 }
 
@@ -195,6 +196,11 @@ a:hover {
   color: #fff;
 }
 
+::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
 svg {
   display: block;
   flex-shrink: 0;
@@ -221,6 +227,19 @@ strong {
 
 .mono {
   font-family: var(--mono);
+}
+
+/* Geist kerns the point into a neighbouring 1 or 7, so $137.75 reads as $13775. */
+dd,
+.stat-note,
+.meta,
+.change,
+.quote strong,
+.depth-caption,
+.quote-age,
+.comparison-note,
+.map-value small {
+  font-kerning: none;
 }
 
 .up {
@@ -360,7 +379,7 @@ nav button[aria-current]::after,
 .tabs button[aria-pressed="true"]::after {
   content: "";
   position: absolute;
-  inset: auto 0 -1px;
+  inset: auto 0 0;
   height: 2px;
   background: var(--series);
 }
@@ -552,7 +571,7 @@ footer a {
 .stats dd {
   margin-top: 8px;
   font-size: clamp(22px, 1.9vw, 28px);
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
   font-weight: 500;
   line-height: 1.1;
 }
@@ -588,10 +607,6 @@ footer a {
 
 .sector-bar span {
   border-radius: 2px;
-}
-
-.sector-strip .sector-bar span {
-  opacity: 0.78;
 }
 
 .sector-legend {
@@ -753,6 +768,7 @@ dialog {
 }
 
 .price-row {
+  align-items: flex-start;
   margin: 16px 0 12px;
   gap: 8px;
 }
@@ -768,9 +784,10 @@ dialog {
   font-weight: 500;
   font-size: 32px;
   line-height: 36px;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.02em;
   border-radius: 6px;
-  padding: 0 2px;
+  padding: 0 4px;
+  margin-inline: -4px;
 }
 
 .flash-up {
@@ -843,6 +860,7 @@ dialog {
 
 .chart-options {
   gap: 8px;
+  min-height: 36px;
 }
 
 .compare {
@@ -944,7 +962,6 @@ i.compare-dot {
 }
 
 .extrema-label {
-  font-size: 10px !important;
   fill: var(--secondary) !important;
 }
 
@@ -1097,6 +1114,10 @@ i.compare-dot {
   line-height: 18px;
 }
 
+.rail-tabs + .rail-row {
+  border-top: 0;
+}
+
 .rail-row:active {
   transform: none;
 }
@@ -1178,7 +1199,7 @@ i.compare-dot {
 form select,
 form input,
 .pager select {
-  background: var(--panel);
+  background-color: var(--panel);
   display: flex;
   align-items: center;
   border: 1px solid var(--line);
@@ -1214,10 +1235,6 @@ form input,
   border: 0;
   height: auto;
   padding: 0;
-}
-
-.search input::placeholder {
-  color: var(--muted);
 }
 
 .search .catalog {
@@ -1364,6 +1381,7 @@ th {
 }
 
 th button {
+  vertical-align: middle;
   gap: 6px;
   height: 32px;
   font-size: inherit;
@@ -1461,6 +1479,11 @@ td {
   background: var(--quiet);
 }
 
+.markets tbody tr:active,
+.traders-table tbody tr:active {
+  background: var(--surface);
+}
+
 .markets tbody tr:focus-within {
   background: var(--wash);
 }
@@ -1523,6 +1546,10 @@ td:is(.daily, .total, .liquid) {
   width: 96px;
   height: 28px;
   vertical-align: middle;
+}
+
+.spark.muted {
+  line-height: 28px;
 }
 
 .ends {
@@ -1661,7 +1688,8 @@ footer a {
   right: 8px;
   top: 16px;
   bottom: 16px;
-  border-radius: 3px;
+  min-width: 4px;
+  border-radius: 4px;
   opacity: 0.16;
 }
 
@@ -1734,6 +1762,7 @@ footer a {
 
 .trader-cell {
   width: 100%;
+  padding-block: 8px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -1833,9 +1862,13 @@ form label {
   font-size: 13px;
 }
 
+form select {
+  padding-right: 32px;
+}
+
 form select,
 form input {
-  background: var(--surface);
+  background-color: var(--surface);
   color: var(--text);
   width: 100%;
   height: 40px;
@@ -1849,6 +1882,7 @@ form label.remember {
 }
 
 .remember input {
+  margin: 0;
   width: 16px;
   height: 16px;
   accent-color: var(--series);
@@ -1890,7 +1924,7 @@ dialog .search {
   text-align: left;
   width: 100%;
   justify-content: flex-start;
-  padding: 10px 12px;
+  padding: 8px 12px;
   gap: 12px;
 }
 
@@ -1920,7 +1954,7 @@ dialog .search {
 .palette-input {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--line);
   color: var(--muted);
@@ -1946,11 +1980,56 @@ dialog .search {
 .palette-list button.active-option,
 .profile-dropdown [aria-selected="true"] {
   background: var(--wash);
-  box-shadow: inset 3px 0 0 var(--accent);
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
-/* Forced colors drop the background and the inset shadow above. */
+/* Forced colors drop backgrounds and shadows, which carry the selected state and the bars. */
 @media (forced-colors: active) {
+  button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+
+  .tabs button[aria-pressed="true"],
+  .rail-row[aria-pressed="true"] {
+    background: none !important;
+    color: Highlight !important;
+  }
+
+  :is(nav button[aria-current], .tabs button[aria-pressed="true"])::after,
+  .rail-row[aria-pressed="true"]::before {
+    background: Highlight;
+  }
+
+  .segments,
+  .rail-tabs {
+    background: none;
+  }
+
+  .chart text:not(.end-label),
+  :is(.map, .depth-chart, .equity-svg) text {
+    fill: CanvasText;
+  }
+
+  .lucide {
+    color: inherit !important;
+  }
+
+  .feed > span,
+  .bar,
+  .meter,
+  .ruler,
+  .split-bar,
+  .sector-bar,
+  .sector-legend i,
+  .notional-bar,
+  .depth td div,
+  .comparison i,
+  .tooltip i {
+    forced-color-adjust: none;
+  }
+
   .palette-list button.active-option,
   .profile-dropdown [aria-selected="true"] {
     outline: 2px solid Highlight;
@@ -2028,7 +2107,7 @@ dialog .search {
 .wallet-title-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   overflow-wrap: anywhere;
 }
@@ -2037,7 +2116,7 @@ dialog .search {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: 4px;
   font: 500 12px/18px var(--mono);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -2077,6 +2156,7 @@ dialog .search {
   align-items: center;
   gap: 4px;
   font-size: 12px;
+  font-weight: 500;
   color: var(--accent);
 }
 
@@ -2104,10 +2184,7 @@ dialog .search {
 .wallet-stats .stat-note {
   display: block;
   margin-top: 4px;
-  font:
-    11px/1.45 "Geist Variable",
-    system-ui,
-    sans-serif;
+  font: 11px/1.45 var(--sans);
   color: var(--muted);
 }
 
@@ -2124,7 +2201,7 @@ dialog .search {
 .dossier-chart-card {
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 12px 16px;
 }
 
@@ -2167,17 +2244,40 @@ dialog .search {
 .coverage {
   margin: 0 0 16px;
   padding: 12px 0;
-  border-block: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
 
 .coverage summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-height: 24px;
+  border-radius: 4px;
   cursor: pointer;
+  list-style: none;
 }
 
-.coverage summary span:first-child {
-  margin-right: 8px;
-  font-weight: 600;
+.coverage summary::-webkit-details-marker {
+  display: none;
+}
+
+.coverage summary svg {
+  color: var(--muted);
+  transition: transform 0.18s var(--ease);
+}
+
+.coverage[open] summary svg {
+  transform: rotate(90deg);
+}
+
+.coverage summary b {
+  color: var(--text);
+}
+
+.coverage dd::first-letter {
+  text-transform: uppercase;
 }
 
 .coverage dl {
@@ -2203,6 +2303,7 @@ dialog .search {
 
 .position-status {
   display: block;
+  font-family: var(--sans);
   color: var(--muted);
 }
 
@@ -2215,8 +2316,8 @@ dialog .search {
 .subcard {
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 14px 16px;
+  border-radius: 8px;
+  padding: 16px;
 }
 
 .subcard h3 {
@@ -2266,7 +2367,7 @@ dialog .search {
 }
 
 .dna-bar-block {
-  margin-top: 14px;
+  margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
@@ -2276,13 +2377,8 @@ dialog .search {
   justify-content: space-between;
   font-size: 11px;
   color: var(--muted);
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   gap: 8px;
-}
-
-.dna-bar-block .sector-bar {
-  height: 7px;
-  gap: 2px;
 }
 
 .dna-bar-block .sector-bar span {
@@ -2298,7 +2394,7 @@ dialog .search {
   gap: 8px;
   flex-wrap: wrap;
   margin-top: 12px;
-  padding-top: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
   font-size: 12px;
 }
@@ -2380,7 +2476,7 @@ dialog .search {
   margin-left: 6px;
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 14px;
   background: var(--wash);
@@ -2424,7 +2520,7 @@ dialog .search {
   padding: 12px 16px;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
 }
 
 .deposit-kpis dt {
@@ -2475,7 +2571,7 @@ dialog .search {
 
 .profile-dropdown {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 4px);
   left: 0;
   right: 0;
   max-width: 440px;
@@ -2485,9 +2581,9 @@ dialog .search {
   z-index: 12;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 12px;
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
-  padding: 6px;
+  padding: 4px;
   animation: dropdown-enter 0.18s var(--ease);
 }
 
@@ -2501,8 +2597,8 @@ dialog .search {
   align-items: center;
   justify-content: flex-start;
   width: 100%;
-  padding: 8px 10px;
-  gap: 10px;
+  padding: 8px 12px;
+  gap: 12px;
   text-align: left;
   border-radius: 8px;
 }
@@ -2515,9 +2611,15 @@ dialog .search {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-left: 10px;
+  padding-left: 12px;
   color: var(--secondary);
   font-size: 12px;
+}
+
+.profile-dropdown [role="option"] svg,
+.tracked-open svg,
+.picker-list [role="option"] > svg {
+  color: var(--muted);
 }
 
 .recent-header button {
@@ -2560,6 +2662,19 @@ dialog .search {
 .compact-table td {
   height: 44px;
   font-size: 13px;
+}
+
+/* Tables inside dialogs have no frame of their own to round the header band. */
+dialog th:first-child {
+  border-radius: 8px 0 0 8px;
+}
+
+dialog th:last-child {
+  border-radius: 0 8px 8px 0;
+}
+
+.compact-table .cell-title {
+  padding-block: 8px;
 }
 
 .cell-title {
@@ -2747,13 +2862,14 @@ dialog .search {
   outline: 0;
 }
 
-.sim-readout {
+.details .sim-readout {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   margin-top: 12px;
-  padding-top: 12px;
+  padding: 12px 0 0;
   border-top: 1px solid var(--quiet);
+  border-bottom: 0;
 }
 
 .sim-readout dt {
@@ -2806,7 +2922,8 @@ dialog .search {
 }
 
 .holders .holder-btn {
-  max-width: 100%;
+  max-width: calc(100% + 8px);
+  margin-left: -8px;
 }
 
 .depth td div {
@@ -2833,9 +2950,9 @@ dialog .search {
 .oi-chip {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   align-self: flex-start;
-  padding: 6px 12px;
+  padding: 4px 12px;
   background: var(--bg);
   border: 1px solid var(--quiet);
   border-radius: 8px;
@@ -2924,7 +3041,13 @@ dialog .search {
 /* Landscape */
 
 .leaders {
+  display: flex;
+  flex-direction: column;
   padding: var(--pad);
+}
+
+.leaders .segments {
+  align-self: flex-start;
 }
 
 .leaders p,
@@ -2936,12 +3059,20 @@ dialog .search {
 .leaders button:not(.segments button) {
   display: grid;
   grid-template-columns: 1fr auto;
+  align-content: center;
+  flex: 1;
   width: 100%;
   gap: 8px;
-  padding: 10px 0;
+  padding: 12px 0;
+  font-size: 13px;
+  font-weight: 400;
   text-align: left;
   border-top: 1px solid var(--quiet);
   border-radius: 0;
+}
+
+.leaders b {
+  font: 500 13px/20px var(--mono);
 }
 
 .meter {
@@ -3033,7 +3164,7 @@ dialog .search {
 .alarm .fired {
   background: var(--compare);
   border-color: transparent;
-  color: #ffffff;
+  color: var(--bg);
 }
 
 .armed {
@@ -3049,10 +3180,10 @@ dialog .search {
   color: var(--text);
   border: 1px solid var(--line);
   background: var(--raised);
-  padding: 14px 16px;
+  padding: 12px 16px;
   font-size: 13px;
   text-align: left;
-  border-radius: 10px;
+  border-radius: 12px;
   animation: toast-enter 0.22s var(--ease);
 }
 
@@ -3078,7 +3209,21 @@ dialog .search {
   flex: 1;
 }
 
+.dialog-heading ~ p + .control {
+  margin-top: 12px;
+}
+
+.control + .rule {
+  margin-top: 16px;
+}
+
+.actions > span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .alert-direction {
+  font-size: 13px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -3091,7 +3236,7 @@ dialog .search {
 }
 
 .alert-help {
-  padding-block: 20px;
+  padding-top: 16px;
 }
 
 /* Empty & Skeleton states */
@@ -3120,6 +3265,10 @@ dialog .search {
   color: var(--text);
 }
 
+.empty p {
+  font-size: 13px;
+}
+
 .skeleton-stack {
   display: flex;
   flex-direction: column;
@@ -3129,6 +3278,13 @@ dialog .search {
 
 .skeleton-stack.pad {
   padding: 16px;
+}
+
+.page-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin-top: 20px;
 }
 
 .skeleton-row,
@@ -3148,6 +3304,14 @@ dialog .search {
 
 .skeleton-row.tall {
   height: 120px;
+}
+
+.page-skeleton .skeleton-row {
+  border-radius: 12px;
+}
+
+.skeleton-row.panel-size {
+  height: 480px;
 }
 
 .chart-skeleton {
@@ -3174,19 +3338,21 @@ dialog .search {
 }
 
 .cell-title .row-title {
-  font-family: "Geist Variable", system-ui, sans-serif;
+  font-family: var(--sans);
   font-size: 13px;
   line-height: 18px;
 }
 
 .trades-table td:nth-child(3),
 .positions-table .badge,
+.cashflow-table .badge,
 .flow-table .badge {
-  font-family: "Geist Variable", system-ui, sans-serif;
+  font-family: var(--sans);
 }
 
 .quote-age,
 .comparison-note {
+  font-family: var(--sans);
   font-size: 12px;
   line-height: 18px;
   color: var(--muted);
@@ -3421,10 +3587,10 @@ main > .segments {
   .sort-bar select {
     height: 32px;
     margin-left: 8px;
-    padding: 0 8px;
+    padding: 0 28px 0 8px;
     border: 1px solid var(--line);
     border-radius: 8px;
-    background: var(--panel);
+    background-color: var(--panel);
     color: var(--text);
   }
   .stats.ledger {
@@ -3448,10 +3614,10 @@ main > .segments {
     width: 72px;
     justify-content: flex-end;
   }
-  .details dl > div {
+  .details > dl > div {
     width: 30%;
   }
-  .sim-readout,
+  .details .sim-readout,
   .wallet-stats,
   .wallet-stats.five,
   .deposit-kpis,
@@ -3559,7 +3725,7 @@ main > .segments {
   }
   .palette-list button {
     gap: 8px;
-    padding: 8px 4px;
+    padding: 8px;
   }
   .palette-label {
     white-space: normal;
@@ -3592,6 +3758,9 @@ main > .segments {
   .markets th {
     padding: 0 8px;
   }
+  dialog th:not(.hide-sm, :has(~ th:not(.hide-sm))) {
+    border-radius: 0 8px 8px 0;
+  }
   .depth {
     gap: 8px;
   }
@@ -3623,7 +3792,7 @@ main > .segments {
     flex: auto;
   }
   .traders-table :is(th, td) {
-    padding: 0 6px;
+    padding-inline: 6px;
   }
   .trader-cell {
     overflow-wrap: anywhere;
@@ -3702,6 +3871,7 @@ main > .segments {
   }
   .leaders .segments {
     display: flex;
+    align-self: stretch;
   }
   .leaders .segments button {
     flex: auto;
@@ -3709,7 +3879,7 @@ main > .segments {
     padding-inline: 5px;
   }
   .market-title {
-    gap: 10px;
+    gap: 12px;
     align-items: flex-start;
   }
   .market-title .thumb {
@@ -3762,7 +3932,7 @@ main > .segments {
   .day-range {
     grid-column: span 3;
     display: flex;
-    gap: 10px;
+    gap: 12px;
     align-items: center;
   }
   .day-range dd {
@@ -3873,7 +4043,7 @@ main > .segments {
   .wallet-head {
     display: grid;
     grid-template-columns: 36px minmax(0, 1fr);
-    gap: 4px 12px;
+    gap: 8px 12px;
     align-items: center;
   }
   .wallet-identity {
@@ -3897,6 +4067,72 @@ main > .segments {
   }
   .wallet-stats.five > div:last-child dd {
     margin: 0;
+  }
+  .imbalance {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px 12px;
+  }
+  .imbalance .split-bar {
+    order: 1;
+    flex: 1 0 100%;
+  }
+  .sim-input {
+    flex: 1;
+    min-width: 88px;
+  }
+  .sim-input input {
+    width: 100%;
+  }
+  .cashflow-table,
+  .cashflow-table tbody {
+    display: block;
+  }
+  .cashflow-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .cashflow-table tbody tr {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 8px 12px;
+    align-items: center;
+    padding: 12px 0;
+    border-top: 1px solid var(--quiet);
+  }
+  .cashflow-table tbody tr:first-child {
+    border: 0;
+  }
+  .tab-content .cashflow-table td {
+    height: auto;
+    padding: 0;
+    border: 0;
+  }
+  .cashflow-table td:nth-child(2) {
+    grid-area: 1 / 1;
+    text-align: left;
+  }
+  .cashflow-table .notional-cell {
+    grid-area: 1 / 3;
+  }
+  .cashflow-table .running-net {
+    grid-area: 1 / 2;
+  }
+  .cashflow-table .running-net::before {
+    content: "Net ";
+  }
+  .cashflow-table td:first-child {
+    grid-area: 2 / 1 / 3 / 3;
+    color: var(--muted);
+  }
+  .cashflow-table td:last-child {
+    grid-area: 2 / 3;
+  }
+  .cashflow-table .notional-bar {
+    display: none;
   }
   .coverage {
     margin-bottom: 8px;
@@ -3975,8 +4211,13 @@ main > .segments {
   }
 }
 
+@media (max-width: 360px) {
+  .map .segments button {
+    padding-inline: 4px;
+  }
+}
+
 @media (max-width: 400px) {
-  .map .segments button,
   .leaders .segments button {
     padding-inline: 4px;
   }

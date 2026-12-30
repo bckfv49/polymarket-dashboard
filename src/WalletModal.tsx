@@ -3,6 +3,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
@@ -1751,7 +1752,7 @@ function DepositsTab({
                       {dollars(ev.amount)}
                     </span>
                   </td>
-                  <td className="mono muted">
+                  <td className="running-net mono muted">
                     {ev.runningNet === null
                       ? "—"
                       : (ev.runningNet > 0 ? "+" : "") + money(ev.runningNet)}
@@ -1987,7 +1988,8 @@ function DataCoverage({
   return (
     <details className="coverage">
       <summary>
-        <span>Data coverage</span>
+        <ChevronRight size={14} />
+        <b>Data coverage</b>
         <span className="muted">
           {positions(sample.decided)} decided ·{" "}
           {gaps.length ? "Partial history" : "Full history"}

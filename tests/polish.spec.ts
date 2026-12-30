@@ -361,3 +361,67 @@ test("labels use the text face and figures keep the fixed-width one", async ({
   for (const heading of await table.locator("th button").all())
     await expect(heading).not.toHaveCSS("font-family", /^[^,]*mono/i);
 });
+
+test("both themes share the tighter panel padding on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize(phone);
+  for (const theme of ["light", "dark"]) {
+    await page.goto("/?sample=1");
+    await page.evaluate((t) => localStorage.setItem("theme", t), theme);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.locator(".market-panel")).toHaveCSS("padding", "16px");
+  }
+});
+
+test("dropdowns keep their arrow on every surface", async ({ page }) => {
+  await page.goto("/?sample=1");
+  await page.getByRole("button", { name: /Filters/ }).click();
+  const selects = page.locator(".pager select, dialog select");
+  await expect(selects).toHaveCount(4);
+  for (const select of await selects.all())
+    await expect(select).toHaveCSS("background-image", /^url/);
+});
+
+test("the slippage readout and cash flows fit the dialog on a phone", async ({
+  page,
+}) => {
+  await mockLiveFeeds(page);
+  await page.setViewportSize(phone);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Market details" }).click();
+  const readout = page.locator(".sim-readout");
+  await expect(readout).toHaveCSS("display", "grid");
+  await expect(readout).toHaveCSS("border-bottom-width", "0px");
+  const widths = await readout
+    .locator(":scope > div")
+    .evaluateAll((cells) => cells.map((el) => el.clientWidth));
+  expect(Math.min(...widths)).toBeGreaterThan(120);
+
+  await page.goto(`/?tab=traders&wallet=${sharp}`);
+  await page.getByRole("button", { name: /^Deposits/ }).click();
+  await expect(page.locator(".cashflow-table")).toContainText("Withdrawal");
+  expect(await overflow(page, ".wallet-modal")).toBe(0);
+  await expect(page.locator(".cashflow-table a").first()).toBeInViewport();
+});
+
+test("forced colors fill pressed switches and keep share bars visible", async ({
+  page,
+}) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("/?sample=1");
+  const period = page.getByRole("group", { name: "History period" });
+  const color = (pressed: boolean) =>
+    period
+      .locator(`[aria-pressed=${pressed}]`)
+      .first()
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(await color(true)).not.toBe(await color(false));
+  const shares = await page
+    .locator(".sector-bar span")
+    .evaluateAll((bars) =>
+      bars.map((el) => getComputedStyle(el).backgroundColor),
+    );
+  expect(new Set(shares).size).toBe(shares.length);
+});
