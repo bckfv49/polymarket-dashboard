@@ -164,6 +164,8 @@ type PanelProps = {
   alerts: ReturnType<typeof useRules>;
   market: Market;
   rows: Market[];
+  /** When the overview was read. Markets loaded separately carry their own time. */
+  timestamp: number;
   sample: boolean;
   paused?: boolean;
   saved: boolean;
@@ -179,6 +181,7 @@ export function MarketPanel({
   alerts,
   market: m,
   rows,
+  timestamp,
   sample,
   paused = false,
   saved,
@@ -240,6 +243,25 @@ export function MarketPanel({
       ? (live.bid + live.ask) / 2
       : null;
   const displayProb = liveMid ?? live.lastPrice ?? m.probability;
+  const quoteLive = liveMid !== null || live.lastPrice !== null;
+  const quoteAt =
+    (liveMid !== null
+      ? live.eventAt
+        ? Math.floor(live.eventAt / 1000)
+        : live.updatedAt
+      : live.lastPrice !== null
+        ? live.tradeAt
+        : null) ??
+    m.asOf ??
+    timestamp;
+  const quote = useMemo(
+    () => ({ id: m.id, price: displayProb, at: quoteAt, live: quoteLive }),
+    [m.id, displayProb, quoteAt, quoteLive],
+  );
+  const { check } = alerts;
+  useEffect(() => {
+    if (quote.live) check([quote]);
+  }, [quote, check]);
   const priceText = formatOdds(displayProb, oddsFormat);
   const flash = usePriceFlash(
     m.id,
@@ -291,7 +313,9 @@ export function MarketPanel({
           </div>
         </div>
         <div className="tools">
-          {!sample && <AlarmButton key={m.id} market={m} store={alerts} />}
+          {!sample && (
+            <AlarmButton key={m.id} market={m} store={alerts} quote={quote} />
+          )}
           {close && <Share />}
           <StarButton m={m} saved={saved} toggle={toggle} />
           {close ? (

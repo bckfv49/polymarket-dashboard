@@ -1,4 +1,4 @@
-import { Alerts, useRules } from "./alerts";
+import { Alerts, useRules, type MarketStatus } from "./alerts";
 import {
   useCallback,
   useEffect,
@@ -504,6 +504,8 @@ function App() {
   const isScreenerPage =
     page === "Markets" || page === "Landscape" || page === "Watchlist";
 
+  const backgroundChecks =
+    alerts.notifications === "on" && alerts.rules.some((r) => !r.hit);
   const overview = useQuery({
     queryKey: ["overview", sampleMode],
     queryFn: ({ signal }) =>
@@ -511,6 +513,7 @@ function App() {
     staleTime: 120000,
     refetchInterval: sampleMode ? false : 120000,
     refetchOnWindowFocus: !sampleMode,
+    refetchIntervalInBackground: backgroundChecks,
   });
   const data = overview.data;
   const sample = data?.source === "sample";
@@ -529,7 +532,12 @@ function App() {
       ].filter((id) => id && data && !sample && !marketIds.has(id)),
     [isWatch, watch, alerts.rules, detailId, data, sample, marketIds],
   );
-  const extra = useQueries({ queries: missing.map(marketQuery) });
+  const extra = useQueries({
+    queries: missing.map((id) => ({
+      ...marketQuery(id),
+      refetchIntervalInBackground: backgroundChecks,
+    })),
+  });
   const extraAvailable = useStableArray(
     extra.flatMap((q) =>
       q.data && !(q.error instanceof MissingMarketError) ? [q.data] : [],
@@ -543,9 +551,27 @@ function App() {
     [all, extraAvailable],
   );
   const quotes = useMemo(
-    () => (extraQuotes.length ? all.concat(extraQuotes) : all),
-    [all, extraQuotes],
+    () =>
+      all.concat(extraQuotes).map((m) => ({
+        id: m.id,
+        price: m.probability,
+        at: m.asOf ?? data?.timestamp ?? 0,
+        live: false,
+      })),
+    [all, extraQuotes, data?.timestamp],
   );
+  const alertStatuses = new Map<string, MarketStatus>();
+  for (const m of available)
+    if (m.end !== null && m.end * 1000 < Date.now())
+      alertStatuses.set(m.id, "ended");
+  missing.forEach((id, i) => {
+    const { error } = extra[i];
+    if (error)
+      alertStatuses.set(
+        id,
+        error instanceof MissingMarketError ? "closed" : "failed",
+      );
+  });
   const watchIds = useMemo(() => new Set(watch), [watch]);
   const source = useMemo(
     () => (isWatch ? available.filter((m) => watchIds.has(m.id)) : all),
@@ -932,7 +958,8 @@ function App() {
             </button>
             <Alerts
               store={alerts}
-              markets={quotes}
+              quotes={quotes}
+              statuses={alertStatuses}
               enabled={!!data && !sample && !stale}
               open={openMarket}
             />
@@ -1085,6 +1112,7 @@ function App() {
                         <MarketPanel
                           alerts={alerts}
                           market={market}
+                          timestamp={data.timestamp}
                           rows={rows}
                           sample={sample}
                           paused={Boolean(detailId || walletInspect)}
@@ -1282,6 +1310,7 @@ function App() {
                     alerts={alerts}
                     key={active.id}
                     market={active}
+                    timestamp={data?.timestamp ?? 0}
                     rows={available}
                     sample={sample}
                     paused={Boolean(walletInspect)}

@@ -11,6 +11,8 @@ export interface LiveQuote {
   bids: [number, number][] | null;
   asks: [number, number][] | null;
   updatedAt: number | null;
+  /** Time of the last trade, in seconds. */
+  tradeAt: number | null;
   /** Latest exchange timestamp in ms. Survives a disconnect to reject older snapshots. */
   eventAt: number | null;
 }
@@ -23,6 +25,7 @@ const emptyState: LiveQuote = {
   bids: null,
   asks: null,
   updatedAt: null,
+  tradeAt: null,
   eventAt: null,
 };
 
@@ -194,12 +197,16 @@ export function useLiveQuote(
 
       if (eventType === "last_trade_price") {
         const p = quoteNumber(msg.price);
+        const stamp = quoteNumber(msg.timestamp);
         if (Number.isFinite(p) && p >= 0 && p <= 1) {
           healthySince ??= Date.now();
           setState((cur) => ({
             ...cur,
             connected: true,
             lastPrice: p,
+            tradeAt: Math.floor(
+              (stamp > 0 && stamp < 1e14 ? stamp : Date.now()) / 1000,
+            ),
           }));
         }
       }

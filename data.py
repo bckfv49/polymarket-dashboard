@@ -116,5 +116,5 @@ class Feed:
         if latest and latest["source"] == "live" and monotonic() < self.refresh_at:
             hit = self.latest_by_id.get(market_id)
             if hit is not None:
-                return hit
+                return {**hit, "asOf": latest["timestamp"]}
         return self.cached("market", market_id, api.fetch_market)

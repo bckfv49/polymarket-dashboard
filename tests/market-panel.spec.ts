@@ -517,10 +517,11 @@ test("saving the same alert target rearms a hit but preserves pending alerts", a
     );
   };
   const rearmed = { ...rule, above: false };
-  expect(await save("55")).toEqual([rearmed, pending]);
+  const saved = await save("55");
+  expect(saved).toMatchObject([rearmed, pending]);
   await page.locator(".select-market").click();
   await page.locator(".picker-list").getByText("Second round").click();
-  expect(await save("80")).toEqual([rearmed, pending]);
+  expect(await save("80")).toEqual(saved);
   await expect(page.locator(".alert-toast")).toHaveCount(0);
 });
 

@@ -2,6 +2,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent,
   type ReactNode,
 } from "react";
@@ -127,6 +128,7 @@ export function Segments<T extends string | number>({
       {items.map(([value, name]) => (
         <button
           key={value}
+          type="button"
           aria-pressed={selected === value}
           onClick={() => select(value)}
         >
@@ -149,6 +151,25 @@ function onBackdrop(e: PointerEvent<HTMLDialogElement>) {
   );
 }
 
+let openDialogs: HTMLDialogElement[] = [];
+const dialogListeners = new Set<() => void>();
+
+function setOpenDialogs(next: HTMLDialogElement[]) {
+  openDialogs = next;
+  dialogListeners.forEach((notify) => notify());
+}
+
+/** The dialog that currently receives input, or null when none is open. */
+export function useTopDialog() {
+  return useSyncExternalStore(
+    (notify) => {
+      dialogListeners.add(notify);
+      return () => dialogListeners.delete(notify);
+    },
+    () => openDialogs.at(-1) ?? null,
+  );
+}
+
 export function Modal({
   label,
   close,
@@ -166,7 +187,11 @@ export function Modal({
     const dialog = ref.current!;
     dialog.showModal();
     dialog.querySelector<HTMLInputElement>("input[type=search]")?.focus();
-    return () => dialog.close();
+    setOpenDialogs([...openDialogs, dialog]);
+    return () => {
+      setOpenDialogs(openDialogs.filter((item) => item !== dialog));
+      dialog.close();
+    };
   }, []);
   return (
     <dialog

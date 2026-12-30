@@ -20,6 +20,8 @@ export interface Market {
   token?: string | null;
   condition?: string;
   end: number | null;
+  /** When this row was read, for markets loaded outside the overview. */
+  asOf?: number;
 }
 
 export type Point = [seconds: number, price: number];

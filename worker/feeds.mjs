@@ -236,6 +236,7 @@ function ranked(rows) {
   for (const m of rows) if (m) unique.set(m.id, m);
   return [...unique.values()].sort((a, b) => b.volume24h - a.volume24h);
 }
+const seconds = () => Math.floor(Date.now() / 1000);
 const sampleView = (s) => ({
   source: "sample",
   timestamp: s.timestamp,
@@ -272,10 +273,12 @@ async function overview(sample, signal) {
           .map((row) => summarize(row)),
       );
       if (!markets.length) throw Error("No live markets");
-      for (const market of markets) put("id:" + market.id, market, 120);
+      const timestamp = seconds();
+      for (const market of markets)
+        put("id:" + market.id, { ...market, asOf: timestamp }, 120);
       const result = {
         source: "live",
-        timestamp: Math.floor(Date.now() / 1000),
+        timestamp,
         markets,
         partial: results.some(
           (r) => r.status === "rejected" || !Array.isArray(r.value),
@@ -299,7 +302,8 @@ function lookup(id, signal) {
       signal,
     );
     if (!Array.isArray(rows)) throw Error("Invalid market response");
-    return summarize(rows.find((m) => String(m?.id) === id)) ?? null;
+    const row = summarize(rows.find((m) => String(m?.id) === id));
+    return row ? { ...row, asOf: seconds() } : null;
   });
 }
 async function search(q, signal) {
@@ -316,7 +320,9 @@ async function search(q, signal) {
     list(payload.events)
       .filter((e) => e && !e.closed)
       .flatMap((e) => list(e.markets).map((m) => summarize(m, e))),
-  ).slice(0, 100);
+  )
+    .slice(0, 100)
+    .map((m) => ({ ...m, asOf: seconds() }));
   for (const m of rows) {
     if (fresh("id:" + m.id) === undefined) put("id:" + m.id, m, 120);
   }

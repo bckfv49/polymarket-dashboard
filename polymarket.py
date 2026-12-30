@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Event
 from time import monotonic
+from time import time as now
 from typing import Any
 from urllib.parse import urlparse
 
@@ -261,7 +262,8 @@ def fetch_market(client: httpx.Client, market_id: str) -> dict | None:
         raise ValueError("Unexpected market response")
     for item in rows:
         if isinstance(item, dict) and str(item.get("id")) == market_id:
-            return summarize(item)
+            row = summarize(item)
+            return row and {**row, "asOf": int(now())}
     return None
 
 
@@ -1041,5 +1043,5 @@ def search_markets(client: httpx.Client, term: str) -> list[dict]:
                 continue
             market = summarize({**raw, "events": [event]})
             if market:
-                matches[market["id"]] = market
+                matches[market["id"]] = {**market, "asOf": int(now())}
     return sorted(matches.values(), key=lambda row: row["volume24h"], reverse=True)[:100]

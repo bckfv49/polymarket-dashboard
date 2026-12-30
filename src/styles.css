@@ -3043,6 +3043,8 @@ dialog .search {
   z-index: 8;
   inset: auto 16px 16px auto;
   width: min(380px, 90vw);
+  margin: 0;
+  color: var(--text);
   border: 1px solid var(--line);
   background: var(--raised);
   padding: 14px 16px;
@@ -3072,6 +3074,14 @@ dialog .search {
   text-align: left;
   justify-content: start;
   flex: 1;
+}
+
+.alert-direction {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .alert-help {
