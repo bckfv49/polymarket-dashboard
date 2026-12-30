@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as Param
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 
 import polymarket as api
 from data import Feed
@@ -22,31 +23,49 @@ async def lifespan(app):
         yield
 
 
+class ResponseHeaders:
+    """Plain ASGI, because BaseHTTPMiddleware raises when a client leaves early."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("Referrer-Policy", "no-referrer")
+                cache = cache_control(Request(scope)) if message["status"] == 200 else None
+                if cache:
+                    headers.setdefault("Cache-Control", cache)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+def cache_control(request: Request) -> str | None:
+    path = request.url.path
+    if path.startswith("/assets/"):
+        return "public, max-age=31536000, immutable"
+    if path in ("/", "/index.html"):
+        return "no-cache"
+    if not path.startswith("/api/markets"):
+        return None
+    if path in ("/api/markets/leaderboard", "/api/markets/winners") or (
+        path.endswith("/history")
+        and request.query_params.get("intraday") != "true"
+        and request.query_params.get("sample") != "true"
+    ):
+        return "public, max-age=60"
+    return "no-store"
+
+
 app = FastAPI(title="bckfv Terminal", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
-
-
-@app.middleware("http")
-async def response_headers(request: Request, call_next):
-    response = await call_next(request)
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("Referrer-Policy", "no-referrer")
-    path = request.url.path
-    if "Cache-Control" not in response.headers and response.status_code == 200:
-        if path.startswith("/assets/"):
-            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        elif path in ("/", "/index.html"):
-            response.headers["Cache-Control"] = "no-cache"
-        elif path.startswith("/api/markets"):
-            if path in ("/api/markets/leaderboard", "/api/markets/winners") or (
-                path.endswith("/history")
-                and request.query_params.get("intraday") != "true"
-                and request.query_params.get("sample") != "true"
-            ):
-                response.headers["Cache-Control"] = "public, max-age=60"
-            else:
-                response.headers["Cache-Control"] = "no-store"
-    return response
+app.add_middleware(ResponseHeaders)
 
 
 MarketID = Annotated[str, Param(pattern=r"^[0-9]{1,20}$")]

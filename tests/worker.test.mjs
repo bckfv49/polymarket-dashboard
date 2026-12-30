@@ -958,3 +958,69 @@ test("the first book after a stream disconnect bypasses the previous snapshot", 
     assert.equal(book.asks[0][0], price);
   }
 });
+
+test("the positions fallback requests only open positions", async (t) => {
+  let status;
+  t.mock.method(globalThis, "fetch", async (input) => {
+    status = new URL(input).searchParams.get("status");
+    return Response.json({ data: [] });
+  });
+  const wallet = "0x" + "a1".repeat(20);
+  await api(new URL("https://example.org/api/markets/wallet/" + wallet), {});
+  assert.equal(status, "OPEN");
+});
+
+test("closed results compare wins and losses over the same period", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const row = (id, last_event_at, total_pnl) => ({
+    title: id,
+    condition_id: id,
+    outcome: "Yes",
+    total_pnl,
+    last_event_at,
+  });
+  let truncated = { CLOSED: true, REDEEMABLE: true };
+  const batches = {
+    CLOSED: [row("win-new", 300, 5), row("win-old", 200, 5)],
+    REDEEMABLE: [
+      row("loss-new", 250, -5),
+      row("loss-undated", undefined, -5),
+      row("loss-old", 100, -5),
+    ],
+  };
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/v2/user-stats")
+      return Response.json({
+        data: { all_time_pnl: { economic_pnl: 1, fees_paid: 0 } },
+      });
+    const status = url.searchParams.get("status");
+    if (url.pathname === "/v2/positions")
+      return Response.json({
+        data: batches[status] ?? [],
+        pagination: { has_more: truncated[status] ?? false },
+      });
+    return new Response(null, { status: 503 });
+  });
+  async function titles(wallet) {
+    const res = await api(
+      new URL(`https://example.org/api/markets/wallet/${wallet}/profile`),
+      {},
+    );
+    return (await res.json()).closedPositions.map((p) => p.title);
+  }
+  assert.deepEqual(await titles("0x" + "b1".repeat(20)), [
+    "win-new",
+    "loss-new",
+    "win-old",
+  ]);
+  truncated = { CLOSED: false, REDEEMABLE: true };
+  assert.deepEqual(await titles("0x" + "b2".repeat(20)), [
+    "win-new",
+    "loss-new",
+    "win-old",
+    "loss-old",
+  ]);
+  truncated = {};
+  assert.equal((await titles("0x" + "b3".repeat(20))).length, 5);
+});

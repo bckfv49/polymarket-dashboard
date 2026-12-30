@@ -1,9 +1,12 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import httpx
 import pytest
+from fastapi.responses import FileResponse
 from fastapi.testclient import TestClient
+from starlette.routing import Route
 
 import polymarket
 from app import app
@@ -893,3 +896,89 @@ def test_order_book_recovery_does_not_replay_an_earlier_snapshot(monkeypatch):
     with TestClient(app) as client:
         assert client.get("/api/markets/42/book").json()["asks"][0][0] == 0.55
         assert client.get("/api/markets/42/book").json()["asks"][0][0] == 0.73
+
+
+def test_positions_fallback_requests_only_open_positions():
+    statuses = []
+
+    def handle(request):
+        statuses.append(request.url.params.get("status"))
+        return httpx.Response(200, json={"data": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert polymarket.fetch_wallet_positions(client, "0x" + "a" * 40) == []
+    assert statuses == ["OPEN"]
+
+
+@pytest.mark.parametrize(
+    ("truncated", "expected"),
+    [
+        ({"CLOSED", "REDEEMABLE"}, ["win-new", "loss-new", "win-old"]),
+        ({"REDEEMABLE"}, ["win-new", "loss-new", "win-old", "loss-old"]),
+        (set(), ["win-new", "loss-new", "win-old", "loss-old", "loss-undated"]),
+    ],
+)
+def test_closed_results_compare_wins_and_losses_over_the_same_period(truncated, expected):
+    def row(name, last_event_at, pnl):
+        return {
+            "title": name,
+            "condition_id": name,
+            "outcome": "Yes",
+            "total_pnl": pnl,
+            "last_event_at": last_event_at,
+        }
+
+    batches = {
+        "CLOSED": [row("win-new", 300, 5), row("win-old", 200, 5)],
+        "REDEEMABLE": [
+            row("loss-new", 250, -5),
+            row("loss-undated", None, -5),
+            row("loss-old", 100, -5),
+        ],
+    }
+
+    def handle(request):
+        if request.url.path == "/v2/user-stats":
+            return httpx.Response(
+                200, json={"data": {"all_time_pnl": {"economic_pnl": 1, "fees_paid": 0}}}
+            )
+        if request.url.path == "/v2/positions":
+            status = request.url.params["status"]
+            return httpx.Response(
+                200,
+                json={
+                    "data": batches.get(status, []),
+                    "pagination": {"has_more": status in truncated},
+                },
+            )
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        profile = polymarket.fetch_wallet_profile(client, "0x" + "b" * 40)
+    assert [p["title"] for p in profile["closedPositions"]] == expected
+
+
+def test_client_leaving_during_a_file_response_is_not_an_error(monkeypatch):
+    page = Route("/page", lambda _request: FileResponse(__file__))
+    monkeypatch.setattr(app.router, "routes", [page])
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/page",
+        "raw_path": b"/page",
+        "query_string": b"",
+        "headers": [(b"accept-encoding", b"gzip")],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 80),
+    }
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(_message):
+        pass
+
+    asyncio.run(app(scope, receive, send))

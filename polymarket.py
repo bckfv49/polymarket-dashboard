@@ -599,11 +599,28 @@ def _normalize_positions(payload: Any, closed: bool = False) -> list[dict]:
     return sorted(rows, key=lambda item: item["value"], reverse=True)
 
 
+def has_more(batch: Any) -> bool:
+    page = batch.get("pagination") if isinstance(batch, dict) else None
+    return isinstance(page, dict) and bool(page.get("has_more"))
+
+
+def _loaded_since(payload: dict) -> int:
+    """Return the time a truncated page reaches back to, or 0 when it is complete."""
+    if not has_more(payload):
+        return 0
+    # The last dated row in API order marks the edge. Undated rows can precede newer ones.
+    rows = [item for item in payload["data"] if isinstance(item, dict)]
+    times = [int(number(item.get("last_event_at")) or 0) for item in rows]
+    return next((t for t in reversed(times) if t > 0), 0)
+
+
 def fetch_wallet_positions(client: httpx.Client, wallet: str) -> list[dict]:
     address = clean_wallet(wallet)
     if not address:
         raise ValueError("Invalid wallet address")
-    response = client.get(f"{DATA_API}/positions", params={"user": address, "limit": 50})
+    response = client.get(
+        f"{DATA_API}/positions", params={"user": address, "status": "OPEN", "limit": 50}
+    )
     response.raise_for_status()
     return _normalize_positions(response.json(), closed=False)
 
@@ -719,10 +736,6 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
         res = client.get(url, params=params)
         res.raise_for_status()
         return res.json()
-
-    def has_more(batch):
-        page = batch.get("pagination") if isinstance(batch, dict) else None
-        return isinstance(page, dict) and bool(page.get("has_more"))
 
     def open_portfolio():
         open_raw = None
@@ -856,16 +869,19 @@ def fetch_wallet_profile(client: httpx.Client, wallet: str) -> dict:
 
     closed_unavailable = False
     merged_closed: dict[str, dict] = {}
+    # Wins and losses arrive on separate pages, so compare them over one shared period.
+    since = 0
     for raw_batch in (closed_raw, redeem_raw):
         try:
             for item in _normalize_positions(raw_batch, closed=True):
                 k = f"{item['conditionId']}:{item['outcome']}"
                 if k not in merged_closed:
                     merged_closed[k] = item
+            since = max(since, _loaded_since(raw_batch))
         except ValueError:
             closed_unavailable = True
     closed_positions = sorted(
-        merged_closed.values(),
+        (item for item in merged_closed.values() if item["lastEventAt"] >= since),
         key=lambda item: (item["lastEventAt"], abs(item["pnl"])),
         reverse=True,
     )[:150]

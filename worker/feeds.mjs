@@ -615,10 +615,21 @@ function normalizePositions(payload, closed = false) {
     : rows.sort((a, b) => b.value - a.value);
 }
 
+// The time a truncated page reaches back to, or 0 when it is complete.
+function loadedSince(payload) {
+  if (!payload?.pagination?.has_more) return 0;
+  // The last dated row in API order marks the edge. Undated rows can precede newer ones.
+  return (
+    payload.data
+      .map((item) => Math.trunc(num(item?.last_event_at) ?? 0))
+      .findLast((t) => t > 0) ?? 0
+  );
+}
+
 async function fetchWalletPositions(address, signal) {
   const payload = await remote(
     data + "/positions",
-    { user: address, limit: 50 },
+    { user: address, status: "OPEN", limit: 50 },
     signal,
   );
   return normalizePositions(payload, false);
@@ -852,15 +863,19 @@ async function fetchWalletProfile(address, signal) {
 
   const mergedClosed = new Map();
   const closedBatches = [closedRes, redeemRes];
+  // Wins and losses arrive on separate pages, so compare them over one shared period.
+  let since = 0;
   for (const batch of closedBatches) {
     if (!Array.isArray(batch?.data)) continue;
     for (const item of normalizePositions(batch, true)) {
       const key = `${item.conditionId}:${item.outcome}`;
       if (!mergedClosed.has(key)) mergedClosed.set(key, item);
     }
+    since = Math.max(since, loadedSince(batch));
   }
   signal?.throwIfAborted();
   const closedPositions = [...mergedClosed.values()]
+    .filter((item) => item.lastEventAt >= since)
     .sort(
       (a, b) =>
         b.lastEventAt - a.lastEventAt || Math.abs(b.pnl) - Math.abs(a.pnl),

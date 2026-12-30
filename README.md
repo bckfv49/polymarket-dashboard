@@ -63,7 +63,7 @@ Prices refer to the first outcome returned by Polymarket. A price of $0.62 corre
 
 The fee chart uses changes in cumulative fees paid after refunds. A midnight snapshot closes the preceding UTC day. When a closing snapshot is missing, the ledger and CSV show the full interval. The daily chart and peak calculation exclude grouped intervals. A dash in a 7-day or 30-day total means a missing boundary prevents an exact calculation. The audit compares the sum of the loaded intervals with the separate all-time total to the cent. The feeds can update at different times.
 
-Wallet profiles list up to 100 open and 150 recent closed or redeemable positions. A **+** beside the count means more positions exist. Win rate and profit factor use the displayed sample. When the open list is incomplete, the terminal requests the portfolio value separately. Account equity also requires a cash balance. The activity feed loads up to 3,000 transfers and 2,000 payouts. The profile flags incomplete histories and omits cash-on-cash ROI if deposits are truncated.
+Wallet profiles list up to 100 open and 150 recent closed or redeemable positions. A **+** beside the count means more positions exist. Closed and redeemable positions load separately, so the list keeps the period both cover. Win rate and profit factor use the displayed sample. When the open list is incomplete, the terminal requests the portfolio value separately. Account equity also requires a cash balance. The activity feed loads up to 3,000 transfers and 2,000 payouts. The profile flags incomplete histories and omits cash-on-cash ROI if deposits are truncated.
 
 ## Architecture
 
